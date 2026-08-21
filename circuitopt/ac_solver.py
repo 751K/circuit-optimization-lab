@@ -101,6 +101,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     VCM = topo.default_guess_value(bias)
     gmin = 1e-12
     dc_tol = getattr(topo, "dc_tol", None) or DC_FALLBACK_TOL
+    dc_max_iterations = int(getattr(topo, "dc_max_iterations", None) or 100)
     plan = CompiledTopology(topo, bias)
     branch_currents = {}                           # ideal voltage-source currents (p->q interior)
 
@@ -255,7 +256,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
                 converged, candidate, _, _ = rust_dc_problem.solve_dc(
                     np.ascontiguousarray(guess, dtype=float),
                     np.empty(0, dtype=float),
-                    max_iterations=100,
+                    max_iterations=dc_max_iterations,
                     voltage_tolerance=min(float(dc_tol), 1e-10),
                     step_limit=max(0.25, rail_span / 4.0),
                     gmin=gmin,

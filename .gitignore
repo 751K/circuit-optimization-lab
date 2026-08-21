@@ -28,6 +28,7 @@ site/
 .ruff_cache/
 .coverage
 htmlcov/
+.circuitopt-cache/
 
 # Jupyter
 .ipynb_checkpoints/
@@ -53,6 +54,7 @@ data/pdk/tsmc28hpcp/
 
 # Licensed foundry model payloads live at a stable project-relative entry point.
 PDK/tsmc28hpcp/models/
+PDK/tsmc65n/models/
 
 # Cadence/Spectre simulation outputs
 psf/

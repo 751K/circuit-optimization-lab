@@ -513,7 +513,8 @@ class BsimCampaign:
             "band": [self.band[0], self.band[1]],
             "dc_guesses": [[float(v) for v in g]
                            for g in topo.dc_guess_vectors(bias)],
-            "dc_options": [100.0, min(dc_tol, 1e-10),
+            "dc_options": [float(getattr(topo, "dc_max_iterations", None) or 100),
+                           min(dc_tol, 1e-10),
                            max(0.25, rail_span / 4.0), 1e-12],
             "latch_nodes": latch_nodes,
         }

@@ -161,6 +161,10 @@ pub struct CoBsim4 {
     internal_nodes: [c_int; CO_MAX_INTERNAL],
     internal_count: c_int,
     setup_done: c_int,
+    /// Set once this handle has completed a load that actually evaluated the
+    /// model. Until then its `CKTstate0` block is all zeros, and the vendor's
+    /// bypass would compare against that — see `eval_vp_transient_with_tolerances`.
+    evaluated_once: c_int,
 }
 
 // ---------------------------------------------------------------------------
@@ -1224,6 +1228,7 @@ unsafe fn dc_inner(
     }
 
     (*device).ckt.CKTmode = MODEDCOP | MODEINITFLOAT;
+    (*device).evaluated_once = 1;
     let mut loaded_at_final_internal_state = internal_count == 0;
     let mut final_internal_error = 0.0;
     let state_base = (*device).instance.BSIM4v5states as usize;
@@ -1719,7 +1724,19 @@ pub unsafe fn eval_vp_transient_with_tolerances(
     let saved_bypass = (*device).ckt.CKTbypass;
     let saved_reltol = (*device).ckt.CKTreltol;
     let saved_volt_tol = (*device).ckt.CKTvoltTol;
-    if bypass_voltage_tolerance > 0.0 {
+    // Bypass reuses whatever the last load left in `CKTstate0` and on the
+    // instance. On a handle that has never been loaded both are zero, so a
+    // request whose terminals are also zero -- exactly what a `V0 = 0` cold
+    // start asks for -- matches to the bit, bypasses, and hands back zero
+    // currents *and zero conductances*. That is a structurally singular row,
+    // and the caller sees the whole solve fail on step 0. A one-nanovolt
+    // perturbation of the same start point works, which is the tell.
+    //
+    // The vendor guards bypass with `!(CKTmode & MODEINITPRED)` because in
+    // SPICE the previous state always belongs to the previous iterate of the
+    // same solve. This host evaluates one handle at arbitrary, unrelated bias
+    // points, so it owns the "is there a predecessor at all" question.
+    if bypass_voltage_tolerance > 0.0 && (*device).evaluated_once != 0 {
         (*device).ckt.CKTbypass = 1;
         (*device).ckt.CKTreltol = 0.0;
         (*device).ckt.CKTvoltTol = bypass_voltage_tolerance;
@@ -2276,24 +2293,37 @@ unsafe fn eval_batch_into_configured(
             };
             let results_address = results.as_mut_ptr() as usize;
             let statuses_address = statuses.as_mut_ptr() as usize;
+            // Chunked, not one task per group. Every device in a circuit
+            // gets its own handle, so `groups` is as long as the device list
+            // and each group holds a single ~2 us evaluation — small enough
+            // that rayon's per-task scheduling dominates. Measured on a
+            // 4,936-device chip, per-group tasks scaled only 2.5x across ten
+            // threads; handing each thread a contiguous run of groups
+            // amortises the scheduling over hundreds of evaluations.
+            //
+            // The exclusivity argument is unchanged: a group still owns its
+            // handle, and chunking only decides which thread walks which
+            // groups, never letting two threads touch one handle.
+            let chunk = groups.len().div_ceil(pool.current_num_threads() * 4).max(1);
             pool.install(|| {
-                groups.par_iter().for_each(|group| {
-                    for &index in &group.indices {
-                        // Workspace construction places every slot in exactly
-                        // one group. Groups run in parallel, while repeated
-                        // uses of one mutable BSIM handle stay serial.
-                        let result =
-                            unsafe { &mut *((results_address as *mut EvalBatchResult).add(index)) };
-                        let status = unsafe { &mut *((statuses_address as *mut c_int).add(index)) };
-                        eval_batch_slot(
-                            group.handle,
-                            &terminals[index],
-                            result,
-                            status,
-                            transient,
-                            final_load_tolerance,
-                            bypass_voltage_tolerance,
-                        );
+                groups.par_chunks(chunk).for_each(|chunk| {
+                    for group in chunk {
+                        for &index in &group.indices {
+                            let result = unsafe {
+                                &mut *((results_address as *mut EvalBatchResult).add(index))
+                            };
+                            let status =
+                                unsafe { &mut *((statuses_address as *mut c_int).add(index)) };
+                            eval_batch_slot(
+                                group.handle,
+                                &terminals[index],
+                                result,
+                                status,
+                                transient,
+                                final_load_tolerance,
+                                bypass_voltage_tolerance,
+                            );
+                        }
                     }
                 });
             });
@@ -2708,6 +2738,83 @@ mod tests {
         assert_eq!(set_instance(device, c"nf".as_ptr(), 1.0), OK);
         assert_eq!(setup(device), OK, "setup failed");
         device
+    }
+
+    /// A zero bias on a fresh handle must not be bypassed.
+    ///
+    /// Regression for a solve that failed on its very first timestep whenever
+    /// `V0` was all zeros. The vendor's bypass compares the requested
+    /// terminals against `CKTstate0`; on a handle that has never been loaded
+    /// that block is zero, so an all-zero request matched exactly, bypassed,
+    /// and returned zero conductances — a structurally singular Jacobian row.
+    /// Perturbing the same start point by a nanovolt made it work, which is
+    /// how the cause was found.
+    #[test]
+    fn zero_bias_on_a_fresh_handle_is_not_bypassed() {
+        unsafe {
+            let device = make_device(1);
+            let terminals = [0.0f64; 4];
+            let mut currents = [0.0f64; 4];
+            let mut conductance = [0.0f64; 16];
+            let mut charges = [0.0f64; 4];
+            let mut capacitance = [0.0f64; 16];
+            assert_eq!(
+                eval_vp_transient_with_tolerances(
+                    device,
+                    terminals.as_ptr(),
+                    currents.as_mut_ptr(),
+                    conductance.as_mut_ptr(),
+                    charges.as_mut_ptr(),
+                    capacitance.as_mut_ptr(),
+                    0.0,
+                    1e-9,
+                ),
+                OK
+            );
+            // A real evaluation leaves finite conductances; an all-zero block
+            // is the signature of the spurious bypass.
+            assert!(
+                conductance.iter().any(|value| *value != 0.0),
+                "bypass returned an all-zero conductance row: {conductance:?}"
+            );
+            assert!(conductance.iter().all(|value| value.is_finite()));
+            destroy(device);
+        }
+    }
+
+    /// Once a handle has been loaded, bypass may serve a repeat of that bias.
+    #[test]
+    fn bypass_is_available_after_the_first_load() {
+        unsafe {
+            let device = make_device(1);
+            let terminals = [0.6f64, 0.6, 0.0, 0.0];
+            let mut currents = [0.0f64; 4];
+            let mut conductance = [0.0f64; 16];
+            let mut charges = [0.0f64; 4];
+            let mut capacitance = [0.0f64; 16];
+            macro_rules! run {
+                () => {
+                    eval_vp_transient_with_tolerances(
+                        device,
+                        terminals.as_ptr(),
+                        currents.as_mut_ptr(),
+                        conductance.as_mut_ptr(),
+                        charges.as_mut_ptr(),
+                        capacitance.as_mut_ptr(),
+                        0.0,
+                        1e-9,
+                    )
+                };
+            }
+            assert_eq!(run!(), OK);
+            let first = conductance;
+            assert_eq!(run!(), OK);
+            assert_eq!(
+                conductance, first,
+                "a repeated bias must return the same linearisation"
+            );
+            destroy(device);
+        }
     }
 
     unsafe fn snapshot(device: *mut CoBsim4, frequency: f64) -> Vec<u64> {

@@ -19,6 +19,168 @@ release checklist.
 
 ## [Unreleased] / 未发布
 
+### Added / 新增
+
+- **TSMC65N native BSIM4 PDK adapter / TSMC65N native BSIM4 工艺适配**
+
+  **English:** Added a native TSMC65N adapter for the licensed HSPICE model
+  delivery, including 2.5 V and 3.3 V core-voltage families, TT/SS/FF/SF/FS
+  corners, geometry-bin selection, BSIM4 model and instance cards, terminal
+  linearization/noise, and native transient support. The adapter is available
+  through the JSON `pdk: "tsmc65n"` binding and keeps the foundry payload
+  external. A minimal inverter example and integration tests cover both card
+  flattening and an 801-point native transient.
+
+  **中文：** 新增 TSMC65N native 适配器，支持 licensed HSPICE 模型交付中的 2.5 V
+  和 3.3 V 核心电压族、TT/SS/FF/SF/FS 角点、几何 bin 选择、BSIM4 model/instance
+  card、端口线性化/噪声以及 native transient。JSON 中可通过
+  `pdk: "tsmc65n"` 使用，foundry 模型文件保持外部提供。新增最小反相器示例和集成
+  测试，覆盖 card 展开与 801 点 native transient。
+
+- **Persistent native-BSIM4 model-library cache / native-BSIM4 模型库持久化缓存**
+
+  **English:** TSMC28HPC+ and TSMC65N native adapters now persist the parsed
+  SPICE/HSPICE AST between Python processes. Cache entries are keyed by the
+  model-content digest, parser contract, and Python version, and are atomically
+  written and automatically invalidated when any of those inputs change. The
+  cache is best-effort and never changes numerical BSIM4 evaluation; set
+  `CIRCUITOPT_SPICE_CACHE=0` to disable it or
+  `CIRCUITOPT_SPICE_CACHE_DIR` to select its location. A TSMC65N cold model
+  load measured about 4.0 s and a warm process about 0.6 s.
+
+  **中文：** TSMC28HPC+ 和 TSMC65N native 适配器现在会在 Python 进程之间持久化
+  SPICE/HSPICE AST。缓存键包含模型内容摘要、解析器契约和 Python 版本；缓存采用原子
+  写入，并在任一输入变化时自动失效。缓存只优化解析，不改变 BSIM4 数值计算；可用
+  `CIRCUITOPT_SPICE_CACHE=0` 关闭，或用 `CIRCUITOPT_SPICE_CACHE_DIR` 指定目录。
+  TSMC65N 模型冷加载约 4.0 s，缓存命中后的新进程加载约 0.6 s。
+
+- **Sparse MNA solver for large circuits / 大规模电路的稀疏 MNA 求解器**
+
+  **English:** The compiled core stored every Jacobian densely and factored it
+  with Gaussian elimination, so cost grew as `n^3`. A circuit Jacobian is
+  nothing like dense: an extracted 10-bit SAR ADC measures 5119 x 5119 with
+  27,695 nonzeros, 0.106 % of its 26.2 M entries — 210 MB of storage carrying
+  0.3 MB of information, and 815 ms per Newton iteration. Added
+  `co_core::sparse`: CSC storage that learns its own pattern from the stamp
+  pass, a minimum-degree fill-reducing ordering on `A + A'`, a Gilbert-Peierls
+  left-looking LU with partial pivoting, and factor reuse for a second
+  right-hand side. The ordering is the part that matters — sparse LU in the
+  natural order measured 791 ms on the same matrix, no better than dense, while
+  minimum degree brings fill to 1.6x the nonzeros and the factorisation to
+  0.97 ms. Storage is chosen by size (`SPARSE_THRESHOLD`, 256 rows); below it
+  dense still wins and its arithmetic is untouched. Measured on that ADC: a DC
+  Newton iteration went 815 ms -> 13.1 ms, and a full-chip transient from "two
+  timesteps in over ten minutes" to ~13 ms per step with no failed steps. Pure
+  Rust, no new dependency.
+
+  **中文：** 编译核心此前对所有 Jacobian 采用稠密存储与高斯消元，代价按 `n^3`
+  增长。而电路 Jacobian 极稀疏：一颗提取后的 10 位 SAR ADC 为 5119 x 5119、非零
+  元 27,695 个，占 26.2 M 个元素的 0.106%——用 210 MB 存放 0.3 MB 的信息，每次
+  Newton 迭代 815 ms。新增 `co_core::sparse`：从 stamp 过程自学模式的 CSC 存储、
+  在 `A + A'` 上的最小度降 fill 排序、带部分主元的 Gilbert-Peierls 左看型 LU，以及
+  面向第二个右端项的因子复用。排序才是关键——同一矩阵按自然顺序做稀疏 LU 实测
+  791 ms，并不比稠密快，而最小度把 fill 降到非零元的 1.6 倍、分解降到 0.97 ms。
+  存储按规模选择（`SPARSE_THRESHOLD`，256 行），阈值以下仍走稠密且算术完全不变。
+  在该 ADC 上实测：DC 单次 Newton 迭代由 815 ms 降至 13.1 ms，全片瞬态从「十分钟
+  跑不完两个时间步」变为约 13 ms/步且无失败步。纯 Rust 实现，未引入新依赖。
+
+- **Spectre netlist import / Spectre 网表导入**
+
+  **English:** `circuitopt.spice.spectre_netlist` reads a flat Cadence `.scs`
+  export and `circuitopt.spice.spectre_import` maps it onto a circuit
+  dictionary. Extracted netlists escape every character that would otherwise be
+  syntax (`I11\|I214\|D3\(5\)`), so scanning is escape-aware rather than
+  regex-based; a naive terminal match reads net names as device masters. A
+  58,403-line post-layout ADC parses in 0.6 s into 31,824 statements with
+  nothing unrecognised, yielding 4,936 devices over 5,119 nets. The importer
+  carries the foundry model name through (`nch_hvt` does not become plain
+  `nmos`), prunes couplings below a threshold while reporting how much
+  capacitance that discarded, and names the foundry instance parameters it
+  cannot represent instead of dropping them silently. `select_block` carves out
+  one hierarchical block by *net* membership — extracted parasitics are named
+  flat however deep the nets they connect, so an instance-name filter would
+  take every transistor and not one coupling capacitor — and reports the
+  boundary nets a caller must drive.
+
+  **中文：** `circuitopt.spice.spectre_netlist` 读取平铺的 Cadence `.scs` 导出，
+  `circuitopt.spice.spectre_import` 将其映射为电路字典。提取网表会转义所有本应
+  是语法的字符（`I11\|I214\|D3\(5\)`），因此扫描按转义感知逐字符进行而非依赖
+  正则——朴素的端子匹配会把网名读成器件型号。一份 58,403 行的版图提取 ADC 用
+  0.6 s 解析为 31,824 条语句、无一条无法识别，得到 5,119 个网上的 4,936 个器件。
+  导入器如实沿用 foundry 型号名（`nch_hvt` 不会被压成 `nmos`），按阈值裁剪耦合电容
+  并报告因此丢弃了多少电容量，对无法表达的 foundry 实例参数逐个列名而非静默丢弃。
+  `select_block` 按**网**归属切出单个层次块——提取出的寄生元件无论连接多深的网，
+  实例名都是平的，按实例名过滤会拿到所有晶体管却一个耦合电容都拿不到——并报告调用方
+  必须驱动的边界网。
+
+- **TSMC65N threshold and oxide flavours / TSMC65N 阈值与氧化层型号**
+
+  **English:** The `tsmc65n` binding accepted only `nmos` and `pmos`, which
+  bound every device to the standard-Vt macro. A circuit imported from a
+  Cadence netlist names the model the design actually used, and silently
+  simulating an HVT comparator at standard Vt is worth tens of millivolts. The
+  binding now accepts the core HVT/LVT/MLVT flavours and the 1.8 V / 2.5 V /
+  3.3 V I/O families, in both the bare (`nch_hvt`) and macro (`nch_hvt_mac`)
+  spellings, resolving both to the same foundry macro. The deck names its
+  sections systematically, so a flavour is one `setup`/corner/`mos` triple,
+  cached independently. Measured `vth0` separates as expected: standard
+  +0.4110 V, HVT +0.4612 V, LVT +0.2344 V. An I/O flavour asked for a core
+  geometry fails with `selects 0 bins` rather than quietly falling back.
+
+  **中文：** `tsmc65n` 此前只接受 `nmos` 和 `pmos`，等于把所有器件绑到标准 Vt 宏
+  上。从 Cadence 网表导入的电路会写明设计实际使用的型号，把 HVT 比较器悄悄按标准
+  Vt 仿真，代价是几十毫伏。现在该绑定接受核心 HVT/LVT/MLVT 型号以及
+  1.8 V / 2.5 V / 3.3 V I/O 族，裸名（`nch_hvt`）与宏名（`nch_hvt_mac`）两种写法
+  都可用且解析到同一个 foundry 宏。模型库的 section 命名是规则的，因此一个型号对应
+  一组 `setup`/corner/`mos` section，按型号独立缓存。实测 `vth0` 分离符合预期：
+  标准 +0.4110 V、HVT +0.4612 V、LVT +0.2344 V。用核心管几何请求 I/O 型号会以
+  `selects 0 bins` 报错，而不会悄悄退回核心管。
+
+- **Configurable DC Newton iteration budget / 可配置的 DC Newton 迭代预算**
+
+  **English:** The native DC solve was pinned at 100 Newton iterations. That
+  suits an amplifier, which lands in a few dozen steps or is in the wrong
+  basin; a large imported block behaves differently. A ~1,540-device digital
+  block's residual is *worse* at 1,000 iterations than at 100 before it settles
+  near 5,000, so a fixed budget silently sent such a circuit down the dense
+  least-squares fallback instead. `Topology` gained `dc_max_iterations`, honored
+  by both the AC and campaign paths and settable from circuit JSON; leaving it
+  unset keeps the previous behavior.
+
+  **中文：** native DC 求解此前将 Newton 迭代写死为 100 次。这适合放大器——几十步
+  内落定，否则就是初值落在错误的吸引域；而导入的大块行为不同。一个约 1,540 器件的
+  数字块在 1,000 次迭代时残差反而**比 100 次更差**，直到接近 5,000 次才收敛，固定
+  预算会让这类电路静默落入稠密最小二乘回退。`Topology` 新增 `dc_max_iterations`，
+  AC 与 campaign 两条通路都读取，并可在电路 JSON 中设置；不设置时行为与此前一致。
+
+### Fixed / 修复
+
+- **BSIM4 bypass zeroed a fresh handle / BSIM4 bypass 在新建 handle 上返回零值**
+
+  **English:** Enabling `bsim_model_bypass_tolerance` failed the whole solve on
+  its first timestep. The vendor's bypass reuses whatever the last load left in
+  `CKTstate0` and on the instance; on a handle that has never been loaded both
+  are zero, so a request whose terminals are also zero — exactly what a `V0 = 0`
+  cold start asks for — matched to the bit, bypassed, and returned zero
+  currents *and zero conductances*: a structurally singular row. Perturbing the
+  same start point by one nanovolt made it work, which is how the cause was
+  found. The vendor guards bypass with `!(CKTmode & MODEINITPRED)` because in
+  SPICE the previous state always belongs to the previous iterate of the same
+  solve; this host evaluates one handle at arbitrary, unrelated bias points, so
+  it now tracks whether a predecessor exists at all and suppresses bypass until
+  the handle has completed one real load. With bypass usable, a full-chip
+  transient runs about 1.19x faster with bit-identical results.
+
+  **中文：** 打开 `bsim_model_bypass_tolerance` 会让整个求解在第一个时间步失败。
+  厂商的 bypass 复用上一次 load 留在 `CKTstate0` 和器件实例上的值；而在从未 load 过
+  的 handle 上两者都是零，于是一个端电压同样为零的请求——正是 `V0 = 0` 冷启动产生
+  的——与之逐位精确相等，触发 bypass，返回零电流**和零电导**，即结构性奇异的一行。
+  把同一起点扰动一纳伏就能正常工作，根因即由此定位。厂商代码用
+  `!(CKTmode & MODEINITPRED)` 守卫 bypass，因为在 SPICE 中「上一次状态」永远属于
+  同一次求解的上一个迭代；而本宿主用同一个 handle 求解任意互不相关的偏置点，因此
+  现在自行追踪是否存在前驱，并在该 handle 完成一次真实 load 之前禁用 bypass。
+  bypass 可用后，全片瞬态提速约 1.19 倍，结果逐位一致。
+
 ## [2.7.0] - 2026-07-30
 
 ### Added / 新增

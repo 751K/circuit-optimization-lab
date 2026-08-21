@@ -58,7 +58,8 @@ print(json.dumps({
         text=True,
     )
     state = json.loads(proc.stdout)
-    assert state["pdks"] == ["at4000tg", "freepdk45", "sky130", "tsmc28hpcp"]
+    assert state["pdks"] == [
+        "at4000tg", "freepdk45", "sky130", "tsmc28hpcp", "tsmc65n"]
     assert not any("_ngspice." in name for name in state["models"])
     assert state["top_level_ngspice"] is False
 

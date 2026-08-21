@@ -229,7 +229,7 @@ def get_ss_params(W: float, L: float, Vs: float, Vd: float, Vg: float,
 # FreePDK45 also accepts nom (tt == nom; sf/fs mix per-polarity card directories).
 SKY130_CORNERS = frozenset({"tt", "ss", "ff", "sf", "fs"})
 SILICON_CORNERS = SKY130_CORNERS | {"nom"}
-_SILICON_PREFIXES = ("sky130", "freepdk45", "tsmc28hpcp")
+_SILICON_PREFIXES = ("sky130", "freepdk45", "tsmc28hpcp", "tsmc65n")
 
 
 def is_silicon_model_types(model_types: Mapping[str, str] | None) -> bool:

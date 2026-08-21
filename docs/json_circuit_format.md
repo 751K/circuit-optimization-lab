@@ -215,10 +215,18 @@ during parsing; there is no default-PDK fallback.
   `tsmc28hpcp_ngspice.nmos` / `.pmos` aliases retain the complete-circuit ngspice
   oracle for regression comparisons. See
   [TSMC28HPC+ Local Adapter](tsmc28hpcp.md).
+- **TSMC65N** (`"tsmc65n.nmos"` / `"tsmc65n.pmos"`) binds the standard
+  `nch_mac` / `pch_mac` wrappers from the licensed 65 nm low-power HSPICE decks.
+  Supported corners are `tt`/`ss`/`ff`/`sf`/`fs` (`nom` aliases `tt`).
+  Select the model family with `voltage` (`"2.5V"` or `"3.3V"`); use `vb=2.5`
+  or `vb=3.3` for PMOS bulks tied to the corresponding supply. The default
+  search path is `PDK/tsmc65n/models/online/<voltage>/hspice/`, with overrides
+  from `TSMC65_MODEL_DIR` and then `TSMC65_PDK_ROOT`. See
+  [TSMC65N Local Adapter](tsmc65n.md) and `examples/tsmc65n_inverter.json`.
 - A mixed circuit (some devices OTFT, some silicon) is valid — e.g. a complementary
   silicon OTA binds NMOS/PMOS devices independently. See `examples/sky130_5t_ota.json`.
 - SKY130 normal simulation uses bundled resolved cards and the native C BSIM4
-  backend. FreePDK45 and TSMC28HPC+ use their local model files with the same
+  backend. FreePDK45, TSMC28HPC+, and TSMC65N use their local model files with the same
   native backend. A C compiler is needed for the first backend build; ngspice
   is an optional oracle/card-generation tool. Missing prerequisites
   raise a clear error. See [PDK Support Matrix](pdk_support.md).

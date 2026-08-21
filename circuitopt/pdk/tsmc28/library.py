@@ -24,8 +24,9 @@ from ...spice import (
     SpiceElaborationError,
     Statement,
     elaborate_library,
-    parse_spice_library,
+    parse_spice_library_text,
 )
+from ...spice.cache import load_cached_spice_library
 from ...toolchain import tsmc28_model_dir
 
 
@@ -128,7 +129,11 @@ class Tsmc28CoreLibrary:
 
     def __init__(self, path: str | None = None):
         self.path = _model_path(path)
-        self._library = parse_spice_library(self.path)
+        self._library = load_cached_spice_library(
+            self.path,
+            parse_spice_library_text,
+            parser_id="tsmc28hpcp-hspice-ascii-strict-v1",
+        )
         self._programs: dict[tuple[str, float], ElaboratedLibrary] = {}
         self._lock = threading.RLock()
         self._source = Bsim4SourceFingerprint.from_path(self.path)

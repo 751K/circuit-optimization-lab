@@ -1,0 +1,45 @@
+{
+  "name": "tsmc65n_inverter",
+  "description": "Minimal TSMC65N 2.5 V inverter transient smoke test using the native BSIM4 backend. Requires a local licensed TSMC65N model payload under PDK/tsmc65n or via TSMC65_MODEL_DIR/TSMC65_PDK_ROOT.",
+  "solved": ["OUT"],
+  "rails": {
+    "VDD": "VDD",
+    "GND": 0.0,
+    "IN": "VIN"
+  },
+  "devices": [
+    {"name": "MN", "drain": "OUT", "gate": "IN", "source": "GND", "W": 1.0, "L": 0.06, "NF": 1},
+    {"name": "MP", "drain": "OUT", "gate": "IN", "source": "VDD", "W": 2.0, "L": 0.06, "NF": 1}
+  ],
+  "models": {
+    "MN": {"pdk": "tsmc65n", "model": "nmos", "section": "inherit", "bin": "auto", "voltage": "2.5V"},
+    "MP": {"pdk": "tsmc65n", "model": "pmos", "section": "inherit", "bin": "auto", "voltage": "2.5V", "vb": 2.5}
+  },
+  "bias": {
+    "VDD": 2.5,
+    "VIN": 0.0
+  },
+  "outputs": ["OUT"],
+  "capacitors": [
+    {"name": "CL", "a": "OUT", "b": "GND", "C": 1e-14}
+  ],
+  "dc_guesses": [
+    {"OUT": 2.5},
+    {"OUT": 0.0}
+  ],
+  "periodic": {
+    "frequency": 1000000000.0,
+    "n_points": 401,
+    "node_inputs": {"IN": "vin"},
+    "inputs": {
+      "vin": {"type": "pulse", "low": 0.0, "high": 2.5, "duty": 0.5, "rise": 2e-11, "fall": 2e-11}
+    }
+  },
+  "analyses": {
+    "transient": {
+      "tstop": 2e-09,
+      "n_points": 801,
+      "integration_method": "gear2"
+    }
+  }
+}

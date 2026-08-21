@@ -245,6 +245,29 @@
 > 测量日期 2026-07-01（单源化收尾后）。数值全部 PASS（byte-gate 5/5）。
 > 上表是**加速前**基线；下一节的两项优化把 chopper 又压掉一半。
 
+## TSMC BSIM4 模型持久化缓存
+
+TSMC28/TSMC65 的 native BSIM4 适配现在会持久化 SPICE AST 解析结果。首次使用某个
+模型文件时仍会完成完整解析，随后新 Python 进程可以直接恢复已验证的 AST，跳过这段开销。
+缓存键包含模型文件内容摘要、解析器版本和 Python 版本；模型文件或解析器变化会自动失效，
+不会复用旧模型数据，也不会改变 BSIM4 数值计算。
+
+默认目录为 macOS 的 `~/Library/Caches/CircuitOpt/spice`，Linux 为
+`~/.cache/circuitopt/spice`。在用户缓存目录不可写时，源码 checkout 会回退到项目内的
+`.circuitopt-cache/spice`。也可用以下变量指定位置：
+
+```bash
+export CIRCUITOPT_SPICE_CACHE_DIR=/path/to/circuitopt-cache
+```
+
+需要排查缓存影响时可关闭：
+
+```bash
+export CIRCUITOPT_SPICE_CACHE=0
+```
+
+缓存写入失败不会阻止仿真，solver 会自动退回普通解析路径。
+
 ## Chopper 求解加速（2026-07-01）
 
 两项针对 chopper 热点的优化，都保持 `calibration --all` 5/5 PASS、pnoise IRN 数值一致：

@@ -16,6 +16,7 @@ process consistently.
 | FreePDK45 oracle | `freepdk45_ngspice.nmos`, `freepdk45_ngspice.pmos` | Cached ngspice-C grid / complete-deck oracle | Oracle only | Oracle only | Not the default periodic backend | FreePDK45 cards and ngspice |
 | TSMC28HPC+ core | `tsmc28hpcp.nmos`, `tsmc28hpcp.pmos` | Internal HSPICE frontend + native Berkeley BSIM4.5 | Yes | Compiled Rust core + native C BSIM4 BE/Gear2 | Yes | Licensed supported model file; none else for a released wheel |
 | TSMC28HPC+ oracle | `tsmc28hpcp_ngspice.nmos`, `tsmc28hpcp_ngspice.pmos` | Explicit ngspice comparison path | Oracle only | Oracle only | Not the default periodic backend | Licensed model file and ngspice |
+| TSMC65N core | `tsmc65n.nmos`, `tsmc65n.pmos` | Internal HSPICE frontend + native Berkeley BSIM4.5 | Yes | Compiled Rust core + native C BSIM4 BE/Gear2 | Native terminal backend; validate each periodic topology | Licensed 2.5 V / 3.3 V model files; none else for a released wheel |
 
 Building `circuitopt_core` from a source checkout (instead of installing a
 released wheel) additionally needs a Rust toolchain (rustup) and a C compiler
@@ -98,6 +99,21 @@ an appropriate reference.
   `tsmc28hpcp_ngspice.*` oracle model keys are required.
 - See the [TSMC28HPC+ Native Adapter](tsmc28hpcp.md).
 
+### TSMC65N
+
+- Supports the standard `nch_mac` and `pch_mac` wrappers from the licensed
+  65 nm low-power HSPICE decks.
+- The adapter handles both 2.5 V and 3.3 V model payloads. Select the family per
+  device with the JSON model option `"voltage": "2.5V"` or `"voltage": "3.3V"`.
+- The internal parser resolves `.lib` sections, parameters, subcircuits, macros,
+  and geometry bins in memory. It also treats nominal Monte Carlo perturbation
+  symbols from the foundry deck as zero-valued nominal parameters.
+- Corners: `tt`, `ss`, `ff`, `sf`, `fs`; `nom` aliases `tt`.
+- Temperature is passed in kelvin at the device binding API.
+- The current adapter does not claim support for IO/RF devices, reliability
+  sections, statistical variation flows, layout extraction, or sign-off checks.
+- See the [TSMC65N Native Adapter](tsmc65n.md).
+
 ## JSON Binding
 
 ```json
@@ -138,7 +154,8 @@ documented under `models` in the [Circuit JSON Format](json_circuit_format.md).
 |---|---|
 | General PDK root | `PDK_ROOT`, then active/project virtual-environment `pdk/` |
 | Additional SKY130 resolved cards | `SKY130_CARD_DIR`, then bundled package cards |
-| TSMC model directory | `TSMC28_MODEL_DIR`, `TSMC28_PDK_ROOT`, project-local ignored entry, then `PDK_ROOT/tsmc28hpcp` |
+| TSMC28 model directory | `TSMC28_MODEL_DIR`, `TSMC28_PDK_ROOT`, project-local ignored entry, then `PDK_ROOT/tsmc28hpcp` |
+| TSMC65 model directory | `TSMC65_MODEL_DIR`, `TSMC65_PDK_ROOT`, project-local ignored entry, then `PDK_ROOT/tsmc65n` |
 | ngspice | `NGSPICE_BIN`, virtual-environment locations, then `PATH` |
 
 ## What CircuitOpt Does Not Replace

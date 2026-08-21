@@ -14,6 +14,7 @@ pub mod otft;
 pub mod otft_campaign;
 pub mod periodic;
 pub mod sar;
+pub mod sparse;
 pub mod stimulus;
 pub mod transient;
 

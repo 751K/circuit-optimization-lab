@@ -53,6 +53,7 @@ from . import pmos_tft_model  # noqa: F401 — triggers register_pdk("at4000tg",
 from .pdk.sky130 import device as _sky130_native_device  # noqa: F401
 from .pdk.freepdk45 import device as _freepdk45_native_device  # noqa: F401
 from .pdk.tsmc28 import device as _tsmc28_native_device  # noqa: F401
+from .pdk.tsmc65 import device as _tsmc65_native_device  # noqa: F401
 from .pnoise_solver import pnoise_solve
 from .pss_solver import pss_solve
 from .topology import Topology

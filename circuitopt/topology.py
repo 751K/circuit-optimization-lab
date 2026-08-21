@@ -21,7 +21,8 @@ class Topology:
                  load_caps=None, dc_guesses=None, aliases=None, transient_inputs=None,
                  resistors=None, capacitors=None, isources=None, vccs=None,
                  vsources=None, vcvs=None, cccs=None, ccvs=None, ac_drives=None,
-                 dc_tol=None, require_dc_in_box=False, device_mult=None,
+                 dc_tol=None, dc_max_iterations=None,
+                 require_dc_in_box=False, device_mult=None,
                  model_types=None, device_kwargs=None):
         self.solved = list(solved)                 # MNA node order (index = position)
         # Optional per-device parallel multiplicity (SPICE ``m=``). Structural, like
@@ -88,6 +89,14 @@ class Topology:
         self.aliases = dict(aliases or {})                  # dc_op alias -> solved node
         self.transient_inputs = dict(transient_inputs or {})# device -> input key
         self.dc_tol = dc_tol
+        # Newton iteration budget for the native DC solve. The default of 100
+        # suits an amplifier, where Newton either lands in a few dozen steps or
+        # is in the wrong basin. A large imported block is different: a digital
+        # SAR block of ~1.5k devices wanders for hundreds of iterations before
+        # it settles (its residual is *worse* at 1000 than at 100 before finally
+        # converging near 5000), so the budget has to be raisable per circuit.
+        self.dc_max_iterations = (
+            None if dc_max_iterations is None else int(dc_max_iterations))
         self.require_dc_in_box = bool(require_dc_in_box)
 
     # ── node-voltage lookup ──────────────────────────────────────────

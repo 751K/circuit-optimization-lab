@@ -42,6 +42,7 @@ organized for three audiences:
 ## PDK Guides
 
 - [TSMC28HPC+ Native Adapter](tsmc28hpcp.md)
+- [TSMC65N Native Adapter](tsmc65n.md)
 - [PDK Support Matrix](pdk_support.md)
 
 Foundry model payloads are local inputs. They are not part of the repository,
@@ -67,6 +68,7 @@ accuracy guarantee.
 | [Local Service API](service_api.md) | HTTP and job API | Maintained |
 | [MCP Server](mcp_server.md) | LLM tool and resource protocol | Maintained |
 | [TSMC28HPC+ Adapter](tsmc28hpcp.md) | Licensed local model integration | Maintained |
+| [TSMC65N Adapter](tsmc65n.md) | Licensed local 65 nm model integration | Maintained |
 | [Licenses and Third-Party Software](third_party_licenses.md) | MIT scope, BSIM4 attribution, and vendored-code terms | Maintained |
 | [Environment and Performance Notes](environment_performance.md) | Dated benchmark snapshots and tuning notes | Reference snapshot |
 | [Design Cases](design_cases.md) | Design-specific derivations and results | Per-case status |

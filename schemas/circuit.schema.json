@@ -188,6 +188,11 @@
         "additionalProperties": {"type": "number"}
       }
     },
+    "dc_max_iterations": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Newton iteration budget for the native DC solve (default 100). Raise it for large imported blocks, whose DC can need thousands of iterations to settle."
+    },
     "aliases": {
       "type": "object",
       "description": "Optional dc_op aliases mapping alias name to solved node name.",
@@ -440,6 +445,7 @@
           "bulk_rail": {"$ref": "#/$defs/name"},
           "extract_w": {"$ref": "#/$defs/positiveNumber"},
           "temperature": {"$ref": "#/$defs/positiveNumber"},
+          "voltage": {"type": "string", "enum": ["2.5V", "3.3V", "2d5", "3d3"]},
           "NF": {"type": "integer", "minimum": 1}
         }
       }

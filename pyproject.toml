@@ -127,6 +127,7 @@ packages = [
     "circuitopt.pdk.freepdk45",
     "circuitopt.pdk.sky130",
     "circuitopt.pdk.tsmc28",
+    "circuitopt.pdk.tsmc65",
     "circuitopt.compact_models",
     "circuitopt.compact_models.bsim4",
 ]

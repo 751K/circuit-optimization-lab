@@ -27,19 +27,51 @@ impl Term {
     }
 }
 
+/// Size at or above which a system stores its Jacobian sparsely.
+///
+/// Below this, dense wins: the matrix fits in cache, the triple loop
+/// vectorises, and the symbolic analysis would not pay for itself. Above it
+/// the `n^3` term takes over — on the 5119-row extracted ADC that motivated
+/// the sparse path, dense factorisation measured 815 ms against 0.97 ms
+/// sparse. The threshold sits well above the amplifier-sized circuits whose
+/// numerics are pinned by existing tests, so their arithmetic is untouched.
+pub const SPARSE_THRESHOLD: usize = 256;
+
 #[derive(Debug)]
 pub struct DenseSystem {
     size: usize,
     pub residual: Vec<f64>,
+    /// Dense storage. Empty when the system is in sparse mode.
     pub jacobian: Vec<f64>,
+    sparse: Option<crate::sparse::SparseJacobian>,
 }
 
 impl DenseSystem {
+    /// Dense storage regardless of size — the historical constructor.
     pub fn new(size: usize) -> Self {
         Self {
             size,
             residual: vec![0.0; size],
             jacobian: vec![0.0; size * size],
+            sparse: None,
+        }
+    }
+
+    /// Pick dense or sparse storage by size (see [`SPARSE_THRESHOLD`]).
+    ///
+    /// Callers that reach into `jacobian` directly — the explicit
+    /// factor/solve-LU pair — must keep using [`DenseSystem::new`]; this
+    /// constructor is for the ones that stamp and then call
+    /// [`DenseSystem::solve_neg_rhs`].
+    pub fn new_auto(size: usize) -> Self {
+        if size < SPARSE_THRESHOLD {
+            return Self::new(size);
+        }
+        Self {
+            size,
+            residual: vec![0.0; size],
+            jacobian: Vec::new(),
+            sparse: Some(crate::sparse::SparseJacobian::new(size)),
         }
     }
 
@@ -47,9 +79,65 @@ impl DenseSystem {
         self.size
     }
 
+    pub fn is_sparse(&self) -> bool {
+        self.sparse.is_some()
+    }
+
     #[inline]
     pub fn add_jacobian(&mut self, row: usize, col: usize, value: f64) {
-        self.jacobian[row * self.size + col] += value;
+        match &mut self.sparse {
+            Some(sparse) => sparse.add(row, col, value),
+            None => self.jacobian[row * self.size + col] += value,
+        }
+    }
+
+    /// Zero the residual and the Jacobian for the next stamp pass.
+    ///
+    /// In sparse mode this keeps the learned pattern, so only the values are
+    /// touched — and it is the only way to clear a sparse system, since its
+    /// `jacobian` field is empty by design.
+    pub fn clear(&mut self) {
+        self.residual.fill(0.0);
+        match &mut self.sparse {
+            Some(sparse) => sparse.clear(),
+            None => self.jacobian.fill(0.0),
+        }
+    }
+
+    /// Factor the Jacobian and solve `jacobian * x = -residual` in place,
+    /// retaining the factors for [`DenseSystem::solve_with_factors`].
+    ///
+    /// `pivots` is used only by the dense path, which records its row
+    /// interchanges there; the sparse path keeps its own factors internally.
+    /// Both leave the caller able to solve a second right-hand side against
+    /// the same matrix without stamping or factoring again — what an adaptive
+    /// step needs for its truncation-error estimate.
+    pub fn factor_neg_rhs(&mut self, pivots: &mut [usize], pivot_tolerance: f64) -> bool {
+        match &mut self.sparse {
+            Some(sparse) => sparse.solve_neg_rhs(&mut self.residual, pivot_tolerance),
+            None => factor_dense_neg_rhs_in_place(
+                &mut self.jacobian, &mut self.residual, pivots),
+        }
+    }
+
+    /// Solve `rhs` against the factors [`DenseSystem::factor_neg_rhs`] left.
+    pub fn solve_with_factors(&self, pivots: &[usize], rhs: &mut [f64]) -> bool {
+        match &self.sparse {
+            Some(sparse) => sparse.solve_with_factors(rhs),
+            None => solve_dense_lu_neg_rhs_in_place(&self.jacobian, pivots, rhs),
+        }
+    }
+
+    /// Solve `jacobian * x = -residual`, leaving the solution in `residual`.
+    ///
+    /// Dispatches to the dense or sparse factorisation. `pivot_tolerance`
+    /// applies only to the sparse path, where preferring the diagonal buys
+    /// sparsity; the dense path is strict partial pivoting as before.
+    pub fn solve_neg_rhs(&mut self, pivot_tolerance: f64) -> bool {
+        match &mut self.sparse {
+            Some(sparse) => sparse.solve_neg_rhs(&mut self.residual, pivot_tolerance),
+            None => solve_dense_neg_rhs_in_place(&mut self.jacobian, &mut self.residual),
+        }
     }
 
     pub fn stamp_gmin(&mut self, state: &[f64], node_count: usize, gmin: f64) {

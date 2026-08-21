@@ -95,7 +95,7 @@ def _load_devices(raw_devices):
 # Restricted to a known set so a typo raises instead of being silently dropped by the
 # device constructor's ``**kwargs``. ``vb``/``extract_w``/``temperature`` are floats,
 # ``corner`` a SKY130 corner name, ``NF`` an integer finger count.
-_MODEL_KWARGS = ("vb", "bulk_rail", "extract_w", "temperature", "NF")
+_MODEL_KWARGS = ("vb", "bulk_rail", "extract_w", "temperature", "voltage", "NF")
 _MODEL_BINDING_KEYS = ("pdk", "model", "section", "bin")
 
 
@@ -446,6 +446,15 @@ def _validate_nodes(topo):
             raise ValueError(f"transient_inputs references unknown device {name!r}")
 
 
+def _dc_max_iterations(value):
+    """Validate the optional DC Newton iteration budget."""
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError("dc_max_iterations must be a positive integer")
+    return value
+
+
 def circuit_from_dict(data):
     """Build CircuitSpec from a parsed JSON object."""
     if not isinstance(data, dict):
@@ -500,6 +509,7 @@ def circuit_from_dict(data):
         cccs=_load_cccs(data.get("cccs")),
         ccvs=_load_ccvs(data.get("ccvs")),
         device_mult=embedded_mult,
+        dc_max_iterations=_dc_max_iterations(data.get("dc_max_iterations")),
     )
     _validate_nodes(topo)
     model_types, device_kwargs = _load_models(data.get("models"), devices)

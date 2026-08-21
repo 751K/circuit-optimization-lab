@@ -72,6 +72,56 @@ def tsmc28_model_dir() -> str:
                  if os.path.isfile(os.path.join(path, model_file))), candidates[0])
 
 
+def tsmc65_model_dir(voltage: str = "2.5V") -> str:
+    """TSMC65N HSPICE model directory for one voltage-family deck.
+
+    Resolution order is ``TSMC65_MODEL_DIR``, ``TSMC65_PDK_ROOT``, the portable
+    project-local ``PDK/tsmc65n``, then ``PDK_ROOT/tsmc65n``. A root may itself
+    be the HSPICE model directory, the normal ``models`` payload, or the outer
+    PDK delivery. ``voltage`` selects the inspected ``2.5V`` or ``3.3V`` deck.
+    """
+    key = str(voltage).strip().lower().replace(" ", "")
+    aliases = {
+        "2.5": "2.5V",
+        "2.5v": "2.5V",
+        "2d5": "2.5V",
+        "3.3": "3.3V",
+        "3.3v": "3.3V",
+        "3d3": "3.3V",
+    }
+    family = aliases.get(key)
+    if family is None:
+        raise ValueError("TSMC65 voltage must be one of 2.5V or 3.3V")
+    model_file = (
+        "crn65lp_2d5_lk_v1d7.l" if family == "2.5V"
+        else "crn65lp_3d3_lk_v1d5.l"
+    )
+    configured_dir = os.environ.get("TSMC65_MODEL_DIR")
+    if configured_dir:
+        return _absolute(configured_dir)
+    configured_root = os.environ.get("TSMC65_PDK_ROOT")
+    if configured_root:
+        roots = [_absolute(configured_root)]
+    else:
+        roots = [
+            os.path.join(PROJECT_ROOT, "PDK", "tsmc65n"),
+            os.path.join(pdk_root(), "tsmc65n"),
+        ]
+    roots = list(dict.fromkeys(roots))
+    candidates = []
+    for root in roots:
+        candidates.extend([
+            root,
+            os.path.join(root, "models"),
+            os.path.join(root, "models", "online", family, "hspice"),
+            os.path.join(root, "online", family, "hspice"),
+        ])
+        candidates.extend(sorted(glob(os.path.join(
+            root, "*", "models", "online", family, "hspice"))))
+    return next((path for path in candidates
+                 if os.path.isfile(os.path.join(path, model_file))), candidates[0])
+
+
 def ngspice_binary() -> str | None:
     """Runnable ngspice: explicit environment, project uv environment, PATH."""
     configured = os.environ.get("NGSPICE_BIN")
@@ -83,4 +133,3 @@ def ngspice_binary() -> str | None:
             if os.access(candidate, os.X_OK):
                 return candidate
     return shutil.which("ngspice")
-

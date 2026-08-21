@@ -29,6 +29,7 @@ circuit-opt run examples/periodic_rc.json --analysis ac,noise
 - [Circuit JSON format](docs/json_circuit_format.md)
 - [Core solver architecture](docs/module_overview.md)
 - [TSMC28HPC+ adapter](docs/tsmc28hpcp.md)
+- [TSMC65N adapter](docs/tsmc65n.md)
 - [Service API](docs/service_api.md)
 - [Licenses and third-party notices](THIRD_PARTY_NOTICES.md)
 - [Changelog](CHANGELOG.md)

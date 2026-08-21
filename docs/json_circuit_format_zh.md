@@ -209,9 +209,17 @@ examples/periodic_rc.json
   不启动 ngspice。需要回归交叉核对时，显式使用
   `tsmc28hpcp_ngspice.nmos` / `.pmos` oracle 别名。详见
   [TSMC28HPC+ 适配说明](tsmc28hpcp.md)。
+- **TSMC65N**（`"tsmc65n.nmos"` / `"tsmc65n.pmos"`）绑定 licensed 65 nm
+  low-power HSPICE deck 中的标准 `nch_mac` / `pch_mac` wrapper。支持
+  `tt`/`ss`/`ff`/`sf`/`fs`（`nom` 是 `tt` 别名）。通过 `voltage`
+  选择模型族（`"2.5V"` 或 `"3.3V"`）；PMOS bulk 接对应电源时使用 `vb=2.5`
+  或 `vb=3.3`。默认搜索路径为
+  `PDK/tsmc65n/models/online/<voltage>/hspice/`，可依次用
+  `TSMC65_MODEL_DIR`、`TSMC65_PDK_ROOT` 覆盖。详见
+  [TSMC65N 适配说明](tsmc65n_zh.md) 和 `examples/tsmc65n_inverter.json`。
 - 一个电路里部分器件是 OTFT、部分是硅是合法的——例如互补硅 OTA 独立绑定 NMOS/PMOS
   器件。见 `examples/sky130_5t_ota.json`。
-- SKY130 正常仿真使用随包解析卡和原生 C BSIM4；FreePDK45 与 TSMC28HPC+ 使用
+- SKY130 正常仿真使用随包解析卡和原生 C BSIM4；FreePDK45、TSMC28HPC+ 与 TSMC65N 使用
   各自本地模型文件和同一原生后端。首次构建需要 C 编译器，ngspice
   仅用于 oracle 或生成新卡。缺少前置条件时会清晰报错。详见
   [PDK 支持矩阵](pdk_support_zh.md)。

@@ -15,6 +15,7 @@ CircuitOpt 通过逐器件模型绑定选择工艺。技术上可以在一个电
 | FreePDK45 oracle | `freepdk45_ngspice.nmos`、`freepdk45_ngspice.pmos` | ngspice-C 缓存网格 / 完整网表 oracle | 仅用于 oracle | 仅用于 oracle | 不是默认周期后端 | FreePDK45 模型卡和 ngspice |
 | TSMC28HPC+ core | `tsmc28hpcp.nmos`、`tsmc28hpcp.pmos` | 内部 HSPICE 前端 + 原生 Berkeley BSIM4.5 | 支持 | 编译 Rust core + 原生 C BSIM4 BE/Gear2 | 支持 | Licensed 模型文件；装发布 wheel 不需要其他条件 |
 | TSMC28HPC+ oracle | `tsmc28hpcp_ngspice.nmos`、`tsmc28hpcp_ngspice.pmos` | 显式 ngspice 对照路径 | 仅用于 oracle | 仅用于 oracle | 不是默认周期后端 | Licensed 模型文件和 ngspice |
+| TSMC65N core | `tsmc65n.nmos`、`tsmc65n.pmos` | 内部 HSPICE 前端 + 原生 Berkeley BSIM4.5 | 支持 | 编译 Rust core + 原生 C BSIM4 BE/Gear2 | 已接入原生端口后端，需按周期拓扑验证 | Licensed 2.5 V / 3.3 V 模型文件；装发布 wheel 不需要其他条件 |
 
 这里的“支持”表示分析链路已经接通，不表示自动达到 foundry sign-off 等价。每个新拓扑仍应对合适的
 参考仿真器做回归。
@@ -82,6 +83,20 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
   `circuitopt.tsmc28_model`。
 - 详见 [TSMC28HPC+ 原生适配](tsmc28hpcp_zh.md)。
 
+### TSMC65N
+
+- 当前适配 65 nm low-power HSPICE deck 中的标准 `nch_mac` / `pch_mac`
+  wrapper。
+- 同时支持 2.5 V 与 3.3 V 模型族。JSON 里通过逐器件模型参数
+  `"voltage": "2.5V"` 或 `"voltage": "3.3V"` 选择。
+- 内部解析器在内存中处理 `.lib`、参数、子电路、macro 和尺寸 bin；foundry deck
+  里的 nominal Monte Carlo 扰动符号在 nominal 路径中按 0 处理。
+- 工艺角：`tt`、`ss`、`ff`、`sf`、`fs`；`nom` 等价于 `tt`。
+- 器件绑定 API 中温度使用开尔文。
+- 当前不声称支持 IO/RF 器件、可靠性 section、统计 variation flow、版图提取或
+  sign-off 检查。
+- 详见 [TSMC65N 原生适配](tsmc65n_zh.md)。
+
 ## JSON 绑定
 
 ```json
@@ -122,7 +137,8 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
 |---|---|
 | 通用 PDK 根目录 | `PDK_ROOT`，然后当前/项目虚拟环境的 `pdk/` |
 | 额外 SKY130 解析卡 | `SKY130_CARD_DIR`，然后使用包内卡 |
-| TSMC 模型目录 | `TSMC28_MODEL_DIR`、`TSMC28_PDK_ROOT`、项目内忽略入口、`PDK_ROOT/tsmc28hpcp` |
+| TSMC28 模型目录 | `TSMC28_MODEL_DIR`、`TSMC28_PDK_ROOT`、项目内忽略入口、`PDK_ROOT/tsmc28hpcp` |
+| TSMC65 模型目录 | `TSMC65_MODEL_DIR`、`TSMC65_PDK_ROOT`、项目内忽略入口、`PDK_ROOT/tsmc65n` |
 | ngspice | `NGSPICE_BIN`、虚拟环境约定位置、`PATH` |
 
 ## 不替代的流程

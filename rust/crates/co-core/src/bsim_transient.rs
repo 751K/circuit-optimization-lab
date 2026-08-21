@@ -5,12 +5,18 @@ use crate::integrator::{
 };
 use crate::stimulus;
 use crate::transient::{HistoryTerms, Problem as CircuitProblem, Waveforms, fill_history_terms};
+/// Diagonal-preference threshold for sparse pivoting.
+///
+/// 1.0 is strict partial pivoting. Accepting the diagonal when it is within a
+/// tenth of the best candidate keeps an MNA factorisation close to its
+/// fill-reducing ordering, which is where the speedup lives; conductance
+/// matrices are diagonally dominant enough that this costs no accuracy in
+/// practice, and a failed factorisation is reported rather than papered over.
+const DC_PIVOT_TOLERANCE: f64 = 0.1;
+
 use crate::{
     CoreError,
-    mna::{
-        DenseSystem, Term, factor_dense_neg_rhs_in_place, solve_dense_lu_neg_rhs_in_place,
-        solve_dense_neg_rhs_in_place,
-    },
+    mna::{DenseSystem, Term},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -478,12 +484,14 @@ pub fn solve_dc<E: Evaluator>(
     }
 
     let mut state = initial.to_vec();
-    let mut system = DenseSystem::new(circuit.size);
+    // Sparse above the size threshold: a circuit Jacobian is ~0.1% dense, so
+    // beyond a few hundred rows the dense n^3 factorisation dominates every
+    // Newton iteration and swamps the device evaluation it exists to serve.
+    let mut system = DenseSystem::new_auto(circuit.size);
     let history = HistoryTerms::new(circuit);
     let mut residual_inf = f64::INFINITY;
     for iteration in 0..options.max_iterations {
-        system.residual.fill(0.0);
-        system.jacobian.fill(0.0);
+        system.clear();
         let mut evaluation_failed = false;
         for device in devices.iter().copied() {
             let Some(evaluation) = evaluate_device_dc(evaluator, device, &state, inputs) else {
@@ -538,7 +546,7 @@ pub fn solve_dc<E: Evaluator>(
                 residual_inf,
             };
         }
-        if !solve_dense_neg_rhs_in_place(&mut system.jacobian, &mut system.residual) {
+        if !system.solve_neg_rhs(DC_PIVOT_TOLERANCE) {
             return DcResult {
                 converged: false,
                 state,
@@ -843,8 +851,10 @@ fn stamp_adaptive_candidate_system(
     gmin: f64,
     system: &mut DenseSystem,
 ) -> bool {
-    system.residual.fill(0.0);
-    system.jacobian.fill(0.0);
+    // `clear()`, not two `fill`s: a sparse system keeps its values outside
+    // `jacobian`, so filling that (empty) vector would leave the previous
+    // iteration's stamps in place and accumulate them.
+    system.clear();
     if devices.len() != evaluations.len()
         || devices.len() != previous_charges.len()
         || devices.len() != previous2_charges.len()
@@ -946,9 +956,15 @@ fn charge_defect_lte(
             system.residual[row] -= defect;
         }
     }
-    if !system.residual.iter().all(|value| value.is_finite())
-        || !solve_dense_lu_neg_rhs_in_place(&system.jacobian, pivots, &mut system.residual)
-    {
+    if !system.residual.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    // Reuse the factors the Newton correction already produced: same matrix,
+    // second right-hand side.
+    let mut estimate = std::mem::take(&mut system.residual);
+    let solved = system.solve_with_factors(pivots, &mut estimate);
+    system.residual = estimate;
+    if !solved {
         return None;
     }
     let error = projected_lte_wrms(
@@ -1066,9 +1082,12 @@ fn solve_adaptive_candidate<E: Evaluator>(
                 options.gmin,
                 system,
             );
-        if !stamped
-            || !factor_dense_neg_rhs_in_place(&mut system.jacobian, &mut system.residual, pivots)
-        {
+        // Strict partial pivoting here, unlike the DC path's diagonal
+        // preference: the adaptive candidate matrix carries C/h terms whose
+        // scale swings with the step, and the truncation-error estimate is
+        // solved against these same factors — a weaker pivot shows up as a
+        // bad estimate and an endlessly rejected step, not as a failed solve.
+        if !stamped || !system.factor_neg_rhs(pivots, 1.0) {
             return false;
         }
         let mut peak = 0.0f64;
@@ -1235,7 +1254,7 @@ impl FixedGridWorkspace {
                 .collect(),
             terminal_batch: vec![[0.0; 4]; devices.len()],
             evaluation_batch: vec![Evaluation::default(); devices.len()],
-            system: DenseSystem::new(circuit.size),
+            system: DenseSystem::new_auto(circuit.size),
             state: vec![0.0; circuit.size],
             input_now: Vec::new(),
             input_previous: Vec::new(),
@@ -1446,8 +1465,7 @@ pub fn advance_fixed_grid<E: Evaluator>(
             if options.profile {
                 profile.newton_iterations += 1;
             }
-            system.residual.fill(0.0);
-            system.jacobian.fill(0.0);
+            system.clear();
             let evaluated = evaluate_devices(
                 evaluator,
                 devices,
@@ -1501,7 +1519,7 @@ pub fn advance_fixed_grid<E: Evaluator>(
                     options.gmin,
                     system,
                 );
-            if !stamped || !solve_dense_neg_rhs_in_place(&mut system.jacobian, &mut system.residual)
+            if !stamped || !system.solve_neg_rhs(DC_PIVOT_TOLERANCE)
             {
                 break;
             }
@@ -1670,7 +1688,11 @@ pub fn solve_adaptive_gear2<E: Evaluator>(
     let mut terminal_batch = vec![[0.0; 4]; devices.len()];
     let mut evaluation_batch = vec![Evaluation::default(); devices.len()];
     let mut candidate = current.clone();
-    let mut system = DenseSystem::new(circuit.size);
+    // Sparse above the threshold like the fixed-grid path. The factor-once /
+    // solve-again pattern this loop needs goes through
+    // `DenseSystem::factor_neg_rhs` + `solve_with_factors`, which dispatch on
+    // the storage rather than reaching into `jacobian`.
+    let mut system = DenseSystem::new_auto(circuit.size);
     let mut pivots = vec![0; circuit.size];
 
     if !evaluate_devices(
