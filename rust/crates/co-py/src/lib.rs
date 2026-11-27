@@ -3394,7 +3394,7 @@ impl PyCompiledPdk {
     /// Compile one numeric BSIM4 card. `reference_width_um` is the SKY130
     /// `extract_w` card-bin width (`None` bins on the actual `w_um`).
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (polarity, corner, temp_c, w_um=None, l_um=None, nf=1, mult=1, mismatch=None, reference_width_um=None))]
+    #[pyo3(signature = (polarity, corner, temp_c, w_um=None, l_um=None, nf=1, mult=1, mismatch=None, reference_width_um=None, layout=None, macro_params=None))]
     fn numeric_card<'py>(
         &self,
         py: Python<'py>,
@@ -3407,7 +3407,11 @@ impl PyCompiledPdk {
         mult: i64,
         mismatch: Option<f64>,
         reference_width_um: Option<f64>,
+        layout: Option<String>,
+        macro_params: Option<Vec<silicon_campaign::MacroParamRecord>>,
     ) -> PyResult<Bound<'py, PyDict>> {
+        let macro_params =
+            silicon_campaign::macro_params_from_records(macro_params.unwrap_or_default())?;
         let inner = self.inner.clone();
         let card = py
             .detach(move || {
@@ -3421,6 +3425,8 @@ impl PyCompiledPdk {
                     mult,
                     mismatch,
                     reference_width_um,
+                    layout.as_deref(),
+                    &macro_params,
                 )
             })
             .map_err(pdk_error_to_py)?;

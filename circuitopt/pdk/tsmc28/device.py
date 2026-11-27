@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Dict, Tuple
+from typing import Dict, Mapping, Tuple
 
 import numpy as np
 
@@ -40,6 +40,8 @@ class _Tsmc28NativeCoreFet(TransistorModel):
         mismatch: float = 0.0,
         delvto: float = 0.0,
         mult: int = 1,
+        instance: Mapping[str, float | str] | None = None,
+        layout: str = "virtuoso",
         _binding_pdk: str = "tsmc28hpcp",
         _binding_model: str | None = None,
         _binding_section: str | None = None,
@@ -73,9 +75,14 @@ class _Tsmc28NativeCoreFet(TransistorModel):
                 corner=self.corner,
                 temperature_c=self.temperature - 273.15,
                 mismatch_v=float(mismatch_v),
+                instance=instance,
+                layout=layout,
             )
         )
         self.bin_name = card.bin_name
+        # What the Rust campaign needs to rebuild this card at another geometry.
+        self.macro_layout = card.layout
+        self.macro_instance = card.instance_overrides
         self._evaluations: OrderedDict[tuple, Bsim4Evaluation] = OrderedDict()
 
     def _evaluate(

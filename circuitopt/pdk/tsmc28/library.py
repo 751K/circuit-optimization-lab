@@ -28,6 +28,7 @@ from ...spice import (
 )
 from ...spice.cache import load_cached_spice_library
 from ...toolchain import tsmc28_model_dir
+from ..instance_overrides import normalize_instance_overrides
 
 
 TSMC28_CORE_CORNERS = ("tt", "ss", "ff", "sf", "fs")
@@ -42,6 +43,97 @@ class Tsmc28ModelError(ValueError):
     """The local delivery cannot produce the requested core-MOS card."""
 
 
+TSMC28_LAYOUTS = ("macro", "virtuoso")
+# Diffusion geometry the TSMC N28 Virtuoso CDF netlists for the core devices:
+# outer S/D extension and inner gate spacing (drawn metres).
+_VIRTUOSO_SA0_M = 75e-9
+_VIRTUOSO_SD_M = 100e-9
+# Proximity sentinels the CDF netlists ("no metal nearby").
+_VIRTUOSO_CONSTANTS = {
+    "spmt": 1e15 / 0.9, "spmb": 1e15 / 0.9, "spomt": 0.0, "spomb": 0.0,
+    "spomt1": 1e60 / 0.9, "spomb1": 1e60 / 0.9, "dfm_flag": 0.0,
+}
+# The CDF writes sapb with a 1 nm guard on (spbvar - spavar), unlike the macro.
+_VIRTUOSO_SAPB = "pwr((sa4*scale+1e-9)*pwr(spbvar-spavar+1e-9,3),0.25)/scale"
+
+
+def normalize_layout(layout: str) -> str:
+    key = str(layout).strip().lower()
+    if key not in TSMC28_LAYOUTS:
+        raise Tsmc28ModelError(
+            f"unknown TSMC28 layout {layout!r}; expected one of {TSMC28_LAYOUTS}")
+    return key
+
+
+def _lod_kernels(scale: float, length_m: float):
+    """Stress kernels of the macro's ``inv_sa`` ... ``inv_sa3`` and ``sap``
+    terms, as functions of a drawn S/D distance."""
+    lef = length_m * scale
+    return {
+        "sa": lambda x: 1.0 / (x * scale + 0.5 * lef),
+        "sa1": lambda x: (x * scale + 0.1 * lef) ** -3,
+        "sa2": lambda x: math.sqrt((5e-7 / (x * scale + 0.5 * lef)) ** 2 + 1.0),
+        "sa3": lambda x: 1.0 / (1.0 + (5e-7 / (x * scale + 0.1 * lef)) ** 3),
+        "sa4": lambda x: 1.0 / (x * scale + 1e-9),
+    }
+
+
+def _invert_monotonic(f, target: float, lo: float, hi: float) -> float:
+    flo, fhi = f(lo) - target, f(hi) - target
+    if flo == 0.0:
+        return lo
+    if flo * fhi > 0:
+        raise Tsmc28ModelError("LOD kernel inversion did not bracket a root")
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        fm = f(mid) - target
+        if (fm > 0) == (flo > 0):
+            lo, flo = mid, fm
+        else:
+            hi = mid
+        if hi - lo <= 1e-15 * hi:
+            break
+    return 0.5 * (lo + hi)
+
+
+def virtuoso_lde(width_m: float, length_m: float, nf: int,
+                 scale: float) -> dict[str, float | str]:
+    """Layout-dependent instance parameters the Virtuoso CDF netlists.
+
+    Reverse-engineered from TSMC N28 HPC+ schematic netlists (core ``nch_mac``/
+    ``pch_mac`` and ulvt, L = 30 nm and 1 um, nf = 1 ... 40): each ``sa_k`` is
+    the distance whose macro stress kernel equals the mean kernel over the
+    fingers, which sit at ``sa0 + i*(sd + L)`` from the edge (the BSIM4
+    multi-finger average generalised to the macro's kernels). Areas and
+    perimeters are whole diffusion rectangles; with an even ``nf`` the source
+    owns both outer diffusions. ``nrd``/``nrs`` are left to the macro.
+    """
+    sa0, sd = _VIRTUOSO_SA0_M, _VIRTUOSO_SD_M
+    positions = [sa0 + i * (sd + length_m) for i in range(nf)]
+    out: dict[str, float | str] = {"sd": sd}
+    for name, kernel in _lod_kernels(scale, length_m).items():
+        if nf == 1:
+            value = sa0
+        else:
+            target = sum(kernel(x) for x in positions) / nf
+            value = _invert_monotonic(kernel, target, positions[0], positions[-1])
+        out[name] = value
+        if name != "sa4":
+            out["sb" + name[2:]] = value
+    fw = width_m / nf
+    if nf % 2:
+        src = drn = (1, (nf - 1) // 2)
+    else:
+        src, drn = (2, nf // 2 - 1), (0, nf // 2)
+    out["as"] = fw * (src[0] * sa0 + src[1] * sd)
+    out["ad"] = fw * (drn[0] * sa0 + drn[1] * sd)
+    out["ps"] = 2 * src[0] * (fw + sa0) + 2 * src[1] * (fw + sd)
+    out["pd"] = 2 * drn[0] * (fw + sa0) + 2 * drn[1] * (fw + sd)
+    out.update(_VIRTUOSO_CONSTANTS)
+    out["sapb"] = _VIRTUOSO_SAPB
+    return out
+
+
 @dataclass(frozen=True)
 class Tsmc28CoreCard:
     """One fully numeric TSMC core-MOS model/instance pair."""
@@ -54,6 +146,12 @@ class Tsmc28CoreCard:
     model_type: str
     model_parameters: Mapping[str, float]
     instance_parameters: Mapping[str, float]
+    # Macro parameters applied on top of the geometry (layout + instance
+    # overrides), in application order; the Rust card path replays them.
+    macro_overrides: tuple[tuple[str, float | str], ...] = ()
+    layout: str = "virtuoso"
+    # The binding's explicit ``instance`` overrides alone (normalized).
+    instance_overrides: tuple[tuple[str, float], ...] = ()
 
     @property
     def width_m(self) -> float:
@@ -210,6 +308,8 @@ class Tsmc28CoreLibrary:
         corner: str = "tt",
         temperature_c: float = 27.0,
         mismatch_v: float = 0.0,
+        instance: Mapping[str, float | str] | None = None,
+        layout: str = "virtuoso",
     ) -> Tsmc28CoreCard:
         """Return a cached flat numeric BSIM4.5 card for one core MOS instance."""
         return self.device_cards(
@@ -225,6 +325,8 @@ class Tsmc28CoreLibrary:
             corner=corner,
             temperature_c=temperature_c,
             mismatch_v=mismatch_v,
+            instance=instance,
+            layout=layout,
         )[0]
 
     def device_cards(
@@ -242,8 +344,18 @@ class Tsmc28CoreLibrary:
         corner: str = "tt",
         temperature_c: float = 27.0,
         mismatch_v: float = 0.0,
+        instance: Mapping[str, float | str] | None = None,
+        layout: str = "virtuoso",
     ):
-        """Return cached core/model/instance cards for an explicit MOS binding."""
+        """Return cached core/model/instance cards for an explicit MOS binding.
+
+        ``instance`` overrides the macro's layout-dependent parameters (``sa``,
+        ``sd``, ``spa``, ``as`` ...) with the values a Virtuoso netlist passes;
+        without it the macro's reference defaults apply (no LOD/LDE shift).
+        ``layout="virtuoso"`` generates those values the way the Virtuoso CDF
+        does (see :func:`virtuoso_lde`); ``instance`` entries still win.
+        """
+        layout = normalize_layout(layout)
         polarity = _normalize_polarity(polarity)
         pdk = str(pdk).strip().lower()
         if pdk != "tsmc28hpcp":
@@ -281,6 +393,12 @@ class Tsmc28CoreLibrary:
             raise Tsmc28ModelError(
                 "TSMC28 temperature must be above absolute zero")
 
+        overrides = normalize_instance_overrides(
+            instance,
+            allowed=self._macro_parameter_names(polarity, corner, temperature_c),
+            error=Tsmc28ModelError,
+            where=_MACRO[polarity])
+
         key = make_bsim4_card_cache_key(
             source=self._source,
             pdk=pdk,
@@ -294,6 +412,8 @@ class Tsmc28CoreLibrary:
             temperature_c=temperature_c,
             corner=corner,
             mismatch_v=mismatch_v,
+            extra={"layout": layout,
+                   **{f"inst.{name}": value for name, value in overrides}},
         )
 
         def build():
@@ -306,6 +426,8 @@ class Tsmc28CoreLibrary:
                 corner=corner,
                 temperature_c=temperature_c,
                 mismatch_v=mismatch_v,
+                overrides=overrides,
+                layout=layout,
             )
             if key.bin != "auto" and card.bin_name.lower() != key.bin:
                 raise Tsmc28ModelError(
@@ -313,6 +435,12 @@ class Tsmc28CoreLibrary:
             return (card, *card.to_bsim4_cards())
 
         return self._card_cache.get_or_create(key, build)
+
+    def _macro_parameter_names(self, polarity: str, corner: str,
+                               temperature_c: float) -> tuple[str, ...]:
+        program = self._program(corner, temperature_c)
+        template = program.subcircuits[_MACRO[polarity]]
+        return tuple(assignment.name for assignment in template.parameters)
 
     def _build_core_card(
         self,
@@ -325,20 +453,25 @@ class Tsmc28CoreLibrary:
         corner: str,
         temperature_c: float,
         mismatch_v: float,
+        overrides: tuple[tuple[str, float], ...] = (),
+        layout: str = "virtuoso",
     ) -> Tsmc28CoreCard:
         program = self._program(corner, temperature_c)
         macro_name = _MACRO[polarity]
+        geometry = {
+            "w": width_um * 1e-6,
+            "l": length_um * 1e-6,
+            "nf": nf,
+            "multi": mult,
+            "_delvto": float(mismatch_v),
+        }
         try:
-            instance = program.instantiate(
-                macro_name,
-                {
-                    "w": width_um * 1e-6,
-                    "l": length_um * 1e-6,
-                    "nf": nf,
-                    "multi": mult,
-                    "_delvto": float(mismatch_v),
-                },
-            )
+            lde: dict[str, float | str] = {}
+            if layout == "virtuoso":
+                scale = program.instantiate(macro_name, geometry).scope.evaluate("scale")
+                lde = virtuoso_lde(width_um * 1e-6, length_um * 1e-6, nf, scale)
+            applied = {**lde, **dict(overrides)}
+            instance = program.instantiate(macro_name, {**geometry, **applied})
         except SpiceElaborationError as exc:
             raise Tsmc28ModelError(str(exc)) from exc
 
@@ -378,6 +511,9 @@ class Tsmc28CoreLibrary:
             model_type=numeric.model_type.lower(),
             model_parameters=MappingProxyType(dict(numeric.parameters)),
             instance_parameters=MappingProxyType(dict(instance_parameters)),
+            macro_overrides=tuple(applied.items()),
+            layout=layout,
+            instance_overrides=tuple(overrides),
         )
 
 

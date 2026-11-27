@@ -216,3 +216,116 @@ def test_real_tsmc28_inverter_transient_when_pdk_is_configured(monkeypatch):
     assert result["nfail"] == 0
     assert out[0] > 0.85 and out[-1] < 0.05
     assert np.all(np.isfinite(out))
+
+
+# Layout-dependent parameters a Virtuoso schematic (TSMC N28 HPC+ PDK) netlisted
+# for an nch_mac l=30n w=500n nf=1 instance.
+_VIRTUOSO_NCH_500N = {
+    "sd": "100n", "ad": 3.75e-14, "as": 3.75e-14, "pd": "1.15u", "ps": "1.15u",
+    "nrd": 0.662935, "nrs": 0.662935, "sa": "75.0n", "sb": "75.0n",
+    "sa1": "75.0n", "sa2": "75.0n", "sa3": "75.0n", "sa4": "75.0n",
+    "sb1": "75.0n", "sb2": "75.0n", "sb3": "75.0n", "spa": "100n",
+    "spa1": "100n", "spa2": "100n", "spa3": "100n", "sap": "91.9776n",
+    "sapb": "114.444n", "spba": "115.715n", "spba1": "117.043n", "dfm_flag": 0,
+    "spmt": 1.11111e15, "spomt": 0, "spomt1": 1.11111e60, "spmb": 1.11111e15,
+    "spomb": 0, "spomb1": 1.11111e60,
+}
+
+
+def test_real_tsmc28_instance_overrides_pass_netlisted_lde_through():
+    from circuitopt.toolchain import tsmc28_model_dir
+
+    if not os.path.isfile(os.path.join(tsmc28_model_dir(), "cln28hpcp_1d8_elk_v1d0_2p2.l")):
+        pytest.skip("set TSMC28_MODEL_DIR for licensed-PDK integration")
+    from circuitopt.pdk.tsmc28.device import Tsmc28NativeNfet
+    from circuitopt.pdk.tsmc28.library import Tsmc28ModelError, load_tsmc28_core_library
+
+    library = load_tsmc28_core_library()
+    _, _, plain = library.device_cards("nmos", width_um=0.5, length_um=0.03,
+                                       layout="macro")
+    _, _, passed = library.device_cards(
+        "nmos", width_um=0.5, length_um=0.03, layout="macro",
+        instance=_VIRTUOSO_NCH_500N)
+    assert passed.parameters["sa"] < plain.parameters["sa"]      # 75 nm vs saref
+    assert passed.parameters["sd"] > plain.parameters["sd"]      # 100 nm vs 2*dmcg
+    default = Tsmc28NativeNfet(W=0.5, L=0.03, layout="macro")
+    virtuoso = Tsmc28NativeNfet(W=0.5, L=0.03, layout="macro",
+                                instance=_VIRTUOSO_NCH_500N)
+    ratio = virtuoso.get_Idc(0.0, 0.45, 0.45) / default.get_Idc(0.0, 0.45, 0.45)
+    # sa = 75 nm (vs saref) and spa = 100 nm cut the current by ~19 %.
+    assert ratio == pytest.approx(0.814, abs=0.01)
+    numeric = {k: (float(v[:-1]) * 1e-9 if isinstance(v, str) and v.endswith("n")
+                   else float(v[:-1]) * 1e-6 if isinstance(v, str) else v)
+               for k, v in _VIRTUOSO_NCH_500N.items()}
+    same = Tsmc28NativeNfet(W=0.5, L=0.03, layout="macro", instance=numeric)
+    assert same.get_Idc(0.0, 0.45, 0.45) == pytest.approx(virtuoso.get_Idc(0.0, 0.45, 0.45))
+    # The generated (default) layout lands within the nrd/nrs gap (~0.6 %).
+    generated = Tsmc28NativeNfet(W=0.5, L=0.03)
+    assert generated.get_Idc(0.0, 0.45, 0.45) == pytest.approx(
+        virtuoso.get_Idc(0.0, 0.45, 0.45), rel=0.01)
+    with pytest.raises(Tsmc28ModelError, match="not a parameter"):
+        library.device_cards("nmos", width_um=0.5, length_um=0.03, instance={"saa": 1e-7})
+    with pytest.raises(Tsmc28ModelError, match="W/L/NF"):
+        library.device_cards("nmos", width_um=0.5, length_um=0.03, instance={"nf": 2})
+
+
+# (finger width nm, nf) -> values a TSMC N28 HPC+ Virtuoso schematic netlisted
+# for core nch_mac/pch_mac at L = 30 nm (they do not depend on the flavour).
+_VIRTUOSO_LDE = {
+    (500, 1): dict(sa=75e-9, sa1=75e-9, sa2=75e-9, sa3=75e-9, sa4=75e-9,
+                   sap=91.9776e-9, sapb=114.444e-9, **{"as": 3.75e-14},
+                   ad=3.75e-14, ps=1.15e-6, pd=1.15e-6),
+    (500, 2): dict(sa=112.742e-9, sa1=93.6047e-9, sa2=112.078e-9, sa3=163.715e-9,
+                   sa4=110.059e-9, sap=104.359e-9, sapb=125.813e-9, **{"as": 7.5e-14},
+                   ad=5e-14, ps=2.3e-6, pd=1.2e-6),
+    (250, 6): dict(sa=239.369e-9, sa1=135.441e-9, sa2=227.889e-9, sa3=422.265e-9,
+                   sa4=228.196e-9, sap=132.843e-9, sapb=150.777e-9, **{"as": 8.75e-14},
+                   ad=7.5e-14, ps=2.7e-6, pd=2.1e-6),
+    (500, 10): dict(sa=349.754e-9, sa1=161.047e-9, sa2=316.499e-9, sa3=575.493e-9,
+                    sa4=331.707e-9, sap=150.407e-9, sapb=165.494e-9, **{"as": 2.75e-13},
+                    ad=2.5e-13, ps=7.1e-6, pd=6e-6),
+    (500, 40): dict(sa=1038.54e-9, sa1=257.328e-9, sa2=718.772e-9, sa3=1056.25e-9,
+                    sa4=982.7e-9, sap=215.859e-9, sapb=216.999e-9, **{"as": 1.025e-12},
+                    ad=1e-12, ps=25.1e-6, pd=24e-6),
+}
+
+
+@pytest.mark.parametrize("fw_nm,nf", sorted(_VIRTUOSO_LDE))
+def test_virtuoso_lde_reproduces_netlisted_values(fw_nm, nf):
+    from circuitopt.pdk.tsmc28.library import virtuoso_lde
+
+    expected = _VIRTUOSO_LDE[(fw_nm, nf)]
+    got = virtuoso_lde(fw_nm * 1e-9 * nf, 30e-9, nf, scale=0.9)
+    for name in ("sa", "sa1", "sa2", "sa3", "sa4", "as", "ad", "ps", "pd"):
+        assert got[name] == pytest.approx(expected[name], rel=1e-5), name
+    assert got["sb"] == got["sa"] and got["sb3"] == got["sa3"]
+    assert got["sd"] == pytest.approx(100e-9)
+
+
+def test_real_tsmc28_virtuoso_layout_matches_the_macro_with_netlisted_values():
+    """sap/sapb are left to the macro (sapb via the CDF's own expression); the
+    whole card must equal the one built from the netlisted values."""
+    from circuitopt.toolchain import tsmc28_model_dir
+
+    if not os.path.isfile(os.path.join(tsmc28_model_dir(), "cln28hpcp_1d8_elk_v1d0_2p2.l")):
+        pytest.skip("set TSMC28_MODEL_DIR for licensed-PDK integration")
+    from circuitopt.pdk.tsmc28.library import Tsmc28ModelError, load_tsmc28_core_library
+
+    library = load_tsmc28_core_library()
+    program = library._program("tt", 27.0)
+    from circuitopt.pdk.tsmc28.library import virtuoso_lde
+
+    for (fw_nm, nf), expected in _VIRTUOSO_LDE.items():
+        w = fw_nm * 1e-9 * nf
+        scope = program.instantiate("nch_mac", {
+            "w": w, "l": 30e-9, "nf": nf, "multi": 1, "_delvto": 0.0,
+            **virtuoso_lde(w, 30e-9, nf, 0.9)}).scope
+        assert scope.evaluate("sap") == pytest.approx(expected["sap"], rel=1e-5)
+        assert scope.evaluate("sapb") == pytest.approx(expected["sapb"], rel=1e-5)
+    _, _, card = library.device_cards("pmos", width_um=3.0, length_um=0.03, nf=6,
+                                      layout="virtuoso")
+    _, _, plain = library.device_cards("pmos", width_um=3.0, length_um=0.03, nf=6,
+                                       layout="macro")
+    assert card.parameters["sa"] != plain.parameters["sa"]
+    with pytest.raises(Tsmc28ModelError, match="layout"):
+        library.device_cards("nmos", width_um=0.5, length_um=0.03, layout="wrapper")

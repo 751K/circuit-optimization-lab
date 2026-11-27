@@ -224,9 +224,10 @@ def test_tsmc28_numeric_card_parity():
     lib = load_tsmc28_core_library()
     getters = {"model_name": lambda c: c.bin_name, "model_type": lambda c: c.model_type}
 
-    def ref_card(polarity, corner, temp, w, l, nf, mult, mm):
+    def ref_card(polarity, corner, temp, w, l, nf, mult, mm, layout="virtuoso"):
         return lib.core_card(polarity, width_um=w, length_um=l, nf=nf, mult=mult,
-                             corner=corner, temperature_c=temp, mismatch_v=mm)
+                             corner=corner, temperature_c=temp, mismatch_v=mm,
+                             layout=layout)
 
     worst = 0.0
     count = 0
@@ -240,11 +241,22 @@ def test_tsmc28_numeric_card_parity():
                     for temp in (27.0, 85.0):
                         for mismatch in (0.0, 0.01):
                             where = f"tsmc28[{polarity},{corner},{w_um},{l_um},nf{nf},t{temp},mm{mismatch}]"
-                            rust = _run(lambda p=polarity, c=corner, t=temp, w=w_um, l=l_um, n=nf, m=mult, mm=mismatch:
-                                        pdk.numeric_card(p, c, t, w, l, n, m, mm or None))
+                            # Default (virtuoso) layout: Rust replays the macro
+                            # parameters the Python card applied.
                             ref = _run(lambda p=polarity, c=corner, t=temp, w=w_um, l=l_um, n=nf, m=mult, mm=mismatch:
                                        ref_card(p, c, t, w, l, n, m, mm))
+                            # Rust regenerates the layout itself (default virtuoso).
+                            rust = _run(lambda p=polarity, c=corner, t=temp, w=w_um, l=l_um, n=nf, m=mult, mm=mismatch:
+                                        pdk.numeric_card(p, c, t, w, l, n, m, mm or None))
                             result = _assert_card_parity(rust, ref, getters, where)
+                            # Macro layout: no parameters on either side.
+                            if nf == 1 and mismatch == 0.0:
+                                _assert_card_parity(
+                                    _run(lambda p=polarity, c=corner, t=temp, w=w_um, l=l_um:
+                                         pdk.numeric_card(p, c, t, w, l, 1, 1, None, layout="macro")),
+                                    _run(lambda p=polarity, c=corner, t=temp, w=w_um, l=l_um:
+                                         ref_card(p, c, t, w, l, 1, 1, 0.0, "macro")),
+                                    getters, where + ".macro")
                             if result is None:
                                 both_err += 1
                             else:
@@ -273,8 +285,9 @@ def test_tsmc28_numeric_card_parity():
         for (w_um, l_um) in probes:
             for polarity in ("nmos", "pmos"):
                 where = f"tsmc28.boundary[{name},{polarity},{w_um:.6g},{l_um:.6g}]"
-                rust = _run(lambda p=polarity, w=w_um, l=l_um: pdk.numeric_card(p, "tt", 27.0, w, l, 1, 1, None))
                 ref = _run(lambda p=polarity, w=w_um, l=l_um: ref_card(p, "tt", 27.0, w, l, 1, 1, 0.0))
+                rust = _run(lambda p=polarity, w=w_um, l=l_um:
+                            pdk.numeric_card(p, "tt", 27.0, w, l, 1, 1, None))
                 result = _assert_card_parity(rust, ref, getters, where)
                 if result is not None:
                     worst = max(worst, result)

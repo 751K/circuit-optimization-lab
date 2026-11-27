@@ -202,7 +202,8 @@ examples/periodic_rc.json
 - **TSMC28HPC+**（`"tsmc28hpcp.nmos"` / `"tsmc28hpcp.pmos"`）绑定 licensed 1d8
   HSPICE deck 中的 0.9V `nch_mac` / `pch_mac` core wrapper。PMOS bulk 接 core 电源时使用
   `vb=0.9`。支持 `tt`/`ss`/`ff`/`sf`/`fs`（`nom` 是 `tt` 别名）、开尔文 `temperature`
-  和原生传给 foundry macro 的 `NF`。默认可迁移入口是
+  和原生传给 foundry macro 的 `NF`；`instance` 可以把网表里的版图相关 macro 参数（`sa`、`sd`、`spa` 等）
+  原样传入。默认可迁移入口是
   `PDK/tsmc28hpcp/models/hspice/cln28hpcp_1d8_elk_v1d0_2p2.l`，可依次用
   `TSMC28_MODEL_DIR`、`TSMC28_PDK_ROOT` 覆盖。默认模型类型由内部 HSPICE 解析器和
   原生 Berkeley BSIM4.5 后端完成 DC、AC、noise、transient、PSS、PAC、PNoise，

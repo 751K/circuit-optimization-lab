@@ -31,6 +31,115 @@ pub struct TsmcState {
     programs: HashMap<(String, u64), Arc<ElaboratedLibrary>>,
 }
 
+/// Instance-geometry modes, mirroring `TSMC28_LAYOUTS`.
+pub const LAYOUTS: [&str; 2] = ["macro", "virtuoso"];
+/// Default layout, mirroring the Python `layout="virtuoso"` default.
+pub const DEFAULT_LAYOUT: &str = "virtuoso";
+
+const VIRTUOSO_SA0_M: f64 = 75e-9;
+const VIRTUOSO_SD_M: f64 = 100e-9;
+const VIRTUOSO_SAPB: &str = "pwr((sa4*scale+1e-9)*pwr(spbvar-spavar+1e-9,3),0.25)/scale";
+
+/// One macro stress kernel (`_lod_kernels` in the reference), evaluated with
+/// the same floating-point operation order.
+fn lod_kernel(name: &str, x: f64, scale: f64, lef: f64) -> f64 {
+    match name {
+        "sa" => 1.0 / (x * scale + 0.5 * lef),
+        "sa1" => (x * scale + 0.1 * lef).powf(-3.0),
+        "sa2" => ((5e-7 / (x * scale + 0.5 * lef)).powf(2.0) + 1.0).sqrt(),
+        "sa3" => 1.0 / (1.0 + (5e-7 / (x * scale + 0.1 * lef)).powf(3.0)),
+        "sa4" => 1.0 / (x * scale + 1e-9),
+        _ => unreachable!("known kernel"),
+    }
+}
+
+/// `_invert_monotonic`: bisection with the reference's exact update order.
+fn invert_monotonic(
+    f: &dyn Fn(f64) -> f64,
+    target: f64,
+    mut lo: f64,
+    mut hi: f64,
+) -> PdkResult<f64> {
+    let mut flo = f(lo) - target;
+    let fhi = f(hi) - target;
+    if flo == 0.0 {
+        return Ok(lo);
+    }
+    if flo * fhi > 0.0 {
+        return Err(PdkError::model("LOD kernel inversion did not bracket a root"));
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        let fm = f(mid) - target;
+        if (fm > 0.0) == (flo > 0.0) {
+            lo = mid;
+            flo = fm;
+        } else {
+            hi = mid;
+        }
+        if hi - lo <= 1e-15 * hi {
+            break;
+        }
+    }
+    Ok(0.5 * (lo + hi))
+}
+
+/// `virtuoso_lde`: the layout-dependent macro parameters the Virtuoso CDF
+/// netlists, in the reference's insertion order.
+pub fn virtuoso_lde(
+    width_m: f64,
+    length_m: f64,
+    nf: i64,
+    scale: f64,
+) -> PdkResult<Vec<(String, ParamValue)>> {
+    let (sa0, sd) = (VIRTUOSO_SA0_M, VIRTUOSO_SD_M);
+    let positions: Vec<f64> = (0..nf).map(|i| sa0 + (i as f64) * (sd + length_m)).collect();
+    let lef = length_m * scale;
+    let mut out = vec![("sd".to_string(), ParamValue::Num(sd))];
+    for name in ["sa", "sa1", "sa2", "sa3", "sa4"] {
+        let value = if nf == 1 {
+            sa0
+        } else {
+            let kernel = |x: f64| lod_kernel(name, x, scale, lef);
+            let mut total = 0.0;
+            for &x in &positions {
+                total += kernel(x);
+            }
+            let target = total / (nf as f64);
+            invert_monotonic(&kernel, target, positions[0], positions[positions.len() - 1])?
+        };
+        out.push((name.to_string(), ParamValue::Num(value)));
+        if name != "sa4" {
+            out.push((format!("sb{}", &name[2..]), ParamValue::Num(value)));
+        }
+    }
+    let fw = width_m / (nf as f64);
+    let (src, drn): ((i64, i64), (i64, i64)) = if nf % 2 != 0 {
+        ((1, (nf - 1) / 2), (1, (nf - 1) / 2))
+    } else {
+        ((2, nf / 2 - 1), (0, nf / 2))
+    };
+    let area = |(o, i): (i64, i64)| fw * ((o as f64) * sa0 + (i as f64) * sd);
+    let perim = |(o, i): (i64, i64)| ((2 * o) as f64) * (fw + sa0) + ((2 * i) as f64) * (fw + sd);
+    out.push(("as".to_string(), ParamValue::Num(area(src))));
+    out.push(("ad".to_string(), ParamValue::Num(area(drn))));
+    out.push(("ps".to_string(), ParamValue::Num(perim(src))));
+    out.push(("pd".to_string(), ParamValue::Num(perim(drn))));
+    for (name, value) in [
+        ("spmt", 1e15 / 0.9),
+        ("spmb", 1e15 / 0.9),
+        ("spomt", 0.0),
+        ("spomb", 0.0),
+        ("spomt1", 1e60 / 0.9),
+        ("spomb1", 1e60 / 0.9),
+        ("dfm_flag", 0.0),
+    ] {
+        out.push((name.to_string(), ParamValue::Num(value)));
+    }
+    out.push(("sapb".to_string(), ParamValue::Str(VIRTUOSO_SAPB.to_string())));
+    Ok(out)
+}
+
 fn macro_name(polarity: &str) -> &'static str {
     match polarity {
         "nmos" => "nch_mac",
@@ -128,7 +237,15 @@ pub fn numeric_card(
     nf: i64,
     mult: i64,
     mismatch: Option<f64>,
+    layout: Option<&str>,
+    macro_params: &[(String, ParamValue)],
 ) -> PdkResult<NumericCard> {
+    let layout = layout.unwrap_or(DEFAULT_LAYOUT).trim().to_lowercase();
+    if !LAYOUTS.contains(&layout.as_str()) {
+        return Err(PdkError::model(format!(
+            "unknown TSMC28 layout {layout:?}; expected one of {LAYOUTS:?}"
+        )));
+    }
     let polarity = normalize_polarity(polarity)?;
     let corner = normalize_corner(corner)?;
     let width_um = w_um.ok_or_else(|| PdkError::model("w_um is required"))?;
@@ -192,21 +309,39 @@ pub fn numeric_card(
 
     let macro_id = macro_name(polarity);
     let mismatch_v = mismatch.unwrap_or(0.0);
-    let params = vec![
+    let geometry = vec![
         ("w".to_string(), ParamValue::Num(width_um * 1e-6)),
         ("l".to_string(), ParamValue::Num(length_um * 1e-6)),
         ("nf".to_string(), ParamValue::Num(nf as f64)),
         ("multi".to_string(), ParamValue::Num(mult as f64)),
         ("_delvto".to_string(), ParamValue::Num(mismatch_v)),
     ];
-    let instance = program.instantiate(macro_id, &params).map_err(|e| {
+    let wrap = |e: co_spice::SpiceError| {
         // The reference wraps only a SpiceElaborationError into Tsmc28ModelError.
         if e.kind == SpiceErrorKind::Elaboration {
             PdkError::model(e.message)
         } else {
             PdkError::from(e)
         }
-    })?;
+    };
+    // `{**lde, **overrides}`: generated layout values, then explicit overrides
+    // replacing in place (dict-merge order), all after the geometry.
+    let mut applied: Vec<(String, ParamValue)> = Vec::new();
+    if layout == "virtuoso" {
+        let probe = program.instantiate(macro_id, &geometry).map_err(wrap)?;
+        let scale = probe.scope.evaluate("scale").map_err(PdkError::from)?;
+        applied = virtuoso_lde(width_um * 1e-6, length_um * 1e-6, nf, scale)?;
+    }
+    for (name, value) in macro_params {
+        if let Some(slot) = applied.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = value.clone();
+        } else {
+            applied.push((name.clone(), value.clone()));
+        }
+    }
+    let mut params = geometry;
+    params.extend(applied);
+    let instance = program.instantiate(macro_id, &params).map_err(wrap)?;
 
     let mos_elements: Vec<&Statement> = instance
         .elements()

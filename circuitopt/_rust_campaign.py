@@ -211,6 +211,21 @@ def _reference_width_um(dev) -> float | None:
     return None if ref is None else float(ref)
 
 
+def _macro_params(dev) -> list[tuple[str, float | None, str | None]]:
+    """TSMC28 explicit ``instance`` overrides as ``(name, number, expression)``
+    records. The layout itself travels separately (:func:`_macro_layout`) so the
+    Rust card build regenerates it at every candidate geometry."""
+    return [(str(name), None, value) if isinstance(value, str)
+            else (str(name), float(value), None)
+            for name, value in getattr(dev, "macro_instance", ())]
+
+
+def _macro_layout(dev) -> str | None:
+    """TSMC28 instance-geometry layout, ``None`` for other PDKs."""
+    layout = getattr(dev, "macro_layout", None)
+    return None if layout is None else str(layout)
+
+
 def _vin_norm(input_drives: Mapping[str, float], ac_drives: Mapping[str, float]) -> float:
     """Reproduce the gain normalization in ``ac_solver.ac_solve``."""
     norm_vals = list(ac_drives.values()) if ac_drives else list(input_drives.values())
@@ -465,6 +480,8 @@ class BsimCampaign:
                 float(dev.temperature) - 273.15,
                 _ac_term(acd), _ac_term(acg), _ac_term(acs),
                 _reference_width_um(dev),
+                _macro_params(dev),
+                _macro_layout(dev),
             ))
 
         dc_tol = float(getattr(topo, "dc_tol", None) or DC_FALLBACK_TOL)

@@ -71,6 +71,72 @@ Supported corners are `tt`, `ss`, `ff`, `sf`, and `fs`; `nom` aliases `tt`.
 `temperature` is expressed in kelvin. Per-instance threshold mismatch is
 forwarded through the macro `_delvto` parameter.
 
+### Layout-dependent parameters (`instance`)
+
+With `"layout": "macro"` the macro's own defaults apply: `sa = saref`,
+`sb = sbref`, `spa`, `sap`, `spba` ... at their reference values, and
+`sca = scb = scc = 0`. That is a device with no LOD or layout-dependent shift. A Virtuoso schematic
+of the TSMC N28 PDK netlists layout-derived values instead, for example for
+`nch_mac l=30n w=500n nf=1`:
+
+```
+sd=100n ad=3.75e-14 as=3.75e-14 pd=1.15u ps=1.15u nrd=0.662935 nrs=0.662935
+sa=75.0n sb=75.0n sa1=75.0n ... spa=100n ... sap=91.9776n sapb=114.444n
+spba=115.715n spba1=117.043n dfm_flag=0 spmt=1.11111e+15 ...
+```
+
+`"layout": "virtuoso"`, the default, generates these values the way the CDF
+does, for any W, L and `nf`. `"layout": "macro"` keeps the macro's defaults and
+is what the ngspice oracle deck (w/l/nf only) and the model report use. The
+Rust campaign engine regenerates the layout at every candidate geometry, so
+size sweeps, corners and Monte Carlo use the same values as the scalar path.
+The
+rules were reverse-engineered from TSMC N28 HPC+ schematic netlists: the LDE
+terms from core and ulvt `nch_mac`/`pch_mac` at L = 30 nm with nf = 1 to 40, the
+areas and perimeters also from L = 1 µm and nf up to 220:
+
+- Fingers sit at `sa0 + i·(sd + L)` from the diffusion edge, with `sa0 = 75 nm`
+  and `sd = 100 nm`.
+- Each of `sa`, `sa1`, `sa2`, `sa3`, `sa4` is the distance at which the
+  macro's own stress kernel for that term equals the kernel's mean over the
+  fingers (`inv_sa`, `inv_sa1` ... and the `1/(s·scale + 1 nm)` of `sap`).
+  For `sa` this is BSIM4's multi-finger average; `sb_k = sa_k`.
+- `spa`, `sap`, `spba`, `spba1` follow from the macro's own expressions. The
+  CDF writes `sapb` with `spbvar − spavar + 1 nm`, which the adapter reproduces.
+- `spmt = spmb = 1e15/0.9`, `spomt = spomb = 0` and `spomt1`/`spomb1` are the
+  CDF's "no metal nearby" values.
+- Areas and perimeters are whole diffusion rectangles (`75 nm` outer, `100 nm`
+  inner). With an even `nf` the source owns both outer diffusions.
+
+Against 20 netlisted instances, every value agrees to the netlist's 6
+significant digits, and the drain current matches the card built from the
+netlisted values to 3e-7. Not reproduced:
+
+- `nrd`/`nrs`: the CDF folds in a contact term that the samples do not pin
+  down, so the macro default is kept. On a 500 nm single-finger NMOS that is a
+  0.6 % (0.45 V) to 1.2 % (0.9 V) current difference; pass the netlisted
+  value through `instance` if it matters.
+- Some large instances in those netlists carried no LDE parameters at all
+  (only `sd`, areas and perimeters). For them use `"layout": "macro"` with
+  `"instance": {"sd": "100n", ...}`.
+- The LDE terms were only sampled at L = 30 nm; other lengths rely on the
+  kernels' own L dependence.
+
+Or copy them into the binding to reproduce one instance exactly:
+
+```json
+"MN": {"pdk": "tsmc28hpcp", "model": "nmos", "section": "inherit", "bin": "auto",
+       "instance": {"sd": "100n", "sa": "75.0n", "sb": "75.0n", "spa": "100n",
+                    "sap": "91.9776n", "...": "..."}}
+```
+
+Values are numbers or SPICE number strings. Names must be parameters of the
+macro, so a typo fails. `w`, `l`, `nf` and `multi` stay on `W`/`L`/`NF`/`mult`.
+For the instance above the netlisted values lower the current at
+Vgs = Vds = 0.45 V by 19 % (about +19 mV of Vgs). The values depend on W and
+`nf`, so copy them for each geometry. The netlist did not pass `sca`/`sodx`,
+so Spectre also used the macro defaults for those.
+
 ## Analysis Coverage
 
 The native path supports:

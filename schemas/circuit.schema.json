@@ -449,7 +449,7 @@
           "temperature": {"$ref": "#/$defs/positiveNumber"},
           "voltage": {"type": "string", "enum": ["2.5V", "3.3V", "2d5", "3d3"]},
           "NF": {"type": "integer", "minimum": 1},
-          "layout": {"type": "string", "enum": ["virtuoso", "wrapper"], "description": "GPDK045 instance geometry: virtuoso (the Virtuoso CDF's) or wrapper (the deck's defaults)."},
+          "layout": {"type": "string", "enum": ["virtuoso", "wrapper", "macro"], "description": "Instance geometry: virtuoso (the Virtuoso CDF's), wrapper/macro (the deck's defaults; GPDK045 / TSMC28)."},
           "instance": {
             "type": "object",
             "description": "Layout-dependent instance parameters copied from a netlist (sa, sb, sd, spa, as, ...); numbers or SPICE number strings.",

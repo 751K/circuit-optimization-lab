@@ -207,7 +207,8 @@ during parsing; there is no default-PDK fallback.
   `nch_mac` / `pch_mac` core wrappers from the licensed 1d8 HSPICE deck. Use
   `vb=0.9` for a PMOS bulk tied to the core supply. Supported corners are
   `tt`/`ss`/`ff`/`sf`/`fs` (`nom` aliases `tt`); `temperature` is in kelvin and
-  `NF` is passed natively to the foundry macro. The portable default model entry is
+  `NF` is passed natively to the foundry macro. `instance` passes netlisted
+  layout-dependent macro parameters (`sa`, `sd`, `spa`, ...) through. The portable default model entry is
   `PDK/tsmc28hpcp/models/hspice/cln28hpcp_1d8_elk_v1d0_2p2.l`; overrides are
   `TSMC28_MODEL_DIR`, then `TSMC28_PDK_ROOT`. The default model types use the
   internal HSPICE parser plus native Berkeley BSIM4.5 backend for DC, AC, noise,

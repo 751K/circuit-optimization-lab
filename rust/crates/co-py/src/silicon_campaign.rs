@@ -69,6 +69,11 @@ pub struct DeviceStatic {
     /// Candidate-invariant: it is the device's `extract_w` kwarg / class default,
     /// not a swept geometry. `None` for FreePDK45/TSMC28 (they bin on corner).
     pub reference_width_um: Option<f64>,
+    /// TSMC28 explicit macro instance overrides (`instance`); empty elsewhere.
+    pub macro_params: Vec<(String, co_spice::ParamValue)>,
+    /// TSMC28 instance-geometry layout (`None` elsewhere). Regenerated per
+    /// candidate geometry inside the card build, so size sweeps stay exact.
+    pub layout: Option<String>,
     /// AC terminals (d, g, s) — bulk is a fixed `("v", 0.0)` fourth terminal.
     pub ac_d: mna::Term,
     pub ac_g: mna::Term,
@@ -210,6 +215,8 @@ fn build_handle(
             geom.mult,
             Some(geom.delvto),
             stat.reference_width_um,
+            stat.layout.as_deref(),
+            &stat.macro_params,
         )
         .map_err(|error| format!("numeric card failed: {}", error.message))?;
     let mut model = normalize_model(&card.model_parameters)?;
@@ -752,7 +759,28 @@ type SilDeviceRecord = (
     TermRecord,
     TermRecord,  // ac d, g, s
     Option<f64>, // reference_width_um (SKY130 extract_w; None elsewhere)
+    Vec<MacroParamRecord>, // TSMC28 explicit macro overrides (empty elsewhere)
+    Option<String>,        // TSMC28 layout (None elsewhere)
 );
+/// `(name, number, expression)`: exactly one of number/expression is set.
+pub(crate) type MacroParamRecord = (String, Option<f64>, Option<String>);
+
+pub(crate) fn macro_params_from_records(
+    records: Vec<MacroParamRecord>,
+) -> PyResult<Vec<(String, co_spice::ParamValue)>> {
+    records
+        .into_iter()
+        .map(|(name, number, expression)| match (number, expression) {
+            (Some(value), None) if value.is_finite() => {
+                Ok((name, co_spice::ParamValue::Num(value)))
+            }
+            (None, Some(text)) => Ok((name, co_spice::ParamValue::Str(text))),
+            _ => Err(PyValueError::new_err(format!(
+                "macro parameter {name:?} needs exactly one finite number or expression"
+            ))),
+        })
+        .collect()
+}
 type SilDcDeviceRecord = (Vec<TermRecord>, Vec<i64>);
 type SilResNoiseRecord = (TermRecord, TermRecord, f64);
 
@@ -825,6 +853,8 @@ pub(crate) fn build_silicon_template(
             temperature_k: record.2,
             temp_c: record.3,
             reference_width_um,
+            macro_params: macro_params_from_records(record.8)?,
+            layout: record.9,
             ac_d,
             ac_g,
             ac_s,

@@ -71,8 +71,17 @@ class circuitopt_core.CompiledPdk:
         #       tsmc28    -> HSPICE model directory (holds the .l delivery)
     def numeric_card(self, polarity, corner, temp_c,
                      w_um=None, l_um=None, nf=1, mult=1, mismatch=None,
-                     reference_width_um=None) -> dict
+                     reference_width_um=None, layout=None,
+                     macro_params=None) -> dict
 ```
+
+`layout` and `macro_params` are TSMC28-only (other PDKs reject them). `layout`
+is `None` (the `virtuoso` default) or `"macro"`/`"virtuoso"`, mirroring
+`Tsmc28CoreLibrary.device_cards(layout=...)`: `virtuoso` regenerates the CDF's
+layout-dependent macro parameters (`virtuoso_lde`, same float operation order)
+at the requested geometry. `macro_params` is a list of `(name, number, None)` /
+`(name, None, expression)` explicit overrides, merged over the layout values in
+dict-merge order (`instance=` in Python).
 
 `temp_c` is used only by TSMC28; `w_um`/`l_um` are required (positive µm);
 `mismatch` is `None` (no offset) or a `delvto` volts value.

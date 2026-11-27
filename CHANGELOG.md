@@ -185,6 +185,27 @@ release checklist.
   预算会让这类电路静默落入稠密最小二乘回退。`Topology` 新增 `dc_max_iterations`，
   AC 与 campaign 两条通路都读取，并可在电路 JSON 中设置；不设置时行为与此前一致。
 
+### Changed / 变更
+
+- **TSMC28HPC+ instances default to the Virtuoso geometry / TSMC28HPC+ 实例默认采用 Virtuoso 几何**
+
+  **English:** TSMC28 devices now default to `layout="virtuoso"`: the
+  layout-dependent macro parameters the TSMC N28 Virtuoso CDF netlists (`sa`,
+  `sa1`…`sa4`, `sd`, `sapb`, metal-proximity constants, areas and perimeters),
+  reverse-engineered from schematic netlists and reproduced there to 6
+  significant digits, instead of the macro's reference defaults, which carry no
+  LOD stress. A 500 nm single-finger NMOS loses about 19 % of its current at
+  0.45 V. `layout="macro"` restores the previous cards; `instance` passes
+  netlisted values through. The Rust card builder and campaign take the same
+  `layout`/overrides and regenerate the layout at every candidate geometry.
+  `nrd`/`nrs` still follow the macro (≤ 1.2 % on narrow single-finger devices).
+
+  **中文：** TSMC28 器件默认改为 `layout="virtuoso"`，使用 TSMC N28 Virtuoso CDF 写进网表的版图相关 macro 参数
+  （`sa`、`sa1`…`sa4`、`sd`、`sapb`、金属邻近常数、面积和周长），这些规则由原理图网表反推，并在样本上复现到
+  6 位有效数字；不再使用不含 LOD 应力的 macro 参考默认值。500 nm 单 finger NMOS 在 0.45 V 下电流约降 19 %。
+  `layout="macro"` 恢复原来的器件卡；`instance` 可透传网表参数。Rust 建卡和 campaign 接受同样的
+  `layout`/覆盖参数，并在每个候选尺寸上重新生成。`nrd`/`nrs` 仍沿用 macro 默认值（窄单 finger 管影响 ≤ 1.2 %）。
+
 ### Fixed / 修复
 
 - **BSIM4 bypass zeroed a fresh handle / BSIM4 bypass 在新建 handle 上返回零值**

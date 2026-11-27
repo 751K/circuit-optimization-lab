@@ -117,6 +117,10 @@ def test_native_5t_ota_matches_ngspice_ac_and_noise():
     from circuitopt.ngspice_ac import ac_ngspice, ac_response, noise_ngspice
 
     spec = load_circuit_json(CONFIG)
+    # The oracle deck instantiates the macros with w/l/nf only (the deck's own
+    # defaults), so the native side is pinned to the same macro layout.
+    for kwargs in spec.device_kwargs.values():
+        kwargs["layout"] = "macro"
     # The tsmc28hpcp_ngspice classes register on import of circuitopt.tsmc28_model
     # and nothing in the import graph pulls it in; renaming the models without
     # this leaves them unregistered and the deck falls through to the FreePDK45

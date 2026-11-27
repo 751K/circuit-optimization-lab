@@ -163,7 +163,11 @@ impl CompiledPdk {
     /// are required by every PDK (a positive geometry). `mismatch` is `None` for
     /// no threshold offset. `reference_width_um` is the SKY130 `extract_w` card-bin
     /// width (`None` = bin on the actual width); FreePDK45/TSMC28 bin on corner and
-    /// ignore it.
+    /// ignore it. `layout` picks the TSMC28 instance geometry (`None` = the
+    /// `virtuoso` default, `macro` = the deck's defaults). `macro_params` are
+    /// explicit TSMC28 macro instance parameters
+    /// (layout-dependent `sa`, `sd`, `spa` ... or an expression), applied after
+    /// the geometry; other PDKs reject a non-empty list.
     #[allow(clippy::too_many_arguments)]
     pub fn numeric_card(
         &self,
@@ -176,7 +180,14 @@ impl CompiledPdk {
         mult: i64,
         mismatch: Option<f64>,
         reference_width_um: Option<f64>,
+        layout: Option<&str>,
+        macro_params: &[(String, co_spice::ParamValue)],
     ) -> PdkResult<NumericCard> {
+        if (layout.is_some() || !macro_params.is_empty()) && !matches!(self.kind, PdkKind::Tsmc28) {
+            return Err(PdkError::model(
+                "layout and macro instance parameters are only supported for TSMC28",
+            ));
+        }
         match self.kind {
             PdkKind::Freepdk45 => {
                 freepdk45::numeric_card(self, polarity, corner, w_um, l_um, nf, mult, mismatch)
@@ -193,7 +204,8 @@ impl CompiledPdk {
                 reference_width_um,
             ),
             PdkKind::Tsmc28 => tsmc28::numeric_card(
-                self, polarity, corner, temp_c, w_um, l_um, nf, mult, mismatch,
+                self, polarity, corner, temp_c, w_um, l_um, nf, mult, mismatch, layout,
+                macro_params,
             ),
         }
     }
