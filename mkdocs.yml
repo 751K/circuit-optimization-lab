@@ -52,6 +52,7 @@ nav:
   - Licenses & Notices: third_party_licenses.md
   - PDK Guides:
       - TSMC28HPC+ Native Adapter: tsmc28hpcp.md
+      - GPDK045 Native Adapter: gpdk045.md
   - Design Cases:
       - Status and Index: design_cases.md
       - SKY130 FD-OTA: sky130_fd_ota_design.md
@@ -64,6 +65,7 @@ nav:
       - 项目说明: README_zh.md
       - PDK 支持矩阵: pdk_support_zh.md
       - TSMC28HPC+ 本地适配: tsmc28hpcp_zh.md
+      - GPDK045 原生适配: gpdk045_zh.md
       - 核心求解器概览: module_overview_zh.md
       - JSON 电路描述格式: json_circuit_format_zh.md
       - 本地服务 API: service_api_zh.md

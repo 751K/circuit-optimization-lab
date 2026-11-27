@@ -16,6 +16,7 @@ CircuitOpt 通过逐器件模型绑定选择工艺。技术上可以在一个电
 | TSMC28HPC+ core | `tsmc28hpcp.nmos`、`tsmc28hpcp.pmos` | 内部 HSPICE 前端 + 原生 Berkeley BSIM4.5 | 支持 | 编译 Rust core + 原生 C BSIM4 BE/Gear2 | 支持 | Licensed 模型文件；装发布 wheel 不需要其他条件 |
 | TSMC28HPC+ oracle | `tsmc28hpcp_ngspice.nmos`、`tsmc28hpcp_ngspice.pmos` | 显式 ngspice 对照路径 | 仅用于 oracle | 仅用于 oracle | 不是默认周期后端 | Licensed 模型文件和 ngspice |
 | TSMC65N core | `tsmc65n.nmos`、`tsmc65n.pmos` | 内部 HSPICE 前端 + 原生 Berkeley BSIM4.5 | 支持 | 编译 Rust core + 原生 C BSIM4 BE/Gear2 | 已接入原生端口后端，需按周期拓扑验证 | Licensed 2.5 V / 3.3 V 模型文件；装发布 wheel 不需要其他条件 |
+| GPDK045 | `gpdk045.nmos`、`gpdk045.pmos`（另有 hvt/lvt/native/1.8 V 器件） | Spectre 模型库前端 + 原生 Berkeley BSIM4.5 | 支持 | 编译 Rust core + 原生 C BSIM4 BE/Gear2 | 已接入原生端口后端，需按周期拓扑验证 | GPDK045 v6.0 Spectre 模型库（Cadence 授权）；装发布 wheel 不需要其他条件 |
 
 这里的“支持”表示分析链路已经接通，不表示自动达到 foundry sign-off 等价。每个新拓扑仍应对合适的
 参考仿真器做回归。
@@ -97,6 +98,18 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
   sign-off 检查。
 - 详见 [TSMC65N 原生适配](tsmc65n_zh.md)。
 
+### GPDK045
+
+- 读取 Cadence GPDK045 v6.0 Spectre 模型库（`gpdk045_mos.scs`）：在内存中解析并求值
+  工艺角 section、`inline subckt` 器件包装和 30 个分箱的 BSIM4 模型卡。
+- 器件：1.1 V 标准/高/低/native Vt 与 1.8 V 标准/native，可用简称、Virtuoso cell 名
+  （`nmos1v`）或 Spectre 子电路名（`g45n1svt`）绑定。
+- 工艺角：`tt`、`ff`、`ss`、`fs`、`sf`、`mc`；`nom` 等同 `tt`。
+- 多晶/金属电阻和 MIM 电容可在 JSON 的 `resistors`/`capacitors` 中绑定，加载时展开为模型库定义的 R/C 网络。
+- 通过 Python 器件 API 暴露模型库的逐器件失配随机量和全局工艺随机量；样本由调用方抽取。
+- 没有建模包装子电路里的多晶栅电阻。
+- 详见 [GPDK045 原生适配](gpdk045_zh.md)。
+
 ## JSON 绑定
 
 ```json
@@ -139,6 +152,7 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
 | 额外 SKY130 解析卡 | `SKY130_CARD_DIR`，然后使用包内卡 |
 | TSMC28 模型目录 | `TSMC28_MODEL_DIR`、`TSMC28_PDK_ROOT`、项目内忽略入口、`PDK_ROOT/tsmc28hpcp` |
 | TSMC65 模型目录 | `TSMC65_MODEL_DIR`、`TSMC65_PDK_ROOT`、项目内忽略入口、`PDK_ROOT/tsmc65n` |
+| GPDK045 模型目录 | `GPDK045_MODEL_DIR`、`GPDK045_PDK_ROOT`、项目内忽略的 `PDK/gpdk045`、`PDK_ROOT/gpdk045` |
 | ngspice | `NGSPICE_BIN`、虚拟环境约定位置、`PATH` |
 
 ## 不替代的流程

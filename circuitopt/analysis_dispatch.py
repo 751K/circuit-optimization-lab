@@ -463,6 +463,16 @@ def run_analysis_suite(spec_or_path: CircuitSpec | str | Path,
     (byte-identical to the old behaviour).
     """
     spec = _as_spec(spec_or_path)
+    if corner is not None and getattr(spec, "passives", None):
+        requested = "tt" if str(corner).lower() == "nom" else str(corner).lower()
+        stale = sorted(name for name, entry in spec.passives.items()
+                       if entry["section"] != requested)
+        if stale:
+            # PDK passives are expanded at load time with their own section;
+            # running a different corner would silently mix corners.
+            raise ValueError(
+                f"corner {corner!r} conflicts with the fixed section of PDK "
+                f"passive(s) {stale}; set their section to {requested!r} in the JSON")
     raw_analysis_cfg = analyses if analyses is not None else (spec.analyses or {})
     analysis_cfg = {
         key: (dict(value) if isinstance(value, dict) else value)

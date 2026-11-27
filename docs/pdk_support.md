@@ -17,6 +17,7 @@ process consistently.
 | TSMC28HPC+ core | `tsmc28hpcp.nmos`, `tsmc28hpcp.pmos` | Internal HSPICE frontend + native Berkeley BSIM4.5 | Yes | Compiled Rust core + native C BSIM4 BE/Gear2 | Yes | Licensed supported model file; none else for a released wheel |
 | TSMC28HPC+ oracle | `tsmc28hpcp_ngspice.nmos`, `tsmc28hpcp_ngspice.pmos` | Explicit ngspice comparison path | Oracle only | Oracle only | Not the default periodic backend | Licensed model file and ngspice |
 | TSMC65N core | `tsmc65n.nmos`, `tsmc65n.pmos` | Internal HSPICE frontend + native Berkeley BSIM4.5 | Yes | Compiled Rust core + native C BSIM4 BE/Gear2 | Native terminal backend; validate each periodic topology | Licensed 2.5 V / 3.3 V model files; none else for a released wheel |
+| GPDK045 | `gpdk045.nmos`, `gpdk045.pmos` (+ hvt/lvt/native/1.8 V flavours) | Spectre model-library frontend + native Berkeley BSIM4.5 | Yes | Compiled Rust core + native C BSIM4 BE/Gear2 | Native terminal backend; validate each periodic topology | GPDK045 v6.0 Spectre deck (Cadence licence); none else for a released wheel |
 
 Building `circuitopt_core` from a source checkout (instead of installing a
 released wheel) additionally needs a Rust toolchain (rustup) and a C compiler
@@ -114,6 +115,21 @@ an appropriate reference.
   sections, statistical variation flows, layout extraction, or sign-off checks.
 - See the [TSMC65N Native Adapter](tsmc65n.md).
 
+### GPDK045
+
+- Reads the Cadence GPDK045 v6.0 Spectre deck (`gpdk045_mos.scs`): corner
+  sections, `inline subckt` device wrappers and 30-bin BSIM4 cards are parsed
+  and evaluated in memory.
+- Devices: 1.1 V standard/high/low/native Vt and 1.8 V standard/native, bound by
+  short name, Virtuoso cell name (`nmos1v`) or Spectre wrapper (`g45n1svt`).
+- Corners: `tt`, `ff`, `ss`, `fs`, `sf`, `mc`; `nom` aliases `tt`.
+- Poly and metal resistors and the MIM capacitor bind in the JSON `resistors` /
+  `capacitors` blocks and are expanded into the deck's R/C network at load time.
+- Exposes the deck's per-instance mismatch draws and global process draws through
+  the Python device API; drawing samples is left to the caller.
+- The poly gate resistor in each wrapper is not modelled.
+- See the [GPDK045 Native Adapter](gpdk045.md).
+
 ## JSON Binding
 
 ```json
@@ -156,6 +172,7 @@ documented under `models` in the [Circuit JSON Format](json_circuit_format.md).
 | Additional SKY130 resolved cards | `SKY130_CARD_DIR`, then bundled package cards |
 | TSMC28 model directory | `TSMC28_MODEL_DIR`, `TSMC28_PDK_ROOT`, project-local ignored entry, then `PDK_ROOT/tsmc28hpcp` |
 | TSMC65 model directory | `TSMC65_MODEL_DIR`, `TSMC65_PDK_ROOT`, project-local ignored entry, then `PDK_ROOT/tsmc65n` |
+| GPDK045 model directory | `GPDK045_MODEL_DIR`, `GPDK045_PDK_ROOT`, project-local ignored `PDK/gpdk045`, then `PDK_ROOT/gpdk045` |
 | ngspice | `NGSPICE_BIN`, virtual-environment locations, then `PATH` |
 
 ## What CircuitOpt Does Not Replace

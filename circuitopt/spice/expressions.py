@@ -341,6 +341,9 @@ def _builtin(name: str, arguments: tuple[float, ...]) -> float:
     if key == "exp":
         _require_arity(name, arguments, 1)
         return math.exp(arguments[0])
+    if key == "tanh":
+        _require_arity(name, arguments, 1)
+        return math.tanh(arguments[0])
     if key == "log":
         _require_arity(name, arguments, 1)
         return math.log(arguments[0])

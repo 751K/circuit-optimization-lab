@@ -72,6 +72,35 @@ def tsmc28_model_dir() -> str:
                  if os.path.isfile(os.path.join(path, model_file))), candidates[0])
 
 
+def gpdk045_model_dir() -> str:
+    """Cadence GPDK045 Spectre model directory without embedding a machine path.
+
+    Resolution order is ``GPDK045_MODEL_DIR``, ``GPDK045_PDK_ROOT``, the portable
+    project-local ``PDK/gpdk045``, then ``PDK_ROOT/gpdk045``. A root may itself be
+    the ``models/spectre`` directory, the ``gpdk045_v_6_0`` delivery, or a
+    directory holding that delivery.
+    """
+    configured_dir = os.environ.get("GPDK045_MODEL_DIR")
+    if configured_dir:
+        return _absolute(configured_dir)
+    configured_root = os.environ.get("GPDK045_PDK_ROOT")
+    if configured_root:
+        roots = [_absolute(configured_root)]
+    else:
+        roots = [
+            os.path.join(PROJECT_ROOT, "PDK", "gpdk045"),
+            os.path.join(pdk_root(), "gpdk045"),
+        ]
+    roots = list(dict.fromkeys(roots))
+    candidates = []
+    for root in roots:
+        candidates.extend([root, os.path.join(root, "models", "spectre")])
+        candidates.extend(sorted(glob(os.path.join(root, "*", "models", "spectre"))))
+    model_file = "gpdk045_mos.scs"
+    return next((path for path in candidates
+                 if os.path.isfile(os.path.join(path, model_file))), candidates[0])
+
+
 def tsmc65_model_dir(voltage: str = "2.5V") -> str:
     """TSMC65N HSPICE model directory for one voltage-family deck.
 

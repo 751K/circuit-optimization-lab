@@ -21,6 +21,38 @@ release checklist.
 
 ### Added / 新增
 
+- **GPDK045 native BSIM4 PDK adapter / GPDK045 native BSIM4 工艺适配**
+
+  **English:** Added a `gpdk045` adapter for the Cadence Generic PDK 45 nm
+  (v6.0) Spectre MOS deck, backed by a new structural Spectre model-library
+  parser (`circuitopt.spice.spectre_models`). It evaluates the corner sections
+  (TT/FF/SS/FS/SF/MC), the `inline subckt` wrappers and the 30-bin BSIM4 cards
+  in memory, binds 1.1 V standard/high/low/native and 1.8 V devices by short,
+  Virtuoso-cell or Spectre-wrapper name, and exposes the deck's per-instance
+  mismatch and global process draws through the Python device API. Poly/metal
+  resistors and the MIM capacitor can be bound in `resistors`/`capacitors` and
+  are expanded into the deck's R/C network, with Virtuoso-style `segments`.
+  Instances default to `layout="virtuoso"`, the diffusion geometry the Virtuoso
+  CDF netlists (`sa = sb = 140 nm`, `sd = 160 nm`, areas/perimeters), so the LOD
+  stress Spectre sees is included; `instance` passes single netlisted values
+  through, and `wpemod` is forced to 0 because the cards are BSIM4.3. Against
+  Spectre on a Virtuoso schematic a narrow NMOS diode and a 6-finger mirror agree
+  to 1 mV / 0.5 %; with `layout="wrapper"` Idsat matches the PDK model-report
+  targets within 1.4 % at every corner. The delivery stays external
+  (`GPDK045_MODEL_DIR` or `PDK/gpdk045`).
+
+  **中文：** 新增 Cadence Generic PDK 45 nm（v6.0）Spectre MOS 模型库的 `gpdk045`
+  适配器，以及新的 Spectre 模型库结构解析器（`circuitopt.spice.spectre_models`）。
+  在内存中求值 TT/FF/SS/FS/SF/MC 工艺角 section、`inline subckt` 器件包装和 30 个
+  分箱的 BSIM4 模型卡；1.1 V 标准/高/低/native Vt 与 1.8 V 器件可用简称、Virtuoso
+  cell 名或 Spectre 子电路名绑定；通过 Python 器件 API 暴露逐器件失配和全局工艺随机量。
+  多晶/金属电阻和 MIM 电容可在 `resistors`/`capacitors` 中绑定，并展开为模型库定义的 R/C 网络，
+  支持与 Virtuoso 相同的 `segments`。实例默认 `layout="virtuoso"`，使用 Virtuoso CDF 写进网表的扩散区几何
+  （`sa = sb = 140 nm`、`sd = 160 nm`、面积/周长），因此包含 Spectre 看到的 LOD 应力；`instance` 可透传单个
+  网表参数；模型卡为 BSIM4.3，故强制 `wpemod=0`。与 Virtuoso 原理图上的 Spectre 结果相比，窄 NMOS 二极管和
+  6 finger 镜像管误差在 1 mV / 0.5 % 以内；`layout="wrapper"` 下 Idsat 在所有工艺角与 PDK 模型报告目标值相差
+  不超过 1.4 %。模型文件保持外部提供（`GPDK045_MODEL_DIR` 或 `PDK/gpdk045`）。
+
 - **TSMC65N native BSIM4 PDK adapter / TSMC65N native BSIM4 工艺适配**
 
   **English:** Added a native TSMC65N adapter for the licensed HSPICE model

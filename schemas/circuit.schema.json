@@ -102,20 +102,22 @@
     },
     "resistors": {
       "type": "array",
-      "description": "Two-terminal resistors between nodes a and b (R in ohms).",
+      "description": "Two-terminal resistors between nodes a and b: a value R in ohms, or a PDK cell binding (gpdk045) expanded at load time.",
       "items": {
         "oneOf": [
           {"$ref": "#/$defs/resistorObject"},
+          {"$ref": "#/$defs/pdkPassiveObject"},
           {"$ref": "#/$defs/abValueTuple"}
         ]
       }
     },
     "capacitors": {
       "type": "array",
-      "description": "Two-terminal capacitors between nodes a and b (C in farads).",
+      "description": "Two-terminal capacitors between nodes a and b: a value C in farads, or a PDK cell binding (gpdk045 mimcap) expanded at load time.",
       "items": {
         "oneOf": [
           {"$ref": "#/$defs/capacitorObject"},
+          {"$ref": "#/$defs/pdkPassiveObject"},
           {"$ref": "#/$defs/abValueTuple"}
         ]
       }
@@ -446,7 +448,13 @@
           "extract_w": {"$ref": "#/$defs/positiveNumber"},
           "temperature": {"$ref": "#/$defs/positiveNumber"},
           "voltage": {"type": "string", "enum": ["2.5V", "3.3V", "2d5", "3d3"]},
-          "NF": {"type": "integer", "minimum": 1}
+          "NF": {"type": "integer", "minimum": 1},
+          "layout": {"type": "string", "enum": ["virtuoso", "wrapper"], "description": "GPDK045 instance geometry: virtuoso (the Virtuoso CDF's) or wrapper (the deck's defaults)."},
+          "instance": {
+            "type": "object",
+            "description": "Layout-dependent instance parameters copied from a netlist (sa, sb, sd, spa, as, ...); numbers or SPICE number strings.",
+            "additionalProperties": {"type": ["number", "string"]}
+          }
         }
       }
     },
@@ -910,6 +918,27 @@
         "a": {"$ref": "#/$defs/name"},
         "b": {"$ref": "#/$defs/name"},
         "C": {"$ref": "#/$defs/positiveNumber"}
+      }
+    },
+    "pdkPassiveObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "a", "b", "pdk", "model", "w", "l", "section"],
+      "description": "PDK passive cell, expanded into the deck's R/C network with internal nodes named <name>.<node>.",
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "a": {"$ref": "#/$defs/name"},
+        "b": {"$ref": "#/$defs/name"},
+        "body": {"$ref": "#/$defs/name"},
+        "pdk": {"const": "gpdk045"},
+        "model": {"type": "string"},
+        "w": {"$ref": "#/$defs/positiveNumber"},
+        "l": {"$ref": "#/$defs/positiveNumber"},
+        "mult": {"type": "integer", "minimum": 1},
+        "segments": {"type": "integer", "minimum": 1, "description": "Resistors only: copies of the cell, each with its own end resistances (Virtuoso Segments)."},
+        "connection": {"type": "string", "enum": ["series", "parallel"], "description": "How segments connect (default series)."},
+        "section": {"type": "string", "enum": ["tt", "nom", "ff", "ss", "fs", "sf", "mc"]},
+        "temperature": {"$ref": "#/$defs/positiveNumber"}
       }
     },
     "isourceObject": {

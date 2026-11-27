@@ -32,6 +32,7 @@
 
 - [TSMC28HPC+ 原生适配](tsmc28hpcp_zh.md)
 - [TSMC65N 原生适配](tsmc65n_zh.md)
+- [GPDK045 原生适配](gpdk045_zh.md)
 - [PDK 支持矩阵](pdk_support_zh.md)
 
 Foundry 模型文件只是本地输入，不属于仓库内容，必须保持 Git 忽略，并继续受原许可协议约束。
@@ -55,6 +56,7 @@ Foundry 模型文件只是本地输入，不属于仓库内容，必须保持 Gi
 | [MCP 服务](mcp_server_zh.md) | LLM 工具与资源协议 | 持续维护 |
 | [TSMC28HPC+ 适配](tsmc28hpcp_zh.md) | Licensed 本地模型接入 | 持续维护 |
 | [TSMC65N 适配](tsmc65n_zh.md) | Licensed 本地 65 nm 模型接入 | 持续维护 |
+| [GPDK045 适配](gpdk045_zh.md) | Cadence Generic 45 nm Spectre 模型库接入 | 持续维护 |
 | [许可证与第三方软件](third_party_licenses.md) | MIT 范围、BSIM4 致谢和第三方源码条款 | 持续维护 |
 | [运行环境与性能基准](environment_performance.md) | 带日期的性能测量和调优记录 | 参考快照 |
 | [设计案例](design_cases.md) | 设计推导与实验结果 | 按案例标记 |

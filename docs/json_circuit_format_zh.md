@@ -217,6 +217,12 @@ examples/periodic_rc.json
   `PDK/tsmc65n/models/online/<voltage>/hspice/`，可依次用
   `TSMC65_MODEL_DIR`、`TSMC65_PDK_ROOT` 覆盖。详见
   [TSMC65N 适配说明](tsmc65n_zh.md) 和 `examples/tsmc65n_inverter.json`。
+- **GPDK045**（`"gpdk045.nmos"` / `"gpdk045.pmos"`，其他器件可写 `nmos1v`、`pmos1v_lvt`、
+  `g45n1hvt` 这类名字）绑定 Cadence GPDK045 v6.0 Spectre 模型库。工艺角为
+  `tt`/`ff`/`ss`/`fs`/`sf`（`nom` 是 `tt` 别名）和 `mc`；核心器件 1.1 V，PMOS bulk 接电源时
+  用 `vb=1.1`。`layout` 为 `virtuoso`（默认，与 Virtuoso 原理图网表的扩散区几何一致）
+  或 `wrapper`（模型库包装子电路自带的默认值）。默认搜索路径为 `PDK/gpdk045`，可依次用 `GPDK045_MODEL_DIR`、
+  `GPDK045_PDK_ROOT` 覆盖。详见 [GPDK045 原生适配](gpdk045_zh.md)。
 - 一个电路里部分器件是 OTFT、部分是硅是合法的——例如互补硅 OTA 独立绑定 NMOS/PMOS
   器件。见 `examples/sky130_5t_ota.json`。
 - SKY130 正常仿真使用随包解析卡和原生 C BSIM4；FreePDK45、TSMC28HPC+ 与 TSMC65N 使用
@@ -376,6 +382,13 @@ bit 的 `decision_time` 附近脉冲到 `high`（评估）——锁存器在 CDA
 ```
 
 数组写法：`["RL", "OUT", "GND", 4e6]`。
+
+使用 PDK 时，条目可以不写 `R` 而写 cell 绑定——目前支持 GPDK045 的多晶和金属电阻
+（`{"pdk": "gpdk045", "model": "resnsppoly", "w": 1, "l": 100, "body": "GND",
+"section": "tt"}`）。loader 会把它展开成模型库里的 R/C 网络，内部节点命名为
+`<name>.<node>`；`segments`（配合 `connection` 为 `series`/`parallel`）会像 Virtuoso pcell
+那样把整个器件重复多份。`capacitors` 同样可以绑定 GPDK045 的 `mimcap`。详见
+[GPDK045 原生适配](gpdk045_zh.md)。
 
 ### `capacitors`
 

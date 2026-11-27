@@ -32,6 +32,7 @@ class CircuitSpec:
     model_types: dict | None = None      # device name -> model-registry key (e.g. "sky130.nmos")
     device_kwargs: dict | None = None    # device name -> extra ctor kwargs (vb, corner, ...)
     adc: dict | None = None              # optional ADC conversion workflow configuration
+    passives: dict | None = None         # PDK-bound resistor/capacitor name -> expansion summary
 
     def binding(self) -> CircuitBinding:
         """Bundle this spec's structure + process binding + default DC seed.
@@ -95,7 +96,8 @@ def _load_devices(raw_devices):
 # Restricted to a known set so a typo raises instead of being silently dropped by the
 # device constructor's ``**kwargs``. ``vb``/``extract_w``/``temperature`` are floats,
 # ``corner`` a SKY130 corner name, ``NF`` an integer finger count.
-_MODEL_KWARGS = ("vb", "bulk_rail", "extract_w", "temperature", "voltage", "NF")
+_MODEL_KWARGS = ("vb", "bulk_rail", "extract_w", "temperature", "voltage", "NF",
+                 "layout", "instance")
 _MODEL_BINDING_KEYS = ("pdk", "model", "section", "bin")
 
 
@@ -455,6 +457,138 @@ def _dc_max_iterations(value):
     return value
 
 
+_PDK_PASSIVE_KEYS = {"name", "a", "b", "body", "pdk", "model", "w", "l", "mult",
+                     "section", "temperature", "segments", "connection"}
+
+
+def _expand_pdk_passives(data, solved):
+    """Expand ``resistors``/``capacitors`` entries that carry a ``pdk`` binding.
+
+    Such an entry names a PDK cell (``{"pdk": "gpdk045", "model": "resnsppoly",
+    "w": 2, "l": 40, "body": "GND", "section": "tt"}``) instead of a value. It is
+    replaced by the deck's own R/C network; internal nodes are appended to the
+    solved set. A resistor may set ``segments`` (with ``connection`` ``series``,
+    the default, or ``parallel``): like the Virtuoso pcell, that is ``segments``
+    complete copies of the cell, each with its own end resistances, chained
+    through nodes ``<name>.j1`` ... or placed in parallel. Returns ``(resistors, capacitors, extra_solved, summary)`` where
+    the element lists hold the plain entries plus the expanded primitives.
+    """
+    resistors = list(data.get("resistors") or [])
+    capacitors = list(data.get("capacitors") or [])
+    plain = {"resistors": [], "capacitors": []}
+    extra_solved: list[str] = []
+    summary: dict[str, dict] = {}
+    for label, items in (("resistors", resistors), ("capacitors", capacitors)):
+        for i, item in enumerate(items):
+            if not (isinstance(item, dict) and "pdk" in item):
+                plain[label].append(item)
+                continue
+            where = f"{label}[{i}]"
+            unknown = sorted(set(item) - _PDK_PASSIVE_KEYS)
+            if unknown:
+                raise ValueError(f"{where}: unknown key(s) {unknown}; known: "
+                                 f"{sorted(_PDK_PASSIVE_KEYS)}")
+            missing = [k for k in ("name", "a", "b", "model", "w", "l", "section")
+                       if k not in item]
+            if missing:
+                raise ValueError(f"{where} missing {missing}")
+            pdk = str(item["pdk"]).strip().lower()
+            if pdk != "gpdk045":
+                raise ValueError(f"{where}: PDK-bound passives are only available "
+                                 f"for gpdk045, got {pdk!r}")
+            section = str(item["section"]).strip().lower()
+            if section == "inherit":
+                raise ValueError(
+                    f"{where}: a PDK passive needs an explicit section; 'inherit' is "
+                    "not routed to passives (set it to the corner you run)")
+            from .pdk.gpdk045.passives import load_gpdk045_passives
+
+            name = str(item["name"])
+            terminals = {"p": str(item["a"]), "n": str(item["b"])}
+            if "body" in item:
+                terminals["body"] = str(item["body"])
+            segments = item.get("segments", 1)
+            if not isinstance(segments, int) or isinstance(segments, bool) \
+                    or segments < 1:
+                raise ValueError(f"{where}.segments must be a positive integer")
+            connection = str(item.get("connection", "series")).strip().lower()
+            if connection not in ("series", "parallel"):
+                raise ValueError(
+                    f"{where}.connection must be 'series' or 'parallel'")
+            if label == "capacitors" and ("segments" in item or "connection" in item):
+                raise ValueError(f"{where}: segments apply to resistors only")
+            mult = int(item.get("mult", 1))
+            series = segments if connection == "series" else 1
+            if connection == "parallel":
+                mult *= segments
+            joints = [f"{name}.j{k}" for k in range(1, series)]
+            ends = [terminals["p"], *joints, terminals["n"]]
+            parts = []
+            try:
+                for k in range(series):
+                    part_terminals = {**terminals, "p": ends[k], "n": ends[k + 1]}
+                    parts.append(load_gpdk045_passives().expand(
+                        item["model"], name if series == 1 else f"{name}.s{k + 1}",
+                        part_terminals,
+                        width_um=_as_number(item["w"], f"{where}.w"),
+                        length_um=_as_number(item["l"], f"{where}.l"),
+                        mult=mult,
+                        corner=section,
+                        temperature_c=_as_number(item.get("temperature", 300.15),
+                                                 f"{where}.temperature") - 273.15,
+                    ))
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from exc
+            internal = [*joints, *(n for part in parts for n in part.internal_nodes)]
+            for node in internal:
+                if node in solved or node in extra_solved:
+                    raise ValueError(f"{where}: internal node {node!r} collides")
+                extra_solved.append(node)
+            for part in parts:
+                plain["resistors"].extend(list(r) for r in part.resistors)
+                plain["capacitors"].extend(list(c) for c in part.capacitors)
+            entry = {"pdk": pdk, "model": parts[0].model, "subckt": parts[0].subckt,
+                     "section": section, "terminals": terminals,
+                     "internal_nodes": internal}
+            if label == "resistors":
+                entry["R"] = sum(part.terminal_resistance for part in parts)
+                if segments > 1:
+                    entry["segments"], entry["connection"] = segments, connection
+            entry["C_parasitic" if label == "resistors" else "C_total"] = \
+                sum(part.total_capacitance for part in parts)
+            summary[name] = entry
+    return plain["resistors"], plain["capacitors"], extra_solved, summary
+
+
+def _guess_internal_nodes(guesses, summary, rails, bias):
+    """Seed passive internal nodes halfway between their two terminals."""
+    if not summary:
+        return guesses
+
+    def known(guess, node):
+        if node in guess:
+            return guess[node]
+        rail = rails.get(node)
+        if isinstance(rail, (int, float)):
+            return float(rail)
+        if isinstance(rail, str) and rail in bias:
+            return float(bias[rail])
+        return None
+
+    out = []
+    for guess in guesses:
+        guess = dict(guess)
+        for entry in summary.values():
+            a = known(guess, entry["terminals"]["p"])
+            b = known(guess, entry["terminals"]["n"])
+            if a is None or b is None:
+                continue
+            for node in entry["internal_nodes"]:
+                guess.setdefault(node, 0.5 * (a + b))
+        out.append(guess)
+    return out
+
+
 def circuit_from_dict(data):
     """Build CircuitSpec from a parsed JSON object."""
     if not isinstance(data, dict):
@@ -485,21 +619,30 @@ def circuit_from_dict(data):
     else:
         nf = int(nf)
 
+    solved = [str(x) for x in solved]
+    raw_resistors, raw_capacitors, passive_nodes, passive_summary = \
+        _expand_pdk_passives(data, solved)
+    solved = solved + passive_nodes
+    raw_bias = {str(k): v for k, v in data.get("bias", {}).items()}
+    dc_guesses = _guess_internal_nodes(
+        [{str(k): float(v) for k, v in guess.items()}
+         for guess in data.get("dc_guesses", [])],
+        passive_summary, rails, raw_bias)
+
     topo = Topology(
-        solved=[str(x) for x in solved],
+        solved=solved,
         devices=devices,
         rails={str(k): v for k, v in rails.items()},
         outputs=tuple(str(x) for x in data.get("outputs", ())),
         input_drives={str(k): float(v) for k, v in data.get("input_drives", {}).items()},
         ac_drives={str(k): float(v) for k, v in data.get("ac_drives", {}).items()},
         load_caps=_load_load_caps(data.get("load_caps")),
-        dc_guesses=[{str(k): float(v) for k, v in guess.items()}
-                    for guess in data.get("dc_guesses", [])],
+        dc_guesses=dc_guesses,
         aliases={str(k): str(v) for k, v in data.get("aliases", {}).items()},
         transient_inputs={str(k): str(v) for k, v in data.get("transient_inputs", {}).items()},
-        resistors=_load_elements(data.get("resistors"), "resistors", ("a", "b"), "R",
+        resistors=_load_elements(raw_resistors, "resistors", ("a", "b"), "R",
                                  positive=True),
-        capacitors=_load_elements(data.get("capacitors"), "capacitors", ("a", "b"), "C",
+        capacitors=_load_elements(raw_capacitors, "capacitors", ("a", "b"), "C",
                                   positive=True),
         isources=_load_elements(data.get("current_sources"), "current_sources",
                                 ("nplus", "nminus"), "I"),
@@ -537,6 +680,7 @@ def circuit_from_dict(data):
         signoff=dict(signoff) if signoff is not None else None,
         model_types=model_types or None, device_kwargs=device_kwargs or None,
         adc=dict(adc) if adc is not None else None,
+        passives=passive_summary or None,
     )
 
 

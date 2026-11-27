@@ -223,6 +223,14 @@ during parsing; there is no default-PDK fallback.
   search path is `PDK/tsmc65n/models/online/<voltage>/hspice/`, with overrides
   from `TSMC65_MODEL_DIR` and then `TSMC65_PDK_ROOT`. See
   [TSMC65N Local Adapter](tsmc65n.md) and `examples/tsmc65n_inverter.json`.
+- **GPDK045** (`"gpdk045.nmos"` / `"gpdk045.pmos"`, plus `nmos1v`, `pmos1v_lvt`,
+  `g45n1hvt`-style names for the other flavours) binds the Cadence GPDK045 v6.0
+  Spectre deck. Corners are `tt`/`ff`/`ss`/`fs`/`sf` (`nom` aliases `tt`) and
+  `mc`; core devices are 1.1 V, so use `vb=1.1` for a PMOS bulk on the supply.
+  `layout` is `virtuoso` (default: the diffusion geometry the Virtuoso
+  schematic netlists) or `wrapper` (the deck's own defaults).
+  The search path is `PDK/gpdk045`, with overrides from `GPDK045_MODEL_DIR` and
+  then `GPDK045_PDK_ROOT`. See [GPDK045 Native Adapter](gpdk045.md).
 - A mixed circuit (some devices OTFT, some silicon) is valid — e.g. a complementary
   silicon OTA binds NMOS/PMOS devices independently. See `examples/sky130_5t_ota.json`.
 - SKY130 normal simulation uses bundled resolved cards and the native C BSIM4
@@ -382,6 +390,14 @@ keyed by resistor name.
 ```
 
 Array form: `["RL", "OUT", "GND", 4e6]`.
+
+With a PDK, an entry may name a cell instead of `R` — currently GPDK045 poly and
+metal resistors (`{"pdk": "gpdk045", "model": "resnsppoly", "w": 1, "l": 100,
+"body": "GND", "section": "tt"}`). The loader expands it into the deck's R/C
+network with internal nodes `<name>.<node>`; `segments` (with `connection`
+`series`/`parallel`) repeats the whole cell as the Virtuoso pcell does.
+`capacitors` accepts the GPDK045
+`mimcap` the same way. See [GPDK045 Native Adapter](gpdk045.md).
 
 ### `capacitors`
 
