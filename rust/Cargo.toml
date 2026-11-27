@@ -25,3 +25,10 @@ members = [
 version = "2.7.0"
 edition = "2024"
 license = "MIT"
+
+[profile.release]
+# Do not run the system `strip`: on macOS 27 (ld-27037) it leaves the extension's
+# LC_SYMTAB string table unaligned, and dyld refuses to load the result
+# ("mis-aligned LINKEDIT string pool"). Release builds otherwise default to
+# strip = "debuginfo".
+strip = "none"
