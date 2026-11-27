@@ -14,4 +14,7 @@ rayon = "1.11"
 # generates the FFI struct layouts / function signatures from the same headers
 # host.c uses, so the ported Rust host shares an identical ABI with the vendor.
 cc = "1"
-bindgen = "0.71"
+# 0.73+: bindgen 0.71 turns every struct into an opaque `_address` blob when it
+# picks up libclang 22 (the newest clang on the ubuntu-26.04 runners), although
+# clang itself parses the headers cleanly; libclang 20/21 were unaffected.
+bindgen = "0.73"
