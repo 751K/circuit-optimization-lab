@@ -1,0 +1,258 @@
+{
+  "name": "freepdk45_cs_amp_servo",
+  "solved": [
+    "VS",
+    "G",
+    "VOUT",
+    "VBP",
+    "VCTL",
+    "NB",
+    "T",
+    "PA",
+    "VREF"
+  ],
+  "rails": {
+    "VDD": "VDD",
+    "GND": 0.0
+  },
+  "devices": [
+    {
+      "name": "M1",
+      "drain": "VOUT",
+      "gate": "G",
+      "source": "GND",
+      "W": 2.3,
+      "L": 0.07
+    },
+    {
+      "name": "M2A",
+      "drain": "VOUT",
+      "gate": "VBP",
+      "source": "VDD",
+      "W": 1.6,
+      "L": 0.15
+    },
+    {
+      "name": "M2T",
+      "drain": "VOUT",
+      "gate": "VCTL",
+      "source": "VDD",
+      "W": 1.6,
+      "L": 0.15
+    },
+    {
+      "name": "M3",
+      "drain": "VBP",
+      "gate": "VBP",
+      "source": "VDD",
+      "W": 0.8,
+      "L": 0.15
+    },
+    {
+      "name": "MNB",
+      "drain": "NB",
+      "gate": "NB",
+      "source": "GND",
+      "W": 2.0,
+      "L": 0.1
+    },
+    {
+      "name": "MNT",
+      "drain": "T",
+      "gate": "NB",
+      "source": "GND",
+      "W": 0.1,
+      "L": 2.0
+    },
+    {
+      "name": "MOA",
+      "drain": "PA",
+      "gate": "VOUT",
+      "source": "T",
+      "W": 0.2,
+      "L": 0.5
+    },
+    {
+      "name": "MOB",
+      "drain": "VCTL",
+      "gate": "VREF",
+      "source": "T",
+      "W": 0.2,
+      "L": 0.5
+    },
+    {
+      "name": "MPA",
+      "drain": "PA",
+      "gate": "PA",
+      "source": "VDD",
+      "W": 0.2,
+      "L": 0.5
+    },
+    {
+      "name": "MPB",
+      "drain": "VCTL",
+      "gate": "PA",
+      "source": "VDD",
+      "W": 0.2,
+      "L": 0.5
+    }
+  ],
+  "models": {
+    "M1": {
+      "pdk": "freepdk45",
+      "model": "nmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "M2A": {
+      "pdk": "freepdk45",
+      "model": "pmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "M2T": {
+      "pdk": "freepdk45",
+      "model": "pmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "M3": {
+      "pdk": "freepdk45",
+      "model": "pmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MNB": {
+      "pdk": "freepdk45",
+      "model": "nmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MNT": {
+      "pdk": "freepdk45",
+      "model": "nmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MOA": {
+      "pdk": "freepdk45",
+      "model": "nmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MOB": {
+      "pdk": "freepdk45",
+      "model": "nmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MPA": {
+      "pdk": "freepdk45",
+      "model": "pmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MPB": {
+      "pdk": "freepdk45",
+      "model": "pmos",
+      "section": "nom",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    }
+  },
+  "bias": {
+    "VDD": 1.1
+  },
+  "vsources": [
+    {
+      "name": "VIN",
+      "p": "VS",
+      "q": "GND",
+      "value": 0.33
+    }
+  ],
+  "resistors": [
+    {
+      "name": "RS",
+      "a": "VS",
+      "b": "G",
+      "R": 10.0
+    },
+    {
+      "name": "RB",
+      "a": "VBP",
+      "b": "NB",
+      "R": 150000.0
+    },
+    {
+      "name": "RT",
+      "a": "VDD",
+      "b": "VREF",
+      "R": 390000.0
+    },
+    {
+      "name": "RBOT",
+      "a": "VREF",
+      "b": "GND",
+      "R": 700000.0
+    }
+  ],
+  "capacitors": [
+    {
+      "name": "CL",
+      "a": "VOUT",
+      "b": "GND",
+      "C": 1e-13
+    },
+    {
+      "name": "CINT",
+      "a": "VCTL",
+      "b": "VDD",
+      "C": 1e-11
+    }
+  ],
+  "outputs": [
+    "VOUT"
+  ],
+  "ac_drives": {
+    "VIN": 1.0
+  },
+  "dc_guesses": [
+    {
+      "VS": 0.33,
+      "G": 0.33,
+      "VOUT": 0.7,
+      "VBP": 0.69,
+      "VCTL": 0.69,
+      "NB": 0.3,
+      "T": 0.45,
+      "PA": 0.85,
+      "VREF": 0.7
+    }
+  ],
+  "analyses": {
+    "ac": {
+      "freqs": {
+        "start": 1.0,
+        "stop": 10000000000.0,
+        "num": 401,
+        "scale": "log"
+      }
+    }
+  },
+  "description": "FreePDK45 nom/27C single-ended CS amplifier with DC output servo. Signal path: M1 NMOS 2.3/0.07 driver, load = M2A 1.6/0.15 (mirror of diode M3 0.8/0.15 + RB 150k + MNB) || M2T 1.6/0.15 (servo-controlled). Servo: 5T OTA (MOA/MOB 0.2/0.5, MPA/MPB 0.2/0.5, tail MNT 0.1/2) compares VOUT with VREF (RT 390k / RBOT 700k) and integrates on CINT 10p into VCTL. VDD 1.1 V, VIN_DC 0.33 V, Rs 10 ohm, CL 100 fF -> VOUT 0.70 V, A0 29.9 dB (passband), f3dB 10.3 MHz, fL 11.5 kHz, Itot 13.5 uA."
+}

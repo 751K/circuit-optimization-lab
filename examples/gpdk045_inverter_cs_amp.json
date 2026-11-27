@@ -1,0 +1,439 @@
+{
+  "name": "gpdk045_inverter_cs_amp",
+  "solved": [
+    "VS",
+    "IN",
+    "GN",
+    "GP",
+    "OUT",
+    "VBN",
+    "VBP",
+    "NS",
+    "VCTL",
+    "T",
+    "PA",
+    "VREF",
+    "T2"
+  ],
+  "rails": {
+    "VDD": "VDD",
+    "GND": 0.0
+  },
+  "devices": [
+    {
+      "name": "MN",
+      "drain": "OUT",
+      "gate": "GN",
+      "source": "GND",
+      "W": 1.5,
+      "L": 0.22,
+      "NF": 6
+    },
+    {
+      "name": "MP",
+      "drain": "OUT",
+      "gate": "GP",
+      "source": "VDD",
+      "W": 4.0,
+      "L": 0.22,
+      "NF": 16
+    },
+    {
+      "name": "MT",
+      "drain": "OUT",
+      "gate": "VCTL",
+      "source": "VDD",
+      "W": 1.0,
+      "L": 0.5
+    },
+    {
+      "name": "MB1",
+      "drain": "VBN",
+      "gate": "VBN",
+      "source": "GND",
+      "W": 0.25,
+      "L": 0.22
+    },
+    {
+      "name": "MB2",
+      "drain": "VBP",
+      "gate": "VBN",
+      "source": "NS",
+      "W": 2.0,
+      "L": 0.22,
+      "NF": 8
+    },
+    {
+      "name": "MB3",
+      "drain": "VBP",
+      "gate": "VBP",
+      "source": "VDD",
+      "W": 1.0,
+      "L": 1.0
+    },
+    {
+      "name": "MB4",
+      "drain": "VBN",
+      "gate": "VBP",
+      "source": "VDD",
+      "W": 1.0,
+      "L": 1.0
+    },
+    {
+      "name": "MOA",
+      "drain": "PA",
+      "gate": "OUT",
+      "source": "T",
+      "W": 1.0,
+      "L": 2
+    },
+    {
+      "name": "MOB",
+      "drain": "VCTL",
+      "gate": "VREF",
+      "source": "T",
+      "W": 1.0,
+      "L": 2
+    },
+    {
+      "name": "MPA",
+      "drain": "PA",
+      "gate": "PA",
+      "source": "VDD",
+      "W": 0.15,
+      "L": 4
+    },
+    {
+      "name": "MPB",
+      "drain": "VCTL",
+      "gate": "PA",
+      "source": "VDD",
+      "W": 0.15,
+      "L": 4
+    },
+    {
+      "name": "MNT",
+      "drain": "T",
+      "gate": "VBN",
+      "source": "T2",
+      "W": 0.12,
+      "L": 10.0
+    },
+    {
+      "name": "MNT2",
+      "drain": "T2",
+      "gate": "VBN",
+      "source": "GND",
+      "W": 0.12,
+      "L": 10.0
+    }
+  ],
+  "models": {
+    "MN": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MP": {
+      "pdk": "gpdk045",
+      "model": "pmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MT": {
+      "pdk": "gpdk045",
+      "model": "pmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MB1": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MB2": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MB3": {
+      "pdk": "gpdk045",
+      "model": "pmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MB4": {
+      "pdk": "gpdk045",
+      "model": "pmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MOA": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MOB": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MPA": {
+      "pdk": "gpdk045",
+      "model": "pmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MPB": {
+      "pdk": "gpdk045",
+      "model": "pmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15,
+      "vb": 1.1
+    },
+    "MNT": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    },
+    "MNT2": {
+      "pdk": "gpdk045",
+      "model": "nmos1v",
+      "section": "tt",
+      "bin": "auto",
+      "temperature": 300.15
+    }
+  },
+  "bias": {
+    "VDD": 1.1
+  },
+  "vsources": [
+    {
+      "name": "VIN",
+      "p": "VS",
+      "q": "GND",
+      "value": 0.5
+    }
+  ],
+  "resistors": [
+    {
+      "name": "RS",
+      "a": "VS",
+      "b": "IN",
+      "R": 10.0
+    },
+    {
+      "name": "RN",
+      "a": "GN",
+      "b": "VBN",
+      "pdk": "gpdk045",
+      "model": "resnsppoly",
+      "w": 0.4,
+      "l": 100,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "segments": 5
+    },
+    {
+      "name": "RP",
+      "a": "GP",
+      "b": "VBP",
+      "pdk": "gpdk045",
+      "model": "resnsppoly",
+      "w": 0.4,
+      "l": 100,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "segments": 5
+    },
+    {
+      "name": "RBM",
+      "a": "NS",
+      "b": "GND",
+      "pdk": "gpdk045",
+      "model": "resnsppoly",
+      "w": 0.4,
+      "l": 79,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15
+    },
+    {
+      "name": "RT",
+      "a": "VDD",
+      "b": "VREF",
+      "pdk": "gpdk045",
+      "model": "resnsppoly",
+      "w": 0.4,
+      "l": 100,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "segments": 4
+    },
+    {
+      "name": "RBOT",
+      "a": "VREF",
+      "b": "GND",
+      "pdk": "gpdk045",
+      "model": "resnsppoly",
+      "w": 0.4,
+      "l": 100,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "segments": 7
+    }
+  ],
+  "capacitors": [
+    {
+      "name": "CL",
+      "a": "OUT",
+      "b": "GND",
+      "C": 1e-13
+    },
+    {
+      "name": "CN",
+      "a": "GN",
+      "b": "IN",
+      "pdk": "gpdk045",
+      "model": "mimcap",
+      "w": 5.6,
+      "l": 5.6,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "mult": 54
+    },
+    {
+      "name": "CP",
+      "a": "GP",
+      "b": "IN",
+      "pdk": "gpdk045",
+      "model": "mimcap",
+      "w": 5.6,
+      "l": 5.6,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "mult": 54
+    },
+    {
+      "name": "CINT",
+      "a": "VCTL",
+      "b": "VDD",
+      "pdk": "gpdk045",
+      "model": "mimcap",
+      "w": 5.6,
+      "l": 5.6,
+      "body": "GND",
+      "section": "tt",
+      "temperature": 300.15,
+      "mult": 56
+    }
+  ],
+  "outputs": [
+    "OUT"
+  ],
+  "ac_drives": {
+    "VIN": 1.0
+  },
+  "dc_guesses": [
+    {
+      "VS": 0.5,
+      "IN": 0.5,
+      "GN": 0.5,
+      "GP": 0.5,
+      "OUT": 0.7,
+      "VBN": 0.5,
+      "VBP": 0.5,
+      "NS": 0.05,
+      "VCTL": 0.6,
+      "T": 0.3,
+      "PA": 0.7,
+      "VREF": 0.7,
+      "T2": 0.1
+    },
+    {
+      "VS": 0.5,
+      "IN": 0.5,
+      "GN": 0.5,
+      "GP": 0.5,
+      "OUT": 0.7,
+      "VBN": 0.5,
+      "VBP": 0.5,
+      "NS": 0.05,
+      "VCTL": 0.4,
+      "T": 0.3,
+      "PA": 0.7,
+      "VREF": 0.7,
+      "T2": 0.1
+    },
+    {
+      "VS": 0.5,
+      "IN": 0.5,
+      "GN": 0.5,
+      "GP": 0.5,
+      "OUT": 0.7,
+      "VBN": 0.5,
+      "VBP": 0.5,
+      "NS": 0.05,
+      "VCTL": 0.8,
+      "T": 0.3,
+      "PA": 0.7,
+      "VREF": 0.7,
+      "T2": 0.1
+    },
+    {
+      "VS": 0.5,
+      "IN": 0.5,
+      "GN": 0.5,
+      "GP": 0.5,
+      "OUT": 0.7,
+      "VBN": 0.5,
+      "VBP": 0.5,
+      "NS": 0.05,
+      "VCTL": 0.95,
+      "T": 0.3,
+      "PA": 0.7,
+      "VREF": 0.7,
+      "T2": 0.1
+    }
+  ],
+  "analyses": {
+    "ac": {
+      "freqs": {
+        "start": 10.0,
+        "stop": 10000000000.0,
+        "num": 361,
+        "scale": "log"
+      }
+    }
+  },
+  "description": "GPDK045 tt27 single-ended current-reuse (inverter-based) CS amplifier, as built in the Virtuoso schematic. Core MN 6x0.25/0.22, MP 16x0.25/0.22, both gates AC-coupled from IN via mimcap arrays (5.6x5.6 x54, ~2.0 pF) and biased through resnsppoly 0.4x100 x5 segments (~0.98 MOhm). Bias: constant-gm beta multiplier MB1 0.25/0.22, MB2 8x0.25/0.22, MB3/MB4 pmos 1/1, RBM resnsppoly 0.4x79 (no start-up circuit, as in the schematic). DC servo: 5T OTA (MOA/MOB 1/2, MPA/MPB 0.15/4, stacked tail 2x0.12/10) compares OUT with VREF (RT 0.4x100 x4 / RBOT 0.4x100 x7 from VDD, 7/11 VDD) and drives trim PMOS MT 1/0.5 integrating on CINT (5.6x5.6 x56, ~2.1 pF). Rs 10 ohm, CL 100 fF. tt27 local (layout=virtuoso): VOUT 0.695 V, A0 30.09 dB (passband), f3dB 10.22 MHz, fL 255 kHz; Spectre on the schematic: VOUT 0.695 V, A0 30.11 dB, f3dB 10.16 MHz, fL 258 kHz."
+}
