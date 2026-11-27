@@ -503,8 +503,8 @@ pub fn solve_dc<E: Evaluator>(
                     continue;
                 };
                 system.residual[row] += evaluation.currents[terminal_row];
-                for terminal_col in 0..4 {
-                    let Some(column) = device.rows[terminal_col] else {
+                for (terminal_col, column) in device.rows.iter().enumerate() {
+                    let Some(column) = *column else {
                         continue;
                     };
                     system.add_jacobian(
@@ -875,8 +875,8 @@ fn stamp_adaptive_candidate_system(
                 + coefficients[0] * evaluation.charges[terminal_row]
                 + coefficients[1] * previous_charges[position][terminal_row]
                 + coefficients[2] * previous2_charges[position][terminal_row];
-            for terminal_col in 0..4 {
-                let Some(column) = device.rows[terminal_col] else {
+            for (terminal_col, column) in device.rows.iter().enumerate() {
+                let Some(column) = *column else {
                     continue;
                 };
                 let offset = terminal_row * 4 + terminal_col;
@@ -1493,8 +1493,8 @@ pub fn advance_fixed_grid<E: Evaluator>(
                             + coefficients[1] * charge1[position][terminal_row]
                             + coefficients[2] * charge2[position][terminal_row];
                         system.residual[row] += current;
-                        for terminal_col in 0..4 {
-                            let Some(column) = device.rows[terminal_col] else {
+                        for (terminal_col, column) in device.rows.iter().enumerate() {
+                            let Some(column) = *column else {
                                 continue;
                             };
                             let offset = terminal_row * 4 + terminal_col;

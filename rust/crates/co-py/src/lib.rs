@@ -619,7 +619,7 @@ fn otft_device_batch<'py>(
         let mut charges = Vec::with_capacity(count * 4);
         let mut jacobians = Vec::with_capacity(count * 6);
         let mut derivatives = Vec::with_capacity(count * 3);
-        for point in points.chunks_exact(5) {
+        for point in points.as_chunks::<5>().0 {
             let [vs, vd, vg, vs1, vd1] = [point[0], point[1], point[2], point[3], point[4]];
             let current = otft::eval_currents(&params, vs, vd, vg, vs1, vd1);
             let charge = otft::capacitance_charges(&params, vs, vd, vg, vs1, vd1);
@@ -695,7 +695,7 @@ fn otft_terminal_derivatives_batch<'py>(
     let count = point_shape.0;
     let values = py.detach(move || {
         let mut values = Vec::with_capacity(count * 3);
-        for point in points.chunks_exact(5) {
+        for point in points.as_chunks::<5>().0 {
             let result = otft::terminal_derivatives(
                 &params, point[0], point[1], point[2], point[3], point[4], need_gm, need_gds,
                 use_abs, hh, hx,
@@ -741,7 +741,7 @@ fn otft_newton_batch<'py>(
     let count = point_shape.0;
     let values = py.detach(move || {
         let mut values = Vec::with_capacity(count * 5);
-        for point in points.chunks_exact(5) {
+        for point in points.as_chunks::<5>().0 {
             let [vs, vd, vg, x0s, x0d] = [point[0], point[1], point[2], point[3], point[4]];
             let result = if analytic {
                 otft::newton_internal_fast(&params, vs, vd, vg, x0s, x0d, tol, maxit)
