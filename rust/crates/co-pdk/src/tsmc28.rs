@@ -66,7 +66,9 @@ fn invert_monotonic(
         return Ok(lo);
     }
     if flo * fhi > 0.0 {
-        return Err(PdkError::model("LOD kernel inversion did not bracket a root"));
+        return Err(PdkError::model(
+            "LOD kernel inversion did not bracket a root",
+        ));
     }
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
@@ -93,7 +95,9 @@ pub fn virtuoso_lde(
     scale: f64,
 ) -> PdkResult<Vec<(String, ParamValue)>> {
     let (sa0, sd) = (VIRTUOSO_SA0_M, VIRTUOSO_SD_M);
-    let positions: Vec<f64> = (0..nf).map(|i| sa0 + (i as f64) * (sd + length_m)).collect();
+    let positions: Vec<f64> = (0..nf)
+        .map(|i| sa0 + (i as f64) * (sd + length_m))
+        .collect();
     let lef = length_m * scale;
     let mut out = vec![("sd".to_string(), ParamValue::Num(sd))];
     for name in ["sa", "sa1", "sa2", "sa3", "sa4"] {
@@ -106,7 +110,12 @@ pub fn virtuoso_lde(
                 total += kernel(x);
             }
             let target = total / (nf as f64);
-            invert_monotonic(&kernel, target, positions[0], positions[positions.len() - 1])?
+            invert_monotonic(
+                &kernel,
+                target,
+                positions[0],
+                positions[positions.len() - 1],
+            )?
         };
         out.push((name.to_string(), ParamValue::Num(value)));
         if name != "sa4" {
@@ -136,7 +145,10 @@ pub fn virtuoso_lde(
     ] {
         out.push((name.to_string(), ParamValue::Num(value)));
     }
-    out.push(("sapb".to_string(), ParamValue::Str(VIRTUOSO_SAPB.to_string())));
+    out.push((
+        "sapb".to_string(),
+        ParamValue::Str(VIRTUOSO_SAPB.to_string()),
+    ));
     Ok(out)
 }
 

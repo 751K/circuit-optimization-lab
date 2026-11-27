@@ -2277,60 +2277,59 @@ unsafe fn eval_batch_into_configured(
     let final_load_tolerance = workspace.final_load_tolerance;
     let bypass_voltage_tolerance = workspace.bypass_voltage_tolerance;
 
-    let ran_parallel =
-        if handles.len() >= EVAL_BATCH_PARALLEL_MIN && groups.len() > 1 && !serial_eval_requested()
-        {
-            let Some(pool) = eval_batch_pool() else {
-                return eval_batch_serial(
-                    handles,
-                    terminals,
-                    results,
-                    statuses,
-                    transient,
-                    final_load_tolerance,
-                    bypass_voltage_tolerance,
-                );
-            };
-            let results_address = results.as_mut_ptr() as usize;
-            let statuses_address = statuses.as_mut_ptr() as usize;
-            // Chunked, not one task per group. Every device in a circuit
-            // gets its own handle, so `groups` is as long as the device list
-            // and each group holds a single ~2 us evaluation — small enough
-            // that rayon's per-task scheduling dominates. Measured on a
-            // 4,936-device chip, per-group tasks scaled only 2.5x across ten
-            // threads; handing each thread a contiguous run of groups
-            // amortises the scheduling over hundreds of evaluations.
-            //
-            // The exclusivity argument is unchanged: a group still owns its
-            // handle, and chunking only decides which thread walks which
-            // groups, never letting two threads touch one handle.
-            let chunk = groups.len().div_ceil(pool.current_num_threads() * 4).max(1);
-            pool.install(|| {
-                groups.par_chunks(chunk).for_each(|chunk| {
-                    for group in chunk {
-                        for &index in &group.indices {
-                            let result = unsafe {
-                                &mut *((results_address as *mut EvalBatchResult).add(index))
-                            };
-                            let status =
-                                unsafe { &mut *((statuses_address as *mut c_int).add(index)) };
-                            eval_batch_slot(
-                                group.handle,
-                                &terminals[index],
-                                result,
-                                status,
-                                transient,
-                                final_load_tolerance,
-                                bypass_voltage_tolerance,
-                            );
-                        }
-                    }
-                });
-            });
-            true
-        } else {
-            false
+    let ran_parallel = if handles.len() >= EVAL_BATCH_PARALLEL_MIN
+        && groups.len() > 1
+        && !serial_eval_requested()
+    {
+        let Some(pool) = eval_batch_pool() else {
+            return eval_batch_serial(
+                handles,
+                terminals,
+                results,
+                statuses,
+                transient,
+                final_load_tolerance,
+                bypass_voltage_tolerance,
+            );
         };
+        let results_address = results.as_mut_ptr() as usize;
+        let statuses_address = statuses.as_mut_ptr() as usize;
+        // Chunked, not one task per group. Every device in a circuit
+        // gets its own handle, so `groups` is as long as the device list
+        // and each group holds a single ~2 us evaluation — small enough
+        // that rayon's per-task scheduling dominates. Measured on a
+        // 4,936-device chip, per-group tasks scaled only 2.5x across ten
+        // threads; handing each thread a contiguous run of groups
+        // amortises the scheduling over hundreds of evaluations.
+        //
+        // The exclusivity argument is unchanged: a group still owns its
+        // handle, and chunking only decides which thread walks which
+        // groups, never letting two threads touch one handle.
+        let chunk = groups.len().div_ceil(pool.current_num_threads() * 4).max(1);
+        pool.install(|| {
+            groups.par_chunks(chunk).for_each(|chunk| {
+                for group in chunk {
+                    for &index in &group.indices {
+                        let result =
+                            unsafe { &mut *((results_address as *mut EvalBatchResult).add(index)) };
+                        let status = unsafe { &mut *((statuses_address as *mut c_int).add(index)) };
+                        eval_batch_slot(
+                            group.handle,
+                            &terminals[index],
+                            result,
+                            status,
+                            transient,
+                            final_load_tolerance,
+                            bypass_voltage_tolerance,
+                        );
+                    }
+                }
+            });
+        });
+        true
+    } else {
+        false
+    };
     if !ran_parallel {
         return eval_batch_serial(
             handles,

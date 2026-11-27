@@ -115,8 +115,7 @@ impl DenseSystem {
     pub fn factor_neg_rhs(&mut self, pivots: &mut [usize], pivot_tolerance: f64) -> bool {
         match &mut self.sparse {
             Some(sparse) => sparse.solve_neg_rhs(&mut self.residual, pivot_tolerance),
-            None => factor_dense_neg_rhs_in_place(
-                &mut self.jacobian, &mut self.residual, pivots),
+            None => factor_dense_neg_rhs_in_place(&mut self.jacobian, &mut self.residual, pivots),
         }
     }
 

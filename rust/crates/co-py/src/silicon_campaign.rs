@@ -757,8 +757,8 @@ type SilDeviceRecord = (
     f64,    // temp_c (card selection)
     TermRecord,
     TermRecord,
-    TermRecord,  // ac d, g, s
-    Option<f64>, // reference_width_um (SKY130 extract_w; None elsewhere)
+    TermRecord,            // ac d, g, s
+    Option<f64>,           // reference_width_um (SKY130 extract_w; None elsewhere)
     Vec<MacroParamRecord>, // TSMC28 explicit macro overrides (empty elsewhere)
     Option<String>,        // TSMC28 layout (None elsewhere)
 );

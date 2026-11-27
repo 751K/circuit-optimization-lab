@@ -4,9 +4,7 @@
 //! with the same matrix, for the truncation-error estimate. Dense and sparse
 //! must agree on both solves or the estimate silently diverges and every step
 //! is rejected.
-use co_core::mna::{
-    DenseSystem, factor_dense_neg_rhs_in_place, solve_dense_lu_neg_rhs_in_place,
-};
+use co_core::mna::{DenseSystem, factor_dense_neg_rhs_in_place, solve_dense_lu_neg_rhs_in_place};
 use co_core::sparse::SparseJacobian;
 
 fn entries(n: usize) -> Vec<(usize, usize, f64)> {
@@ -39,9 +37,17 @@ fn sparse_factor_reuse_matches_dense() {
     }
     let mut dense_x1 = rhs1.clone();
     let mut pivots = vec![0usize; n];
-    assert!(factor_dense_neg_rhs_in_place(&mut dense, &mut dense_x1, &mut pivots));
+    assert!(factor_dense_neg_rhs_in_place(
+        &mut dense,
+        &mut dense_x1,
+        &mut pivots
+    ));
     let mut dense_x2 = rhs2.clone();
-    assert!(solve_dense_lu_neg_rhs_in_place(&dense, &pivots, &mut dense_x2));
+    assert!(solve_dense_lu_neg_rhs_in_place(
+        &dense,
+        &pivots,
+        &mut dense_x2
+    ));
 
     // Sparse: the same two solves through the retained factors.
     let mut sparse = SparseJacobian::new(n);
@@ -55,16 +61,22 @@ fn sparse_factor_reuse_matches_dense() {
     assert!(sparse.solve_with_factors(&mut sparse_x2));
 
     for (i, (a, b)) in dense_x1.iter().zip(&sparse_x1).enumerate() {
-        assert!((a - b).abs() < 1e-9 * (1.0 + a.abs()), "first solve row {i}: {a} vs {b}");
+        assert!(
+            (a - b).abs() < 1e-9 * (1.0 + a.abs()),
+            "first solve row {i}: {a} vs {b}"
+        );
     }
     for (i, (a, b)) in dense_x2.iter().zip(&sparse_x2).enumerate() {
-        assert!((a - b).abs() < 1e-9 * (1.0 + a.abs()), "reused solve row {i}: {a} vs {b}");
+        assert!(
+            (a - b).abs() < 1e-9 * (1.0 + a.abs()),
+            "reused solve row {i}: {a} vs {b}"
+        );
     }
 }
 
 #[test]
 fn reuse_without_a_prior_factorisation_is_refused() {
-    let mut sparse = SparseJacobian::new(4);
+    let sparse = SparseJacobian::new(4);
     let mut rhs = vec![1.0; 4];
     assert!(!sparse.has_factors());
     assert!(!sparse.solve_with_factors(&mut rhs));
@@ -79,10 +91,8 @@ fn dense_system_dispatches_factor_and_reuse_identically() {
     let mut results = Vec::new();
     for sparse_mode in [false, true] {
         let mut system = if sparse_mode {
-            let mut s = DenseSystem::new(n);
             // Force the sparse backing regardless of the size threshold.
-            s = DenseSystem::new_auto(n.max(co_core::mna::SPARSE_THRESHOLD));
-            s
+            DenseSystem::new_auto(n.max(co_core::mna::SPARSE_THRESHOLD))
         } else {
             DenseSystem::new(n)
         };

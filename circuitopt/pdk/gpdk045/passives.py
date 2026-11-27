@@ -27,7 +27,6 @@ from ...spice.spectre_models import (
     SpectreModelLibrary,
     SpectreSubckt,
     parse_spectre_model_library,
-    split_assignments,
 )
 from ...toolchain import gpdk045_model_dir
 from .library import Gpdk045ModelError, normalize_corner

@@ -1,16 +1,26 @@
 //! Sparse path against the real extracted-ADC Jacobian, when it is available.
 //!
 //! Skips silently without the exported matrix so the suite stays hermetic.
-use std::time::Instant;
 use co_core::sparse::SymbolicAnalysis;
+use std::time::Instant;
 
 #[test]
 fn full_chip_matrix_factors_with_low_fill() {
-    let path = match std::env::var("CO_TEST_MATRIX") { Ok(p) => p, Err(_) => return };
-    let text = match std::fs::read_to_string(&path) { Ok(t) => t, Err(_) => return };
+    let path = match std::env::var("CO_TEST_MATRIX") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
     let mut lines = text.lines();
-    let header: Vec<usize> = lines.next().unwrap().split_whitespace()
-        .map(|x| x.parse().unwrap()).collect();
+    let header: Vec<usize> = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|x| x.parse().unwrap())
+        .collect();
     let (n, nnz) = (header[0], header[1]);
     let mut coords = Vec::with_capacity(nnz);
     let mut raw = Vec::with_capacity(nnz);
@@ -22,7 +32,10 @@ fn full_chip_matrix_factors_with_low_fill() {
         coords.push((r, c));
         raw.push(v);
     }
-    println!("N={n} nnz={nnz} density={:.4}%", nnz as f64 / (n * n) as f64 * 100.0);
+    println!(
+        "N={n} nnz={nnz} density={:.4}%",
+        nnz as f64 / (n * n) as f64 * 100.0
+    );
 
     let t0 = Instant::now();
     let analysis = SymbolicAnalysis::analyse(n, &coords);
@@ -36,11 +49,16 @@ fn full_chip_matrix_factors_with_low_fill() {
     let t1 = Instant::now();
     let factors = analysis.factor(&values, 0.1).expect("factorisation");
     let numeric = t1.elapsed();
-    println!("numeric factor: {numeric:?}   fill-in nnz={}  ({:.1}x nnz)",
-             factors.nnz(), factors.nnz() as f64 / nnz as f64);
+    println!(
+        "numeric factor: {numeric:?}   fill-in nnz={}  ({:.1}x nnz)",
+        factors.nnz(),
+        factors.nnz() as f64 / nnz as f64
+    );
 
     let t2 = Instant::now();
     let reps = 20;
-    for _ in 0..reps { let _ = analysis.factor(&values, 0.1).unwrap(); }
+    for _ in 0..reps {
+        let _ = analysis.factor(&values, 0.1).unwrap();
+    }
     println!("refactor mean: {:?}", t2.elapsed() / reps);
 }

@@ -94,7 +94,11 @@ impl SparsePattern {
             }
             col_ptr.push(row_idx.len());
         }
-        Self { n, col_ptr, row_idx }
+        Self {
+            n,
+            col_ptr,
+            row_idx,
+        }
     }
 
     /// Position of `(row, col)` in the value array, if the pattern holds it.
@@ -166,13 +170,13 @@ pub fn minimum_degree_order(pattern: &SparsePattern) -> Vec<usize> {
     // through the elements it belongs to. `stamp` deduplicates without clearing.
     let mut reach: Vec<usize> = Vec::with_capacity(n);
     let degree_of = |variable: usize,
-                         neighbours: &Vec<Vec<usize>>,
-                         elements: &Vec<Vec<usize>>,
-                         element_vars: &Vec<Vec<usize>>,
-                         eliminated: &Vec<bool>,
-                         mark: &mut Vec<usize>,
-                         stamp: usize,
-                         reach: &mut Vec<usize>| {
+                     neighbours: &Vec<Vec<usize>>,
+                     elements: &Vec<Vec<usize>>,
+                     element_vars: &Vec<Vec<usize>>,
+                     eliminated: &Vec<bool>,
+                     mark: &mut Vec<usize>,
+                     stamp: usize,
+                     reach: &mut Vec<usize>| {
         reach.clear();
         mark[variable] = stamp;
         for &other in &neighbours[variable] {
@@ -197,8 +201,14 @@ pub fn minimum_degree_order(pattern: &SparsePattern) -> Vec<usize> {
     for variable in 0..n {
         stamp += 1;
         degree_cache.push(degree_of(
-            variable, &neighbours, &elements, &element_vars, &eliminated, &mut mark,
-            stamp, &mut reach,
+            variable,
+            &neighbours,
+            &elements,
+            &element_vars,
+            &eliminated,
+            &mut mark,
+            stamp,
+            &mut reach,
         ));
     }
 
@@ -220,8 +230,14 @@ pub fn minimum_degree_order(pattern: &SparsePattern) -> Vec<usize> {
 
         stamp += 1;
         degree_of(
-            pivot, &neighbours, &elements, &element_vars, &eliminated, &mut mark,
-            stamp, &mut reach,
+            pivot,
+            &neighbours,
+            &elements,
+            &element_vars,
+            &eliminated,
+            &mut mark,
+            stamp,
+            &mut reach,
         );
         let clique: Vec<usize> = reach.clone();
 
@@ -244,8 +260,14 @@ pub fn minimum_degree_order(pattern: &SparsePattern) -> Vec<usize> {
         for &member in &clique {
             stamp += 1;
             degree_cache[member] = degree_of(
-                member, &neighbours, &elements, &element_vars, &eliminated, &mut mark,
-                stamp, &mut reach,
+                member,
+                &neighbours,
+                &elements,
+                &element_vars,
+                &eliminated,
+                &mut mark,
+                stamp,
+                &mut reach,
             );
         }
         degree_cache[pivot] = usize::MAX;
@@ -375,8 +397,15 @@ pub fn factor(
         let rows = &pattern.row_idx[start..end];
 
         reach(
-            rows, &factors.l_col_ptr, &factors.l_row_idx, &factors.row_rank, n,
-            &mut mark, k, &mut stack, &mut pattern_buf,
+            rows,
+            &factors.l_col_ptr,
+            &factors.l_row_idx,
+            &factors.row_rank,
+            n,
+            &mut mark,
+            k,
+            &mut stack,
+            &mut pattern_buf,
         );
 
         for (offset, &row) in rows.iter().enumerate() {
@@ -530,7 +559,10 @@ impl SymbolicAnalysis {
     pub fn analyse(n: usize, coords: &[(usize, usize)]) -> Self {
         let pattern = SparsePattern::from_coordinates(n, coords);
         let column_order = minimum_degree_order(&pattern);
-        Self { pattern, column_order }
+        Self {
+            pattern,
+            column_order,
+        }
     }
 
     pub fn factor(&self, values: &[f64], pivot_tolerance: f64) -> Option<LuFactors> {
@@ -564,7 +596,11 @@ pub struct SparseJacobian {
 
 impl SparseJacobian {
     pub fn new(n: usize) -> Self {
-        Self { n, reanalyse: false, ..Default::default() }
+        Self {
+            n,
+            reanalyse: false,
+            ..Default::default()
+        }
     }
 
     pub fn size(&self) -> usize {
@@ -617,8 +653,7 @@ impl SparseJacobian {
             let mut coords = self.learn_coords.clone();
             if let Some(existing) = &self.analysis {
                 for col in 0..existing.pattern.size() {
-                    let span = existing.pattern.col_ptr()[col]
-                        ..existing.pattern.col_ptr()[col + 1];
+                    let span = existing.pattern.col_ptr()[col]..existing.pattern.col_ptr()[col + 1];
                     for &row in &existing.pattern.row_idx()[span] {
                         coords.push((row, col));
                     }
@@ -629,8 +664,7 @@ impl SparseJacobian {
             // Values already accumulated under the previous pattern survive.
             if let Some(existing) = &self.analysis {
                 for col in 0..existing.pattern.size() {
-                    let span = existing.pattern.col_ptr()[col]
-                        ..existing.pattern.col_ptr()[col + 1];
+                    let span = existing.pattern.col_ptr()[col]..existing.pattern.col_ptr()[col + 1];
                     for slot in span {
                         let row = existing.pattern.row_idx()[slot];
                         if let Some(target) = analysis.pattern.find(row, col) {
@@ -650,7 +684,9 @@ impl SparseJacobian {
             self.learn_values.clear();
             self.reanalyse = false;
         }
-        let Some(analysis) = &self.analysis else { return false };
+        let Some(analysis) = &self.analysis else {
+            return false;
+        };
         let Some(factors) = analysis.factor(&self.values, pivot_tolerance) else {
             self.factors = None;
             return false;
@@ -706,13 +742,18 @@ mod tests {
         dense
     }
 
-    fn solve_both(n: usize, coords: &[(usize, usize)], values: &[f64], rhs: &[f64])
-        -> (Vec<f64>, Vec<f64>)
-    {
+    fn solve_both(
+        n: usize,
+        coords: &[(usize, usize)],
+        values: &[f64],
+        rhs: &[f64],
+    ) -> (Vec<f64>, Vec<f64>) {
         let pattern = SparsePattern::from_coordinates(n, coords);
         let mut packed = vec![0.0; pattern.nnz()];
         for (&(row, col), &value) in coords.iter().zip(values) {
-            packed[pattern.find(row, col).expect("coordinate is in the pattern")] += value;
+            packed[pattern
+                .find(row, col)
+                .expect("coordinate is in the pattern")] += value;
         }
         let order = minimum_degree_order(&pattern);
         let factors = factor(&pattern, &packed, &order, 1.0).expect("factorisation");
@@ -818,18 +859,14 @@ mod tests {
             coords.extend([(i, i), (0, i), (i, 0)]);
         }
         let pattern = SparsePattern::from_coordinates(n, &coords);
-        let values: Vec<f64> = pattern
-            .row_idx()
-            .iter()
-            .enumerate()
-            .map(|(slot, &row)| if row == slot { 0.0 } else { 0.0 })
-            .map(|_| 0.0)
-            .collect();
-        let mut packed = values;
+        let mut packed = vec![0.0; pattern.row_idx().len()];
         for col in 0..n {
-            for slot in pattern.col_ptr()[col]..pattern.col_ptr()[col + 1] {
-                let row = pattern.row_idx()[slot];
-                packed[slot] = if row == col { n as f64 } else { 1.0 };
+            let span = pattern.col_ptr()[col]..pattern.col_ptr()[col + 1];
+            for (value, &row) in packed[span.clone()]
+                .iter_mut()
+                .zip(&pattern.row_idx()[span])
+            {
+                *value = if row == col { n as f64 } else { 1.0 };
             }
         }
         let natural: Vec<usize> = (0..n).collect();
@@ -843,6 +880,9 @@ mod tests {
         // The hub survives into the trailing 2x2, where it ties with the last
         // leaf on degree; which of the two goes first costs no fill either way.
         let hub_position = ordered.iter().position(|&v| v == 0).unwrap();
-        assert!(hub_position >= n - 2, "the hub was eliminated at {hub_position}");
+        assert!(
+            hub_position >= n - 2,
+            "the hub was eliminated at {hub_position}"
+        );
     }
 }

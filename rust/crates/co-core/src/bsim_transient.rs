@@ -1519,8 +1519,7 @@ pub fn advance_fixed_grid<E: Evaluator>(
                     options.gmin,
                     system,
                 );
-            if !stamped || !system.solve_neg_rhs(DC_PIVOT_TOLERANCE)
-            {
+            if !stamped || !system.solve_neg_rhs(DC_PIVOT_TOLERANCE) {
                 break;
             }
             let mut peak = 0.0f64;

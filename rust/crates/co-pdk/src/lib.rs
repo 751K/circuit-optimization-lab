@@ -204,7 +204,16 @@ impl CompiledPdk {
                 reference_width_um,
             ),
             PdkKind::Tsmc28 => tsmc28::numeric_card(
-                self, polarity, corner, temp_c, w_um, l_um, nf, mult, mismatch, layout,
+                self,
+                polarity,
+                corner,
+                temp_c,
+                w_um,
+                l_um,
+                nf,
+                mult,
+                mismatch,
+                layout,
                 macro_params,
             ),
         }
