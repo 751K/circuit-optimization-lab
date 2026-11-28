@@ -505,6 +505,18 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     # Avoid a non-serializable public dictionary key while allowing an immediate
     # noise analysis to reuse already-elaborated foundry model cards.
     result._devices = _dev_inst
+    # The assembled small-signal system, for pole/zero analysis
+    # (circuitopt.pole_zero) without re-linearizing the circuit.
+    labels = {i: node for node, i in plan.idx.items()}
+    for group in (plan.vsources, plan.vcvs, plan.ccvs):
+        for item in group:
+            labels[item.bi] = f"I({getattr(item, 'name', item.bi)})"
+    result._lti = {
+        "problem": lti_problem,
+        "output": {plan.idx[node]: float(w) for node, w in out_weights.items()},
+        "vin_norm": float(vin_norm),
+        "labels": labels,
+    }
     ensure_analysis_valid("ac", result)
     return result
 
