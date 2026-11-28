@@ -72,6 +72,10 @@ def tsmc28_model_dir() -> str:
                  if os.path.isfile(os.path.join(path, model_file))), candidates[0])
 
 
+_GPDK045_MODEL_FILE = "gpdk045_mos.scs"
+_GPDK045_DIR_CACHE: dict[tuple, str] = {}
+
+
 def gpdk045_model_dir() -> str:
     """Cadence GPDK045 Spectre model directory without embedding a machine path.
 
@@ -79,7 +83,25 @@ def gpdk045_model_dir() -> str:
     project-local ``PDK/gpdk045``, then ``PDK_ROOT/gpdk045``. A root may itself be
     the ``models/spectre`` directory, the ``gpdk045_v_6_0`` delivery, or a
     directory holding that delivery.
+
+    Every GPDK045 device construction asks for this directory, and the glob over
+    candidate deliveries dominated a whole small-circuit evaluation. A found
+    directory is therefore memoized per resolution context (the environment
+    variables and roots it depends on) and re-validated with a single stat.
     """
+    key = (os.environ.get("GPDK045_MODEL_DIR"), os.environ.get("GPDK045_PDK_ROOT"),
+           os.environ.get("PDK_ROOT"), os.environ.get("VIRTUAL_ENV"),
+           sys.prefix, PROJECT_ROOT)
+    cached = _GPDK045_DIR_CACHE.get(key)
+    if cached is not None and os.path.isfile(os.path.join(cached, _GPDK045_MODEL_FILE)):
+        return cached
+    found = _gpdk045_model_dir_uncached()
+    if os.path.isfile(os.path.join(found, _GPDK045_MODEL_FILE)):
+        _GPDK045_DIR_CACHE[key] = found
+    return found
+
+
+def _gpdk045_model_dir_uncached() -> str:
     configured_dir = os.environ.get("GPDK045_MODEL_DIR")
     if configured_dir:
         return _absolute(configured_dir)
@@ -96,9 +118,8 @@ def gpdk045_model_dir() -> str:
     for root in roots:
         candidates.extend([root, os.path.join(root, "models", "spectre")])
         candidates.extend(sorted(glob(os.path.join(root, "*", "models", "spectre"))))
-    model_file = "gpdk045_mos.scs"
     return next((path for path in candidates
-                 if os.path.isfile(os.path.join(path, model_file))), candidates[0])
+                 if os.path.isfile(os.path.join(path, _GPDK045_MODEL_FILE))), candidates[0])
 
 
 def tsmc65_model_dir(voltage: str = "2.5V") -> str:

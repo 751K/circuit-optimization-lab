@@ -659,3 +659,27 @@ def test_real_instance_overrides_through_the_json_binding():
     assert vg(spec(instance={"sa": "610n", "sb": "610n"})) == pytest.approx(
         vg(spec(layout="wrapper")), abs=2e-3)
     assert vg(spec()) - vg(spec(layout="wrapper")) > 0.01
+
+
+def test_real_invariant_bin_reuse_matches_a_cold_build():
+    """Geometry-independent bin parameters are reused across W/L, mismatch and
+    overrides; every card must equal the one a library with empty caches builds."""
+    from circuitopt.pdk.gpdk045.library import Gpdk045Library
+
+    path = _real_model_path()
+    warm = Gpdk045Library(path)
+    cases = [
+        dict(width_um=1.0, length_um=0.1),
+        dict(width_um=2.3, length_um=0.12),            # same bin, new geometry
+        dict(width_um=2.3, length_um=0.12, mismatch=(1.0, -0.5)),
+        dict(width_um=0.5, length_um=1.5, nf=2),        # another bin
+        dict(width_um=2.3, length_um=0.12, corner="ss", temperature_c=-40.0),
+        dict(width_um=2.3, length_um=0.12, instance={"sa": 1.0e-6}),
+    ]
+    for kw in cases:
+        warm_card = warm.device_cards("nmos", **kw)[0]
+        cold_card = Gpdk045Library(path).device_cards("nmos", **kw)[0]
+        assert warm_card.bin_name == cold_card.bin_name
+        assert dict(warm_card.model_parameters) == dict(cold_card.model_parameters)
+        assert list(warm_card.model_parameters) == list(cold_card.model_parameters)
+    assert warm._invariant_values   # the reuse path actually ran

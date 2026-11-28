@@ -324,6 +324,39 @@ def compile_expression(expression: str) -> Expression:
     return _Parser(tokenize(expression), expression).parse()
 
 
+_PURE_BUILTINS = frozenset({
+    "abs", "sqrt", "exp", "tanh", "log", "log10", "int", "sgn", "max", "min",
+    "selmin", "pow", "pwr", "agauss"})
+
+
+@lru_cache(maxsize=32768)
+def expression_symbols(expression: str) -> frozenset[str] | None:
+    """Lower-case free symbols of an expression, or ``None`` if it is opaque.
+
+    An expression calling anything but a deterministic builtin is opaque: a
+    user-defined function body may read symbols this walk cannot see. Callers
+    use the result for dependency analysis (e.g. which model parameters do
+    not depend on instance geometry and can be evaluated once).
+    """
+    found: set[str] = set()
+    stack = [compile_expression(expression)]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Name):
+            found.add(node.name.lower())
+        elif isinstance(node, Unary):
+            stack.append(node.operand)
+        elif isinstance(node, Binary):
+            stack.extend((node.left, node.right))
+        elif isinstance(node, Conditional):
+            stack.extend((node.condition, node.when_true, node.when_false))
+        elif isinstance(node, Call):
+            if node.name.lower() not in _PURE_BUILTINS:
+                return None
+            stack.extend(node.arguments)
+    return frozenset(found)
+
+
 def _require_arity(name: str, arguments: tuple[float, ...], count: int) -> None:
     if len(arguments) != count:
         raise SpiceExpressionError(

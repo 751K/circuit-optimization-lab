@@ -52,7 +52,11 @@ from ...compact_models.bsim4 import (
     Bsim4SourceFingerprint,
     make_bsim4_card_cache_key,
 )
-from ...spice.expressions import EvaluationScope, SpiceExpressionError
+from ...spice.expressions import (
+    EvaluationScope,
+    SpiceExpressionError,
+    expression_symbols,
+)
 from ...spice.spectre_models import (
     SpectreModelLibrary,
     SpectreSubckt,
@@ -71,6 +75,9 @@ _BIN_PARAMETERS = ("lmin", "lmax", "wmin", "wmax")
 # GPDK045 card disables with ``mismatchmod=0`` (checked in ``_build``); the
 # deck's mismatch is the explicit ``misa1``/``misa2`` expression path instead.
 _SPECTRE_ONLY = frozenset({"type", "minr", "mbewl", "mvtwl", "mismatchmod"})
+# Symbols ``_build`` sets per device instance; anything depending on them (or
+# on an instance override) must be re-evaluated for every geometry.
+_INSTANCE_SYMBOLS = frozenset({"w", "l", "nf", "m", "multi", "misa1", "misa2"})
 
 
 GPDK045_LAYOUTS = ("virtuoso", "wrapper")
@@ -255,6 +262,11 @@ class Gpdk045Library:
         self._source = Bsim4SourceFingerprint.from_path(self.path)
         self._scopes: dict[tuple, EvaluationScope] = {}
         self._lock = threading.RLock()
+        # Geometry-independent bin parameters per (global scope, subckt, bin):
+        # ~98% of a GPDK045 bin's 280 expressions read only corner/temperature
+        # globals, so an optimizer sweeping W/L re-evaluates just the rest.
+        self._invariant_values: dict[tuple, dict[str, float]] = {}
+        self._instance_dependent: dict[tuple, frozenset[str]] = {}
         self._card_cache = Bsim4CardCache[
             tuple[Gpdk045Card, Bsim4ModelCard, Bsim4InstanceCard]
         ](maxsize=4096)
@@ -318,6 +330,69 @@ class Gpdk045Library:
                 return section.subckts[device.subckt]
         raise Gpdk045ModelError(f"GPDK045 deck has no subckt {device.subckt!r}")
 
+    def _geometry_dependent_locals(self, subckt: SpectreSubckt,
+                                   overrides: frozenset[str]) -> frozenset[str]:
+        """Subckt parameters whose value depends on the instance geometry."""
+        key = (subckt.name, overrides)
+        found = self._instance_dependent.get(key)
+        if found is None:
+            local = {name.lower(): expr for name, expr in subckt.parameters.items()}
+            dependent = set(_INSTANCE_SYMBOLS) | set(overrides)
+            changed = True
+            while changed:
+                changed = False
+                for name, expression in local.items():
+                    if name in dependent:
+                        continue
+                    symbols = expression_symbols(expression)
+                    if symbols is None or symbols & dependent:
+                        dependent.add(name)
+                        changed = True
+            found = frozenset(dependent)
+            self._instance_dependent[key] = found
+        return found
+
+    def _bin_parameters(self, subckt: SpectreSubckt, chosen, scope: EvaluationScope,
+                        scope_key: tuple, dependent: frozenset[str]) -> dict[str, float]:
+        """Evaluate a bin's parameters, reusing the geometry-independent ones.
+
+        An expression is reused only when every free symbol it reads is
+        either a global (fixed by ``scope_key``) or a subckt parameter that
+        does not depend on the instance, so the cached value is exactly what
+        ``scope.evaluate`` would return.
+        """
+        cache_key = (scope_key, subckt.name, chosen.index, dependent)
+        with self._lock:
+            invariant = self._invariant_values.get(cache_key)
+            fresh = invariant is None
+            if fresh:
+                invariant = {}
+        parameters = {}
+        for name, expression in chosen.parameters.items():
+            key = name.lower()
+            if key in _SPECTRE_ONLY and key != "mismatchmod":
+                continue
+            value = invariant.get(key)
+            if value is None:
+                value = scope.evaluate(expression)
+                if fresh:
+                    symbols = expression_symbols(expression)
+                    if symbols is not None and not symbols & dependent:
+                        invariant[key] = value
+            if key == "mismatchmod":
+                if value != 0:
+                    raise Gpdk045ModelError(
+                        f"{subckt.name} enables Spectre's built-in mismatchmod, "
+                        "which the Berkeley BSIM4 backend does not implement")
+                continue
+            parameters[key] = value
+        if fresh:
+            with self._lock:
+                if len(self._invariant_values) > 4096:
+                    self._invariant_values.clear()
+                self._invariant_values.setdefault(cache_key, invariant)
+        return parameters
+
     @staticmethod
     def _select_bin(subckt: SpectreSubckt, scope: EvaluationScope,
                     width_m: float, length_m: float):
@@ -326,18 +401,30 @@ class Gpdk045Library:
                 f"{subckt.name} must define exactly one binned model")
         model = subckt.models[0]
         half_open, inclusive = [], []
+        # Bounds are evaluated lazily, in the order a miss is most likely
+        # (lmin, lmax, wmin, wmax), and a bin is dropped at its first failing
+        # bound: most of the ~30 bins fail on L, so this evaluates a fraction
+        # of the 4x30 bound expressions per geometry. A bin is accepted only
+        # after all four bounds evaluate and pass, as before.
         for model_bin in model.bins:
-            try:
-                bounds = {name: scope.evaluate(model_bin.parameters[name])
-                          for name in _BIN_PARAMETERS}
-            except KeyError:
+            params = model_bin.parameters
+            if any(name not in params for name in _BIN_PARAMETERS):
                 continue
-            if (bounds["lmin"] <= length_m < bounds["lmax"]
-                    and bounds["wmin"] <= width_m < bounds["wmax"]):
+            lmin = scope.evaluate(params["lmin"])
+            if length_m < lmin:
+                continue
+            lmax = scope.evaluate(params["lmax"])
+            if length_m > lmax:
+                continue
+            wmin = scope.evaluate(params["wmin"])
+            if width_m < wmin:
+                continue
+            wmax = scope.evaluate(params["wmax"])
+            if width_m > wmax:
+                continue
+            inclusive.append(model_bin)
+            if length_m < lmax and width_m < wmax:
                 half_open.append(model_bin)
-            if (bounds["lmin"] <= length_m <= bounds["lmax"]
-                    and bounds["wmin"] <= width_m <= bounds["wmax"]):
-                inclusive.append(model_bin)
         chosen = half_open or inclusive
         if len(chosen) != 1:
             raise Gpdk045ModelError(
@@ -394,16 +481,11 @@ class Gpdk045Library:
                     if key not in overridden})
             model, chosen = self._select_bin(
                 subckt, scope, instance["w"] / instance["nf"], instance["l"])
-            parameters = {}
-            for name, expression in chosen.parameters.items():
-                key = name.lower()
-                if key == "mismatchmod" and scope.evaluate(expression) != 0:
-                    raise Gpdk045ModelError(
-                        f"{subckt.name} enables Spectre's built-in mismatchmod, "
-                        "which the Berkeley BSIM4 backend does not implement")
-                if key in _SPECTRE_ONLY:
-                    continue
-                parameters[key] = scope.evaluate(expression)
+            dependent = self._geometry_dependent_locals(
+                subckt, frozenset(name.lower() for name, _ in overrides))
+            parameters = self._bin_parameters(
+                subckt, chosen, scope,
+                (corner, device.suffix, temperature_c, process), dependent)
             # WPE is a BSIM4.5 feature; Spectre does not apply it to these
             # version-4.3 cards, while the 4.5 backend would.
             if "wpemod" in parameters:

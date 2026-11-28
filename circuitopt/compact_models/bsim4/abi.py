@@ -168,13 +168,12 @@ class Bsim4Evaluation:
             raise Bsim4ValidationError("terminal currents do not satisfy KCL")
         if abs(float(np.sum(charges))) > 1e-8 * scale_q + 1e-24:
             raise Bsim4ValidationError("terminal charges are not conserved")
-        if not np.allclose(
-            np.sum(conductance, axis=0), 0.0, rtol=1e-7, atol=1e-15
-        ):
+        # ``allclose(x, 0, rtol, atol)`` is exactly ``|x| <= atol`` (the rtol
+        # term scales |0|); the direct form avoids allclose's per-call overhead
+        # on these 4-vectors, which showed up in every device evaluation.
+        if not float(np.max(np.abs(np.sum(conductance, axis=0)))) <= 1e-15:
             raise Bsim4ValidationError("conductance columns violate KCL")
-        if not np.allclose(
-            np.sum(capacitance, axis=0), 0.0, rtol=1e-7, atol=1e-21
-        ):
+        if not float(np.max(np.abs(np.sum(capacitance, axis=0)))) <= 1e-21:
             raise Bsim4ValidationError("capacitance columns violate charge conservation")
         object.__setattr__(self, "terminal_currents", currents)
         object.__setattr__(self, "conductance", conductance)
