@@ -162,3 +162,31 @@ def operating_regions(topo, bias, node_vals, devices, *, margin=0.0) -> dict:
             "headroom_v": abs(vds) - abs(vdsat),
         }
     return rows
+
+
+def device_op_table(ac_result) -> dict:
+    """Per-MOSFET operating point from an AC result, without re-evaluating devices.
+
+    Combines the solver's small-signal parameters (``ss``) with the BSIM
+    operating regions: ``{name: {id, gm, gds, gmb, gm_id, gm_gds, cgs, cgd,
+    vds, vdsat, headroom, saturated}}`` in SI units. ``headroom`` is
+    |Vds| - |Vdsat|, the saturation margin to constrain in sizing loops
+    (a more direct check than a gm/gds floor). Region fields are NaN/None for
+    devices whose model reports no operating point.
+    """
+    regions = ac_result.get("operating_regions", {})
+    table = {}
+    for name, ss in ac_result["ss"].items():
+        region = regions.get(name, {})
+        current, gm, gds = float(ss["Ich"]), float(ss["gm"]), float(ss["gds"])
+        table[name] = {
+            "id": current, "gm": gm, "gds": gds, "gmb": float(ss.get("gmb", 0.0)),
+            "gm_id": gm / current if current else 0.0,
+            "gm_gds": gm / gds if gds else 0.0,
+            "cgs": float(ss["Cgs"]), "cgd": float(ss["Cgd"]),
+            "vds": float(region.get("vds_v", np.nan)),
+            "vdsat": float(region.get("vdsat_v", np.nan)),
+            "headroom": float(region.get("headroom_v", np.nan)),
+            "saturated": region.get("saturated"),
+        }
+    return table

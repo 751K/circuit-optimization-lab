@@ -68,6 +68,9 @@ circuitopt/
   cadence_netlist.py   Spectre netlist generation helpers for validation runs.
   chopper.py           Ideal and PMOS-switch differential chopper analyses.
   explore.py           Design-space exploration / optimization driver.
+  search.py            Iterative sizing search: log-space DE from a trust region + grid polish, staged rejection.
+  pole_zero.py         Poles/zeros, node attribution and phase-margin budget of an AC result.
+  startup.py           Power-up check: ramp a supply from the all-off state, compare with the DC point.
   corners.py           Process corners, mismatch MC, and latch detection.
   dataset.py           Labeled surrogate-training dataset builder (provenance + failure-retaining).
   surrogate.py         Baseline metric surrogate (GBT via optional scikit-learn) + region-of-interest filtering.
@@ -193,6 +196,8 @@ diagnostics.py         <- no internal dependency (thread-safe counters)
 psf.py                 <- no internal dependency
 adc.py                 <- no internal dependency
 frequency_metrics.py   <- no internal dependency
+search.py              <- no internal dependency (scipy at runtime)
+pole_zero.py           <- no internal dependency (reads the AC result's assembled system)
 passive_bom.py         <- no internal dependency
 toolchain.py           <- no internal dependency
 surrogate.py           <- no internal dependency; optional scikit-learn/joblib at runtime
@@ -239,6 +244,7 @@ calibration.py         <- ac_solver, adaptive_config, noise_solver
 chopper.py             <- ac_solver, dc_solver, device_factory, device_model, adaptive_config,
                           noise_solver, pss_solver, pac_solver, pnoise_solver, topology, transient_solver
 explore.py             <- ac_solver, circuit_loader, device_factory, frequency_metrics, noise_solver, run_contract
+startup.py             <- analysis_dispatch, circuit_loader, transient_solver
 corners.py             <- _campaign_sweep, _parallel, ac_solver, circuit_loader, device_factory,
                           noise_solver, run_contract, topology
 dataset.py             <- circuit_loader, device_factory, device_model, explore, run_contract, transient_solver
@@ -925,6 +931,61 @@ solvers, filters by constraints, and Pareto-selects the trade-off front.
 
 Example configs: `examples/afe_explore.json` and `examples/single_stage.json`;
 both are full circuit JSON files with an `explore` block.
+
+### `search.py`
+
+Iterative sizing search for problems where one solve is milliseconds but a
+candidate needs many (corners, temperatures, a noise sweep). `minimize(cost,
+variables, base=, x0=)` minimizes a user cost over `Variable(name, lo, hi, grid)`s:
+
+- variables spanning >= 4x are searched in log space; every value is snapped to its
+  grid before evaluation;
+- with a start point `x0`, the initial population is a Latin hypercube in a trust
+  region (`trust` x range) around it plus a `global_frac` share over the full bounds;
+- the cost can stop early by raising `Rejected`, usually through `Penalty`:
+  `add()` violations, `check(level)` after each stage (decreasing levels, e.g. 3
+  nominal, 2 corners, 1 before noise), so a candidate that got further always ranks
+  better;
+- after DE, a pattern search on the grid (+-8, 4, 2, 1 grid units per variable, one
+  parallel batch per round) refines the best point;
+- scoring runs on a spawn process pool (the cost must be a module-level function;
+  scripts call `minimize` under `if __name__ == "__main__":`), worker processes get
+  `BSIM4_DEVICE_CACHE_SIZE=1024` by default (`device_cache`), and `record=` writes
+  one JSON line per evaluation for surrogate training.
+
+On a 23-variable, 11-PVT-point OTA problem it reached a better optimum in 86 s than
+a plain DE run did in 476 s. `explore.py` samples once and Pareto-filters; use
+`search.py` to iterate.
+
+### `pole_zero.py`
+
+`ac_solve` keeps its assembled small-signal system on the result (`result._lti`,
+in-process only). `pole_zero(ac)` returns the poles (finite generalized eigenvalues of
+`(G, -C)`), the zeros (Rosenbrock pencil of the output), the gain constant, and for
+each pole the share of each node's capacitance (`C_kk u_k v_k / u^T C v`; +1 for a
+single-node RC pole), which names the node/devices that set it. `phase_budget(pz, f)`
+splits the phase lag at `f` into per-root contributions (nearby pole/zero pairs
+netted); at `fu` the entries sum to `180 - PM`. `response_from_roots` rebuilds the
+response for checks.
+
+### `startup.py`
+
+`power_up(circuit, rail="VDD", nodes=...)` starts a transient with every solved node
+at 0 V, ramps `rail` with a PWL waveform and compares `nodes` at the end of the run
+with the DC operating point (`started`, per-node `error`). It is the check for
+self-biased references (constant-gm, bandgap) that also have a zero-current DC
+solution. Leave out nodes held by slow testbench loops.
+
+### Measurement helpers
+
+- `frequency_metrics.integrated_rms(f, psd, f_lo, f_hi)` integrates a PSD with both
+  band edges interpolated (log-log), so it does not depend on the sweep grid;
+  `noise_solver.band_rms` (grid points only) stays as the calibration path.
+- `frequency_metrics.noise_contributions(noise, f_lo, f_hi)` gives the integrated
+  input-referred noise and each device's share of it.
+- `dc_measurements.device_op_table(ac)` builds a per-MOSFET table (Id, gm, gds,
+  gm/Id, gm/gds, Cgs, Cgd, Vds, Vdsat, saturation headroom) from the AC result's
+  `ss` and `operating_regions`, without re-evaluating devices.
 
 ### `corners.py`
 

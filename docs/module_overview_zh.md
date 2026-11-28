@@ -57,6 +57,9 @@ circuitopt/
   cadence_netlist.py   用于验证的 Spectre 网表生成工具。
   chopper.py           理想与 PMOS 开关差分 chopper 分析。
   explore.py           设计空间探索 / 优化驱动。
+  search.py            迭代式尺寸搜索：信赖域起步的对数空间 DE + 网格精修，分级提前淘汰。
+  pole_zero.py         AC 结果的零极点、节点归因和相位裕度预算。
+  startup.py           上电检查：从全关断状态给电源加斜坡，与 DC 工作点比较。
   corners.py           工艺角、mismatch MC 与 latch 检测。
   dataset.py           带 provenance、保留失败样本的 surrogate 训练数据集构建器。
   surrogate.py         基线指标 surrogate（GBT，可选 scikit-learn）+ 感兴趣区域过滤。
@@ -180,6 +183,8 @@ diagnostics.py         <- 无内部依赖 （线程安全计数器）
 psf.py                 <- 无内部依赖
 adc.py                 <- 无内部依赖
 frequency_metrics.py   <- 无内部依赖
+search.py              <- 无内部依赖（运行时需要 scipy）
+pole_zero.py           <- 无内部依赖（读取 AC 结果上组装好的系统）
 passive_bom.py         <- 无内部依赖
 toolchain.py           <- 无内部依赖
 surrogate.py           <- 无内部依赖; 运行时可选 scikit-learn/joblib
@@ -226,6 +231,7 @@ calibration.py         <- ac_solver, adaptive_config, noise_solver
 chopper.py             <- ac_solver, dc_solver, device_factory, device_model, adaptive_config,
                           noise_solver, pss_solver, pac_solver, pnoise_solver, topology, transient_solver
 explore.py             <- ac_solver, circuit_loader, device_factory, frequency_metrics, noise_solver, run_contract
+startup.py             <- analysis_dispatch, circuit_loader, transient_solver
 corners.py             <- _campaign_sweep, _parallel, ac_solver, circuit_loader, device_factory,
                           noise_solver, run_contract, topology
 dataset.py             <- circuit_loader, device_factory, device_model, explore, run_contract, transient_solver
@@ -798,6 +804,47 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 
 示例配置：`examples/afe_explore.json` 和 `examples/single_stage.json`，二者都是带
 `explore` 块的完整电路 JSON。
+
+### `search.py`
+
+用于"单次求解只要几毫秒、但一个候选要解很多次（工艺角、温度、噪声扫描）"的迭代式尺寸搜索。
+`minimize(cost, variables, base=, x0=)` 在一组 `Variable(name, lo, hi, grid)` 上最小化用户给的代价函数：
+
+- 跨度 ≥ 4 倍的变量在对数空间里搜索；每个值在评估前吸附到制造网格；
+- 给了起点 `x0` 时，初始种群是起点周围信赖域（`trust` × 范围）内的拉丁超立方，再加
+  `global_frac` 比例的全范围样本；
+- 代价函数可以抛出 `Rejected` 提前停止，一般通过 `Penalty`：`add()` 累加违约量，每个阶段后
+  `check(level)`（层级递减，例如 nominal 3、工艺角 2、噪声前 1），走得更远的候选总是排在前面；
+- DE 结束后在网格上做模式搜索（每个变量 ±8、4、2、1 个网格单位，每轮一次并行批量）精修最优点；
+- 用 spawn 进程池并行打分（代价函数必须是模块级函数；脚本要在 `if __name__ == "__main__":`
+  下调用 `minimize`），worker 进程默认设 `BSIM4_DEVICE_CACHE_SIZE=1024`（`device_cache`），
+  `record=` 把每次评估写成一行 JSON，供训练代理模型。
+
+在一个 23 变量、每个候选 11 个 PVT 点的 OTA 问题上，它 86 s 得到的最优点比普通 DE 跑 476 s
+还好。`explore.py` 是一次采样加 Pareto 筛选；需要迭代时用 `search.py`。
+
+### `pole_zero.py`
+
+`ac_solve` 把组装好的小信号系统留在结果上（`result._lti`，只在进程内可用）。`pole_zero(ac)`
+返回极点（`(G, -C)` 的有限广义特征值）、零点（输出的 Rosenbrock 束）、增益常数，以及每个极点
+对各节点电容的占比（`C_kk u_k v_k / u^T C v`；单节点 RC 极点为 +1），据此可以看出是哪个节点、
+哪些器件决定了这个极点。`phase_budget(pz, f)` 把频率 `f` 处的相位滞后拆到每个根上（相近的零极点
+成对计算）；在 `fu` 处各项之和等于 `180 - PM`。`response_from_roots` 用于重建响应做自检。
+
+### `startup.py`
+
+`power_up(circuit, rail="VDD", nodes=...)` 让所有求解节点从 0 V 开始做瞬态，用 PWL 波形给
+`rail` 加斜坡，再把 `nodes` 在仿真结束时的电压与 DC 工作点比较（`started`，以及每个节点的
+`error`）。它用来检查 constant-gm、带隙这类同时存在零电流 DC 解的自偏置基准。被测试平台慢速环路
+钳住的节点不要放进比较列表。
+
+### 测量函数
+
+- `frequency_metrics.integrated_rms(f, psd, f_lo, f_hi)` 对 PSD 积分，两个频带端点用 log-log
+  插值补齐，结果不依赖扫描网格；`noise_solver.band_rms`（只取网格点）保留为校准路径。
+- `frequency_metrics.noise_contributions(noise, f_lo, f_hi)` 给出积分输入参考噪声以及各器件的占比。
+- `dc_measurements.device_op_table(ac)` 由 AC 结果的 `ss` 和 `operating_regions` 汇总每个
+  MOSFET 的表格（Id、gm、gds、gm/Id、gm/gds、Cgs、Cgd、Vds、Vdsat、饱和裕量），不重新计算器件。
 
 ### `corners.py`
 
