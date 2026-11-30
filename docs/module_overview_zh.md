@@ -684,6 +684,18 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   每步探针的精确方差和并行蒙特卡洛；1/f 用随偏置缩放的 Ornstein–Uhlenbeck 状态表示。数组直接借用、
   不复制，计算期间释放 GIL。在一个 7.2 万步、10 个节点的开关电容 ADC 级上，白噪声和 1/f 的泛函方差
   共 0.47 s。
+- `linearize=True` 或 `linearize={"noise_frequency": f, "inputs": [key, ...]}`（原生 BSIM4、
+  固定网格）让 Rust 瞬态在每个网格点记下它收敛时用的线性化。`result["linearization"]` 包含：
+  - `G`/`C` `(samples, size, size)`：行列是 MNA 未知量（先求解节点，再 `I(source)` 支路行），包括
+    器件、无源件、受控源、理想源支路行和 gmin；
+  - 给了频率 `f` 时，每个器件在 `f` 处的漏源白噪声和 1/f 噪声 PSD；
+  - 对列出的波形输入，`inputs.G`/`inputs.C` = KCL 残差和电荷对该输入的导数，满足
+    `(G + sC) dx = -(Gin + s Cin) du`。
+
+  大信号轨迹不变。记录 `G`/`C` 的开销测不出来；器件噪声是每步每个器件多一次 BSIM 噪声调用（7.2 万步、
+  21 个器件的 ADC 上约 1 s）。它取代了单独的线性化（那里约 2.7 s），而且是精确的线性化：电压不取整，
+  Vds = 0 处的源漏方向也不随求值历史变化。`LtvNoise.from_transient(result, topo, ...)` 直接由它构造
+  LTV 噪声系统：沟道噪声和电阻噪声作为噪声源，1/f 取 `K = S_fl(f)·f`。
 - `max_step`、`max_retry_subdivisions`、`fallback_full_jacobian` 和
   `fallback_least_squares` 用于 switched
   transient 步的受控细分和有界 fallback 求解。

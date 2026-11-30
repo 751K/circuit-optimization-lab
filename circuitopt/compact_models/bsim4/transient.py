@@ -358,6 +358,32 @@ def assemble_native_bsim4_result(
     return result
 
 
+
+def _linearization_payload(plan, times, linearization, request):
+    """``result["linearization"]``: the integrator's own small-signal record."""
+    G, C, noise, Gin, Cin = linearization
+    labels = {i: node for node, i in plan.idx.items()}
+    for group in (plan.vsources, plan.vcvs, plan.ccvs):
+        for item in group:
+            labels[item.bi] = f"I({getattr(item, 'name', item.bi)})"
+    size = G.shape[1]
+    out = {
+        "t": np.asarray(times, dtype=float),
+        "G": G,
+        "C": C,
+        "labels": [labels.get(i, f"x{i}") for i in range(size)],
+        "devices": [item.name for item in plan.devices],
+    }
+    names = list((request or {}).get("inputs", ()))
+    if names:
+        out["inputs"] = {"names": names, "G": Gin, "C": Cin}
+    frequency = (request or {}).get("noise_frequency")
+    if noise is not None:
+        out["noise"] = {"frequency": float(frequency),
+                        "white": np.ascontiguousarray(noise[:, :, 0]),
+                        "flicker": np.ascontiguousarray(noise[:, :, 1])}
+    return out
+
 def transient_native_bsim4(
     sizes,
     bias,
@@ -389,6 +415,7 @@ def transient_native_bsim4(
     adaptive_h0=None,
     adaptive_config=None,
     profile=False,
+    linearize=None,
 ):
     """Integrate native BSIM4 terminal currents and conserved terminal charges.
 
@@ -585,6 +612,7 @@ def transient_native_bsim4(
         nfail,
         first_fail,
         native_profile,
+        linearization,
     ) = solve_bsim4_rust(
         plan,
         devices,
@@ -604,13 +632,14 @@ def transient_native_bsim4(
         adaptive_config=adaptive_config,
         max_step=max_step,
         profile=profile,
+        linearize=linearize,
     )
     if adaptive:
         tgrid = solved_times
         input_matrix = solved_inputs
         requested_t = solved_times
         requested_index = np.arange(len(solved_times))
-    return assemble_native_bsim4_result(
+    result = assemble_native_bsim4_result(
         plan=plan,
         devices=devices,
         topo=topo,
@@ -635,3 +664,7 @@ def transient_native_bsim4(
         failed_residuals=failed_residuals,
         near_residuals=near_residuals,
     )
+    if linearization is not None:
+        result["linearization"] = _linearization_payload(
+            plan, solved_times, linearization, linearize)
+    return result

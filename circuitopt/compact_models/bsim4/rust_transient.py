@@ -111,8 +111,20 @@ def solve_bsim4_rust(
     adaptive_config=None,
     max_step=None,
     profile=False,
+    linearize=None,
 ):
-    """Run BSIM4 model evaluation, MNA stamp, Newton, and time integration."""
+    """Run BSIM4 model evaluation, MNA stamp, Newton, and time integration.
+
+    ``linearize`` (fixed grid only): ``None`` or ``{"noise_frequency": f|None,
+    "inputs": [waveform key, ...]}``. When given, the last tuple entry is
+    ``(G, C, noise, Gin, Cin)``: the circuit-level small-signal matrices at
+    every accepted sample, each device's drain-source ``[white, flicker]`` PSD
+    (with a frequency), and the coupling of the listed waveform inputs;
+    otherwise it is ``None``.
+    """
+    if linearize is not None and adaptive:
+        raise ValueError("linearize is only available on the fixed-grid BSIM4 transient")
+    linearization = None
     wrappers = [devices[item.name] for item in plan.devices]
     if not wrappers:
         raise ValueError("native BSIM4 transient requires at least one device")
@@ -180,6 +192,32 @@ def solve_bsim4_rust(
             integration_coefficients = np.asarray(
                 integration_coefficients, dtype=float)
         else:
+            grid_args = (
+                np.asarray(x0, dtype=float),
+                np.asarray(tgrid, dtype=float),
+                np.asarray(input_values, dtype=float),
+            )
+            grid_kwargs = dict(
+                integration_method=method,
+                max_iterations=int(newton_maxit),
+                voltage_tolerance=float(newton_vtol),
+                step_limit=float(newton_step_limit),
+                gmin=float(gmin),
+                final_load_tolerance=float(final_load_tolerance),
+                model_bypass_tolerance=float(model_bypass_tolerance),
+                profile=bool(profile),
+            )
+            if linearize is None:
+                raw = problem.solve_fixed_grid(*grid_args, **grid_kwargs)
+            else:
+                missing = [k for k in linearize.get("inputs", ()) if k not in plan.input_index]
+                if missing:
+                    raise ValueError(f"linearize inputs are not waveform inputs: {missing}")
+                raw, linearization = problem.solve_fixed_grid_linearized(
+                    *grid_args, **grid_kwargs,
+                    noise_frequency=linearize.get("noise_frequency"),
+                    record_inputs=[int(plan.input_index[k])
+                                   for k in linearize.get("inputs", ())])
             (
                 completed,
                 states,
@@ -192,19 +230,7 @@ def solve_bsim4_rust(
                 bsim_batches,
                 gear2_predictor_steps,
                 failed_steps,
-            ) = problem.solve_fixed_grid(
-                np.asarray(x0, dtype=float),
-                np.asarray(tgrid, dtype=float),
-                np.asarray(input_values, dtype=float),
-                integration_method=method,
-                max_iterations=int(newton_maxit),
-                voltage_tolerance=float(newton_vtol),
-                step_limit=float(newton_step_limit),
-                gmin=float(gmin),
-                final_load_tolerance=float(final_load_tolerance),
-                model_bypass_tolerance=float(model_bypass_tolerance),
-                profile=bool(profile),
-            )
+            ) = raw
             accepted_times = np.asarray(tgrid, dtype=float)
             accepted_inputs = np.asarray(input_values, dtype=float)
             integration_coefficients = np.asarray(
@@ -274,6 +300,7 @@ def solve_bsim4_rust(
                 "model_bypass_tolerance_v": float(model_bypass_tolerance),
                 "newton_error_fraction": float(newton_error_fraction),
             },
+            linearization,
         )
     finally:
         for lease in reversed(leases):

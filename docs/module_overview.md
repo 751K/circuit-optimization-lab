@@ -767,6 +767,21 @@ Solves the time-domain response of the topology-defined system using backward Eu
   Monte Carlo, with 1/f as bias-scaled Ornstein-Uhlenbeck states. Arrays are borrowed,
   not copied, and the GIL is released. On a 72 k-step, 10-node switched-capacitor ADC
   stage the white plus flicker functional variances take 0.47 s.
+- `linearize=True` or `linearize={"noise_frequency": f, "inputs": [key, ...]}`
+  (native BSIM4, fixed grid) makes the Rust transient record what it converged on at
+  every grid sample. `result["linearization"]` holds:
+  - `G`/`C` `(samples, size, size)` over the MNA unknowns (solved nodes, then `I(source)`
+    branch rows): devices, passives, controlled sources, ideal-source rows and gmin;
+  - each device's drain-source white/flicker PSD at `f`;
+  - for the listed waveform inputs, `inputs.G`/`inputs.C` = d(KCL residual)/d(input) and
+    d(charge)/d(input), so `(G + sC) dx = -(Gin + s Cin) du`.
+
+  The trajectory is unchanged. `G`/`C` recording has no measurable cost; device noise
+  adds one BSIM noise call per device and step (about 1 s on the 72 k-step, 21-device
+  ADC). This replaces the separate linearization pass (about 2.7 s there), and is the
+  exact linearization: no voltage rounding, and no Vds = 0 orientation that depends on
+  evaluation history. `LtvNoise.from_transient(result, topo, ...)` turns it into an LTV
+  noise system: channel and resistor sources, with flicker as `K = S_fl(f) * f`.
 - `cap_mode` / `cap_mode_id` are per-call capacitance-operator overrides.
   Production paths only support `charge`/id 0 and `average`/id 1. `None` uses
   the module/environment default (`charge`), while chopper PSS passes the

@@ -887,7 +887,8 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
               binding: CircuitBinding | None = None,
               mismatch: Mapping[str, float] | None = None,
               gear2_be_fallback: bool | None = None,
-              noise: Any = None) -> dict:
+              noise: Any = None,
+              linearize: Any = None) -> dict:
     """Backward-Euler (default) or gear2/BDF2 transient.
 
       be_rerun_on_step_failures : when a gear2 solve fails more than a tenth of
@@ -974,7 +975,31 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         (PSDs frozen at the DC operating point) and injected; the time grid is
         refined to the noise sample step ``1/(2*fmax)``. The result gains a
         ``noise`` entry with the seed, grid and sources used.
+
+    linearize : ``True`` or ``{"noise_frequency": f}`` (native BSIM4, fixed
+        grid). The result gains ``linearization``: the small-signal ``G``/``C``
+        (``(samples, size, size)``) the integrator converged on at every sample
+        of the integration grid ``t`` (which includes ``max_step`` refinement),
+        their row ``labels`` (solved nodes, then ``I(source)`` branch rows), the
+        ``devices`` order and, with a frequency, each device's drain-source
+        ``noise`` ``white``/``flicker`` PSD (``(samples, devices)``). With
+        ``"inputs": [waveform key, ...]`` it also holds ``inputs``: ``G``/``C``
+        ``(samples, size, len(inputs))`` = d(KCL residual)/d(input) and
+        d(charge)/d(input), so a small input change obeys
+        ``(G + sC) dx = -(Gin + s Cin) du``. Feed it to
+        :func:`circuitopt.ltv_noise.LtvNoise.from_transient`; no device is
+        re-evaluated.
     """
+    if linearize is not None and linearize is not False:
+        if linearize is True:
+            linearize = {"noise_frequency": None}
+        elif not isinstance(linearize, Mapping) or set(linearize) - {"noise_frequency", "inputs"}:
+            raise ValueError(
+                'linearize must be True or a mapping with "noise_frequency" / "inputs"')
+        if noise is not None:
+            raise ValueError("linearize and noise cannot be combined")
+    else:
+        linearize = None
     if noise is not None:
         call = dict(locals())
         from .transient_noise import run_transient_noise
@@ -999,6 +1024,10 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
             raise ValueError(
                 "mismatch references unknown devices: "
                 + ", ".join(unknown_mismatch))
+    if linearize is not None and not native_bsim4_model_names(model_types):
+        raise ValueError(
+            "linearize needs the native BSIM4 transient (every device a native "
+            "BSIM4 model); use device.evaluate_batch on the trajectory otherwise")
     if native_bsim4_model_names(model_types):
         from .compact_models.bsim4.transient import transient_native_bsim4
         from .device_factory import apply_silicon_corner
@@ -1047,6 +1076,7 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
             bsim_model_bypass_tolerance=bsim_model_bypass_tolerance,
             newton_error_fraction=newton_error_fraction,
             profile=profile,
+            linearize=linearize,
         )
     if ngspice_model_names(model_types):
         from .ngspice_transient import transient_ngspice

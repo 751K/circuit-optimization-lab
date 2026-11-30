@@ -1498,6 +1498,9 @@ struct OtftTransientProblem {
 
 pub(crate) struct RustBsimEvaluator {
     workspace: co_bsim4::EvalBatchWorkspace,
+    /// Per device: its handle is also used by another device, so the handle's
+    /// last evaluation may belong to that one (noise then re-evaluates first).
+    shared: Vec<bool>,
 }
 
 const _: () = {
@@ -1538,6 +1541,10 @@ impl RustBsimEvaluator {
         final_load_tolerance: f64,
         bypass_voltage_tolerance: f64,
     ) -> Self {
+        let shared = handles
+            .iter()
+            .map(|h| handles.iter().filter(|other| *other == h).count() > 1)
+            .collect();
         Self {
             workspace: unsafe {
                 co_bsim4::EvalBatchWorkspace::new_with_transient_tolerances(
@@ -1546,11 +1553,27 @@ impl RustBsimEvaluator {
                     bypass_voltage_tolerance,
                 )
             },
+            shared,
         }
     }
 }
 
 impl bsim_transient::Evaluator for RustBsimEvaluator {
+    fn noise_ds(&mut self, index: usize, terminals: [f64; 4], frequency_hz: f64)
+        -> Option<[f64; 2]> {
+        let handle = self.workspace.handle(index)? as *mut CoBsim4;
+        if self.shared.get(index).copied().unwrap_or(true) {
+            self.evaluate(index, terminals)?;
+        }
+        let (mut tr, mut ti, mut fr, mut fi) = ([0.0; 16], [0.0; 16], [0.0; 16], [0.0; 16]);
+        let status = unsafe {
+            co_bsim4::noise(handle, frequency_hz, tr.as_mut_ptr(), ti.as_mut_ptr(),
+                            fr.as_mut_ptr(), fi.as_mut_ptr())
+        };
+        (status == OK && tr[0].is_finite() && fr[0].is_finite())
+            .then_some([tr[0] - fr[0], fr[0]])
+    }
+
     fn evaluate(
         &mut self,
         index: usize,
@@ -1668,6 +1691,201 @@ struct Bsim4TransientProblem {
     circuit: transient::Problem,
     devices: Vec<bsim_transient::Device>,
     handles: Vec<usize>,
+}
+
+/// The fixed-grid BSIM4 solve result handed to Python (see `solve_fixed_grid`).
+type FixedGridTuple<'py> = (
+    bool,
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, PyArray3<f64>>,
+    usize,
+    i64,
+    usize,
+    usize,
+    usize,
+    usize,
+    Vec<usize>,
+);
+
+/// `(G, C, noise)` per accepted sample from `solve_fixed_grid_linearized`.
+type LinearizationArrays<'py> = (
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, PyArray3<f64>>,
+    Option<Bound<'py, PyArray3<f64>>>,
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, PyArray3<f64>>,
+);
+
+impl Bsim4TransientProblem {
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn run_fixed_grid<'py>(
+        &self,
+        py: Python<'py>,
+        initial: PyReadonlyArray1<'py, f64>,
+        times: PyReadonlyArray1<'py, f64>,
+        inputs: PyReadonlyArray2<'py, f64>,
+        integration_method: &str,
+        max_iterations: usize,
+        voltage_tolerance: f64,
+        step_limit: f64,
+        gmin: f64,
+        final_load_tolerance: f64,
+        model_bypass_tolerance: f64,
+        profile: bool,
+        record: Option<(Option<f64>, Vec<usize>)>,
+    ) -> PyResult<(FixedGridTuple<'py>, Option<LinearizationArrays<'py>>)> {
+
+        let gear2 = match integration_method {
+            "be" => false,
+            "gear2" | "bdf2" => true,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown BSIM4 integration method {other:?}"
+                )));
+            }
+        };
+        let initial = initial
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
+        let times = times
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
+        let input_view = inputs.as_array();
+        let input_shape = input_view.dim();
+        if !input_view.is_standard_layout() {
+            return Err(PyValueError::new_err(
+                "inputs must be a C-contiguous float64 array",
+            ));
+        }
+        let inputs = inputs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("inputs must be a C-contiguous float64 array"))?;
+        let waveforms = transient::Waveforms::new(inputs, input_shape.0, input_shape.1)
+            .ok_or_else(|| PyValueError::new_err("invalid inputs shape"))?;
+        bsim_transient::validate_fixed_grid_input(
+            &self.circuit,
+            &self.devices,
+            initial,
+            times,
+            waveforms,
+        )
+        .map_err(core_error)?;
+        if !final_load_tolerance.is_finite() || !(0.0..=1.0e-12).contains(&final_load_tolerance) {
+            return Err(PyValueError::new_err(
+                "final_load_tolerance must be finite and within [0, 1e-12] V",
+            ));
+        }
+        if !model_bypass_tolerance.is_finite()
+            || !(0.0..=voltage_tolerance).contains(&model_bypass_tolerance)
+        {
+            return Err(PyValueError::new_err(
+                "model_bypass_tolerance must be finite and within \
+                 [0, voltage_tolerance] V",
+            ));
+        }
+        let circuit = self.circuit.clone();
+        let devices = self.devices.clone();
+        let handles = self.handles.clone();
+        let width = circuit.size;
+        let sample_count = times.len();
+        let device_count = devices.len();
+        let result = py.detach(move || {
+            // Bsim4TransientProblem validates that every handle is non-zero;
+            // Python owns them through this solve.
+            let mut evaluator = unsafe {
+                RustBsimEvaluator::new_with_transient_tolerances(
+                    handles,
+                    final_load_tolerance,
+                    model_bypass_tolerance,
+                )
+            };
+            let options = bsim_transient::Options {
+                gear2,
+                max_iterations,
+                voltage_tolerance,
+                step_limit,
+                gmin,
+                record_device_history: true,
+                profile,
+            };
+            match record {
+                None => (
+                    bsim_transient::solve_fixed_grid(
+                        &circuit, &devices, &mut evaluator, initial, times, waveforms, options),
+                    None,
+                ),
+                Some((noise_frequency, record_inputs)) => {
+                    let (result, lin) = bsim_transient::solve_fixed_grid_recorded(
+                        &circuit, &devices, &mut evaluator, initial, times, waveforms, options,
+                        noise_frequency, record_inputs);
+                    (result, Some(lin))
+                }
+            }
+        });
+        let (result, linearization) = result;
+        let states = rows_into_array2(py, result.states, width, "BSIM4 transient states")?;
+        let device_currents = terminal_history_into_array3(
+            py,
+            result.device_currents,
+            sample_count,
+            device_count,
+            "BSIM4 transient device currents",
+        )?;
+        let device_charges = terminal_history_into_array3(
+            py,
+            result.device_charges,
+            sample_count,
+            device_count,
+            "BSIM4 transient device charges",
+        )?;
+        let lin_arrays = match linearization {
+            None => None,
+            Some(lin) => {
+                let n = lin.size;
+                let g = Array3::from_shape_vec((sample_count, n, n), lin.conductance)
+                    .map_err(|e| PyRuntimeError::new_err(format!("linearization G: {e}")))?;
+                let c = Array3::from_shape_vec((sample_count, n, n), lin.capacitance)
+                    .map_err(|e| PyRuntimeError::new_err(format!("linearization C: {e}")))?;
+                let noise = if lin.noise_frequency.is_some() {
+                    if !lin.noise_ok {
+                        return Err(PyRuntimeError::new_err(
+                            "BSIM4 device noise evaluation failed during the transient"));
+                    }
+                    let flat: Vec<f64> = lin.noise.into_iter().flatten().collect();
+                    Some(Array3::from_shape_vec((sample_count, device_count, 2), flat)
+                        .map_err(|e| PyRuntimeError::new_err(format!("noise record: {e}")))?
+                        .into_pyarray(py))
+                } else {
+                    None
+                };
+                let ni = lin.inputs.len();
+                let gi = Array3::from_shape_vec((sample_count, n, ni), lin.input_conductance)
+                    .map_err(|e| PyRuntimeError::new_err(format!("input coupling G: {e}")))?;
+                let ci = Array3::from_shape_vec((sample_count, n, ni), lin.input_capacitance)
+                    .map_err(|e| PyRuntimeError::new_err(format!("input coupling C: {e}")))?;
+                Some((g.into_pyarray(py), c.into_pyarray(py), noise,
+                      gi.into_pyarray(py), ci.into_pyarray(py)))
+            }
+        };
+        Ok((
+            (
+                result.completed,
+                states,
+                device_currents,
+                device_charges,
+                result.failures,
+                result.first_failure.map_or(-1, |value| value as i64),
+                result.profile.newton_iterations,
+                result.profile.bsim_evaluations,
+                result.profile.bsim_batches,
+                result.profile.gear2_predictor_steps,
+                result.profile.failed_steps,
+            ),
+            lin_arrays,
+        ))
+    }
+
 }
 
 #[pymethods]
@@ -1789,7 +2007,7 @@ impl Bsim4TransientProblem {
         voltage_tolerance=1e-8, step_limit=0.25, gmin=1e-12,
         final_load_tolerance=0.0, model_bypass_tolerance=0.0, profile=false
     ))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments)]
     fn solve_fixed_grid<'py>(
         &self,
         py: Python<'py>,
@@ -1804,129 +2022,54 @@ impl Bsim4TransientProblem {
         final_load_tolerance: f64,
         model_bypass_tolerance: f64,
         profile: bool,
-    ) -> PyResult<(
-        bool,
-        Bound<'py, PyArray2<f64>>,
-        Bound<'py, PyArray3<f64>>,
-        Bound<'py, PyArray3<f64>>,
-        usize,
-        i64,
-        usize,
-        usize,
-        usize,
-        usize,
-        Vec<usize>,
-    )> {
-        let gear2 = match integration_method {
-            "be" => false,
-            "gear2" | "bdf2" => true,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown BSIM4 integration method {other:?}"
-                )));
+    ) -> PyResult<FixedGridTuple<'py>> {
+        Ok(self.run_fixed_grid(
+            py, initial, times, inputs, integration_method, max_iterations,
+            voltage_tolerance, step_limit, gmin, final_load_tolerance,
+            model_bypass_tolerance, profile, None,
+        )?.0)
+    }
+
+    /// `solve_fixed_grid` plus the small-signal record of every accepted sample:
+    /// `(fixed_grid_tuple, (G, C, noise, Gin, Cin))` with `G`/`C` shaped
+    /// `(samples, size, size)`, `noise` `(samples, devices, [white, flicker])`
+    /// at `noise_frequency` (or `None`), and `Gin`/`Cin` `(samples, size,
+    /// len(record_inputs))`: the coupling of each listed waveform input.
+    #[pyo3(signature = (
+        initial, times, inputs, integration_method="be", max_iterations=40,
+        voltage_tolerance=1e-8, step_limit=0.25, gmin=1e-12,
+        final_load_tolerance=0.0, model_bypass_tolerance=0.0, profile=false,
+        noise_frequency=None, record_inputs=Vec::new()
+    ))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn solve_fixed_grid_linearized<'py>(
+        &self,
+        py: Python<'py>,
+        initial: PyReadonlyArray1<'py, f64>,
+        times: PyReadonlyArray1<'py, f64>,
+        inputs: PyReadonlyArray2<'py, f64>,
+        integration_method: &str,
+        max_iterations: usize,
+        voltage_tolerance: f64,
+        step_limit: f64,
+        gmin: f64,
+        final_load_tolerance: f64,
+        model_bypass_tolerance: f64,
+        profile: bool,
+        noise_frequency: Option<f64>,
+        record_inputs: Vec<usize>,
+    ) -> PyResult<(FixedGridTuple<'py>, LinearizationArrays<'py>)> {
+        if let Some(f) = noise_frequency {
+            if !(f.is_finite() && f > 0.0) {
+                return Err(PyValueError::new_err("noise_frequency must be positive and finite"));
             }
-        };
-        let initial = initial
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
-        let times = times
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
-        let input_view = inputs.as_array();
-        let input_shape = input_view.dim();
-        if !input_view.is_standard_layout() {
-            return Err(PyValueError::new_err(
-                "inputs must be a C-contiguous float64 array",
-            ));
         }
-        let inputs = inputs
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("inputs must be a C-contiguous float64 array"))?;
-        let waveforms = transient::Waveforms::new(inputs, input_shape.0, input_shape.1)
-            .ok_or_else(|| PyValueError::new_err("invalid inputs shape"))?;
-        bsim_transient::validate_fixed_grid_input(
-            &self.circuit,
-            &self.devices,
-            initial,
-            times,
-            waveforms,
-        )
-        .map_err(core_error)?;
-        if !final_load_tolerance.is_finite() || !(0.0..=1.0e-12).contains(&final_load_tolerance) {
-            return Err(PyValueError::new_err(
-                "final_load_tolerance must be finite and within [0, 1e-12] V",
-            ));
-        }
-        if !model_bypass_tolerance.is_finite()
-            || !(0.0..=voltage_tolerance).contains(&model_bypass_tolerance)
-        {
-            return Err(PyValueError::new_err(
-                "model_bypass_tolerance must be finite and within \
-                 [0, voltage_tolerance] V",
-            ));
-        }
-        let circuit = self.circuit.clone();
-        let devices = self.devices.clone();
-        let handles = self.handles.clone();
-        let width = circuit.size;
-        let sample_count = times.len();
-        let device_count = devices.len();
-        let result = py.detach(move || {
-            // Bsim4TransientProblem validates that every handle is non-zero;
-            // Python owns them through this solve.
-            let mut evaluator = unsafe {
-                RustBsimEvaluator::new_with_transient_tolerances(
-                    handles,
-                    final_load_tolerance,
-                    model_bypass_tolerance,
-                )
-            };
-            bsim_transient::solve_fixed_grid(
-                &circuit,
-                &devices,
-                &mut evaluator,
-                initial,
-                times,
-                waveforms,
-                bsim_transient::Options {
-                    gear2,
-                    max_iterations,
-                    voltage_tolerance,
-                    step_limit,
-                    gmin,
-                    record_device_history: true,
-                    profile,
-                },
-            )
-        });
-        let states = rows_into_array2(py, result.states, width, "BSIM4 transient states")?;
-        let device_currents = terminal_history_into_array3(
-            py,
-            result.device_currents,
-            sample_count,
-            device_count,
-            "BSIM4 transient device currents",
+        let (tuple, lin) = self.run_fixed_grid(
+            py, initial, times, inputs, integration_method, max_iterations,
+            voltage_tolerance, step_limit, gmin, final_load_tolerance,
+            model_bypass_tolerance, profile, Some((noise_frequency, record_inputs)),
         )?;
-        let device_charges = terminal_history_into_array3(
-            py,
-            result.device_charges,
-            sample_count,
-            device_count,
-            "BSIM4 transient device charges",
-        )?;
-        Ok((
-            result.completed,
-            states,
-            device_currents,
-            device_charges,
-            result.failures,
-            result.first_failure.map_or(-1, |value| value as i64),
-            result.profile.newton_iterations,
-            result.profile.bsim_evaluations,
-            result.profile.bsim_batches,
-            result.profile.gear2_predictor_steps,
-            result.profile.failed_steps,
-        ))
+        Ok((tuple, lin.expect("linearization requested")))
     }
 
     #[pyo3(signature = (times, integration_method="be"))]

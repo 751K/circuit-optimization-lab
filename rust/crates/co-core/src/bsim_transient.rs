@@ -72,6 +72,268 @@ pub trait Evaluator {
     fn evaluate_dc(&mut self, index: usize, terminals: [f64; 4]) -> Option<Evaluation> {
         self.evaluate(index, terminals)
     }
+
+    /// Drain-source channel noise `[white, flicker]` (A^2/Hz, the `[0, 0]`
+    /// terminal entry) at `frequency_hz`, for the device last evaluated at
+    /// `terminals`. Backends without a noise model return `None`.
+    fn noise_ds(&mut self, _index: usize, _terminals: [f64; 4], _frequency_hz: f64)
+        -> Option<[f64; 2]> {
+        None
+    }
+}
+
+/// Small-signal record of a fixed-grid solve: at every accepted grid sample the
+/// circuit-level dense conductance `G` and capacitance `C` (`size x size`,
+/// row-major; devices, linear elements, ideal-source rows and gmin) and, when a
+/// noise frequency is set, each device's drain-source `[white, flicker]` PSD.
+/// This is exactly the linearization the integrator converged on, so an LTV
+/// noise or small-signal analysis needs no device re-evaluation.
+#[derive(Clone, Debug, Default)]
+pub struct Linearization {
+    pub size: usize,
+    pub devices: usize,
+    pub noise_frequency: Option<f64>,
+    /// samples * size * size
+    pub conductance: Vec<f64>,
+    /// samples * size * size
+    pub capacitance: Vec<f64>,
+    /// samples * devices, `[white, flicker]`; empty without a noise frequency
+    pub noise: Vec<[f64; 2]>,
+    /// Waveform-input indices whose coupling is recorded, in column order.
+    pub inputs: Vec<usize>,
+    /// samples * size * inputs: d(KCL residual)/d(input) and d(charge)/d(input),
+    /// so a small input step obeys (G + sC) dx = -(Gin + s Cin) du.
+    pub input_conductance: Vec<f64>,
+    pub input_capacitance: Vec<f64>,
+    /// false when a noise evaluation failed (the noise record is then partial)
+    pub noise_ok: bool,
+}
+
+impl Linearization {
+    pub fn new(size: usize, devices: usize, samples: usize, noise_frequency: Option<f64>) -> Self {
+        Self::with_inputs(size, devices, samples, noise_frequency, Vec::new())
+    }
+
+    pub fn with_inputs(size: usize, devices: usize, samples: usize,
+                       noise_frequency: Option<f64>, inputs: Vec<usize>) -> Self {
+        let block = samples * size * size;
+        let in_block = samples * size * inputs.len();
+        Self {
+            input_conductance: vec![0.0; in_block],
+            input_capacitance: vec![0.0; in_block],
+            inputs,
+            size,
+            devices,
+            noise_frequency,
+            conductance: vec![0.0; block],
+            capacitance: vec![0.0; block],
+            noise: if noise_frequency.is_some() { vec![[0.0; 2]; samples * devices] } else { Vec::new() },
+            noise_ok: true,
+        }
+    }
+
+    fn record_inputs(&mut self, sample: usize, circuit: &CircuitProblem, devices: &[Device],
+                     evaluations: &[Evaluation]) {
+        let (n, ni) = (self.size, self.inputs.len());
+        let base = sample * n * ni;
+        let col = |term: Term, inputs: &[usize]| -> Option<usize> {
+            (term.kind == 1).then(|| inputs.iter().position(|&i| i == term.reference)).flatten()
+        };
+        let inputs = self.inputs.clone();
+        let (gi, ci) = (&mut self.input_conductance[base..base + n * ni],
+                        &mut self.input_capacitance[base..base + n * ni]);
+        for (device, evaluation) in devices.iter().zip(evaluations) {
+            for (tr, row) in device.rows.iter().enumerate() {
+                let Some(row) = *row else { continue };
+                for tc in 0..4 {
+                    if let Some(j) = col(device.terms[tc], &inputs) {
+                        gi[row * ni + j] += evaluation.conductance[tr * 4 + tc];
+                        ci[row * ni + j] += evaluation.capacitance[tr * 4 + tc];
+                    }
+                }
+            }
+        }
+        // a two-terminal element of value v between a and b: d/d(va) of
+        // residual(ai) is +v and of residual(bi) is -v; the b side mirrors.
+        let two = |m: &mut [f64], a: Term, b: Term, ai: Option<usize>, bi: Option<usize>, v: f64| {
+            for (term, sign) in [(a, 1.0), (b, -1.0)] {
+                let Some(j) = col(term, &inputs) else { continue };
+                if let Some(r) = ai {
+                    m[r * ni + j] += sign * v;
+                }
+                if let Some(r) = bi {
+                    m[r * ni + j] -= sign * v;
+                }
+            }
+        };
+        for r in &circuit.resistors {
+            two(gi, r.a, r.b, r.ai, r.bi, r.conductance);
+        }
+        for c in &circuit.capacitors {
+            two(ci, c.a, c.b, c.ai, c.bi, c.capacitance);
+        }
+        for s in &circuit.vccs {
+            for (term, sign) in [(s.cp, 1.0), (s.cn, -1.0)] {
+                let Some(j) = col(term, &inputs) else { continue };
+                if let Some(r) = s.pi {
+                    gi[r * ni + j] -= sign * s.gm;
+                }
+                if let Some(r) = s.qi {
+                    gi[r * ni + j] += sign * s.gm;
+                }
+            }
+        }
+        for s in &circuit.vcvs {
+            for (term, v) in [(s.a, 1.0), (s.b, -1.0), (s.cp, -s.mu), (s.cn, s.mu)] {
+                if let Some(j) = col(term, &inputs) {
+                    gi[s.branch * ni + j] += v;
+                }
+            }
+        }
+        for s in &circuit.ccvs {
+            for (term, v) in [(s.a, 1.0), (s.b, -1.0)] {
+                if let Some(j) = col(term, &inputs) {
+                    gi[s.branch * ni + j] += v;
+                }
+            }
+        }
+        for s in &circuit.voltage_sources {
+            if let Some(j) = s.input_index.and_then(|index| inputs.iter().position(|&i| i == index)) {
+                gi[s.branch * ni + j] -= 1.0;
+            }
+        }
+        for s in &circuit.dynamic_current_sources {
+            if let Some(j) = inputs.iter().position(|&i| i == s.input_index) {
+                if let Some(r) = s.pi {
+                    gi[r * ni + j] += 1.0;
+                }
+                if let Some(r) = s.qi {
+                    gi[r * ni + j] -= 1.0;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record<E: Evaluator>(
+        &mut self,
+        sample: usize,
+        circuit: &CircuitProblem,
+        devices: &[Device],
+        evaluator: &mut E,
+        terminals: &[[f64; 4]],
+        evaluations: &[Evaluation],
+        gmin: f64,
+    ) {
+        let n = self.size;
+        let base = sample * n * n;
+        let (g, c) = (&mut self.conductance[base..base + n * n],
+                      &mut self.capacitance[base..base + n * n]);
+        g.iter_mut().for_each(|x| *x = 0.0);
+        c.iter_mut().for_each(|x| *x = 0.0);
+        for (device, evaluation) in devices.iter().zip(evaluations) {
+            for (tr, row) in device.rows.iter().enumerate() {
+                let Some(row) = *row else { continue };
+                for (tc, column) in device.rows.iter().enumerate() {
+                    let Some(column) = *column else { continue };
+                    g[row * n + column] += evaluation.conductance[tr * 4 + tc];
+                    c[row * n + column] += evaluation.capacitance[tr * 4 + tc];
+                }
+            }
+        }
+        let pair = |m: &mut [f64], a: Option<usize>, b: Option<usize>, v: f64| {
+            if let Some(a) = a {
+                m[a * n + a] += v;
+                if let Some(b) = b {
+                    m[a * n + b] -= v;
+                }
+            }
+            if let Some(b) = b {
+                m[b * n + b] += v;
+                if let Some(a) = a {
+                    m[b * n + a] -= v;
+                }
+            }
+        };
+        for r in &circuit.resistors {
+            pair(g, r.ai, r.bi, r.conductance);
+        }
+        for cap in &circuit.capacitors {
+            pair(c, cap.ai, cap.bi, cap.capacitance);
+        }
+        let mut put = |row: usize, column: usize, v: f64| g[row * n + column] += v;
+        for s in &circuit.voltage_sources {
+            if let Some(p) = s.pi {
+                put(p, s.branch, 1.0);
+                put(s.branch, p, 1.0);
+            }
+            if let Some(q) = s.qi {
+                put(q, s.branch, -1.0);
+                put(s.branch, q, -1.0);
+            }
+        }
+        for s in &circuit.vccs {
+            for (row, sign) in [(s.pi, -1.0), (s.qi, 1.0)] {
+                let Some(row) = row else { continue };
+                if let Some(cp) = s.cpi {
+                    put(row, cp, sign * s.gm);
+                }
+                if let Some(cn) = s.cni {
+                    put(row, cn, -sign * s.gm);
+                }
+            }
+        }
+        for s in &circuit.vcvs {
+            if let Some(p) = s.pi {
+                put(p, s.branch, 1.0);
+                put(s.branch, p, 1.0);
+            }
+            if let Some(q) = s.qi {
+                put(q, s.branch, -1.0);
+                put(s.branch, q, -1.0);
+            }
+            if let Some(cp) = s.cpi {
+                put(s.branch, cp, -s.mu);
+            }
+            if let Some(cn) = s.cni {
+                put(s.branch, cn, s.mu);
+            }
+        }
+        for s in &circuit.cccs {
+            if let Some(p) = s.pi {
+                put(p, s.control_branch, -s.beta);
+            }
+            if let Some(q) = s.qi {
+                put(q, s.control_branch, s.beta);
+            }
+        }
+        for s in &circuit.ccvs {
+            if let Some(p) = s.pi {
+                put(p, s.branch, 1.0);
+                put(s.branch, p, 1.0);
+            }
+            if let Some(q) = s.qi {
+                put(q, s.branch, -1.0);
+                put(s.branch, q, -1.0);
+            }
+            put(s.branch, s.control_branch, -s.gamma);
+        }
+        for row in 0..circuit.node_count {
+            put(row, row, gmin);
+        }
+        if !self.inputs.is_empty() {
+            self.record_inputs(sample, circuit, devices, evaluations);
+        }
+        if let Some(frequency) = self.noise_frequency {
+            let off = sample * self.devices;
+            for (position, device) in devices.iter().enumerate() {
+                match evaluator.noise_ds(device.evaluator_index, terminals[position], frequency) {
+                    Some(v) => self.noise[off + position] = v,
+                    None => self.noise_ok = false,
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1131,8 +1393,43 @@ pub fn solve_fixed_grid<E: Evaluator>(
     inputs: Waveforms<'_>,
     options: Options,
 ) -> Result {
+    solve_fixed_grid_impl(circuit, devices, evaluator, initial, times, inputs, options, None).0
+}
+
+/// [`solve_fixed_grid`] that also returns the per-sample small-signal
+/// [`Linearization`] (and device noise at `noise_frequency`, if given).
+#[allow(clippy::too_many_arguments)]
+pub fn solve_fixed_grid_recorded<E: Evaluator>(
+    circuit: &CircuitProblem,
+    devices: &[Device],
+    evaluator: &mut E,
+    initial: &[f64],
+    times: &[f64],
+    inputs: Waveforms<'_>,
+    options: Options,
+    noise_frequency: Option<f64>,
+    record_inputs: Vec<usize>,
+) -> (Result, Linearization) {
+    let record = Linearization::with_inputs(
+        circuit.size, devices.len(), times.len(), noise_frequency, record_inputs);
+    let (result, record) = solve_fixed_grid_impl(
+        circuit, devices, evaluator, initial, times, inputs, options, Some(record));
+    (result, record.unwrap_or_default())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_fixed_grid_impl<E: Evaluator>(
+    circuit: &CircuitProblem,
+    devices: &[Device],
+    evaluator: &mut E,
+    initial: &[f64],
+    times: &[f64],
+    inputs: Waveforms<'_>,
+    options: Options,
+    record: Option<Linearization>,
+) -> (Result, Option<Linearization>) {
     if validate_fixed_grid_input(circuit, devices, initial, times, inputs).is_err() {
-        return Result {
+        return (Result {
             completed: false,
             states: Vec::new(),
             device_currents: Vec::new(),
@@ -1140,7 +1437,7 @@ pub fn solve_fixed_grid<E: Evaluator>(
             failures: 0,
             first_failure: Some(0),
             profile: Profile::default(),
-        };
+        }, record);
     }
     let mut profile = Profile::default();
     let mut states = vec![vec![0.0; circuit.size]; times.len()];
@@ -1152,6 +1449,7 @@ pub fn solve_fixed_grid<E: Evaluator>(
         (Vec::new(), Vec::new())
     };
     let mut workspace = FixedGridWorkspace::new(circuit, devices);
+    workspace.linearization = record;
     let initial_inputs = inputs.sample(0).unwrap_or_default();
     let Some(mut carry) = begin_fixed_grid(
         devices,
@@ -1164,7 +1462,7 @@ pub fn solve_fixed_grid<E: Evaluator>(
         &mut device_charges,
         &mut profile,
     ) else {
-        return Result {
+        return (Result {
             completed: false,
             states,
             device_currents,
@@ -1172,8 +1470,12 @@ pub fn solve_fixed_grid<E: Evaluator>(
             failures: 0,
             first_failure: Some(0),
             profile,
-        };
+        }, workspace.linearization.take());
     };
+    if let Some(record) = workspace.linearization.as_mut() {
+        record.record(0, circuit, devices, evaluator, &workspace.terminal_batch,
+                      &workspace.evaluation_batch, options.gmin);
+    }
     let completed = advance_fixed_grid(
         circuit,
         devices,
@@ -1189,7 +1491,7 @@ pub fn solve_fixed_grid<E: Evaluator>(
         &mut device_charges,
         &mut profile,
     );
-    Result {
+    (Result {
         completed,
         states,
         device_currents,
@@ -1197,7 +1499,7 @@ pub fn solve_fixed_grid<E: Evaluator>(
         failures: carry.failures,
         first_failure: carry.first_failure,
         profile,
-    }
+    }, workspace.linearization.take())
 }
 
 /// The integrator state a fixed-grid step reads beyond `times`, `inputs`, and
@@ -1243,6 +1545,9 @@ pub struct FixedGridWorkspace {
     input_previous2: Vec<f64>,
     history: HistoryTerms,
     history2: HistoryTerms,
+    /// When set, every accepted sample's small-signal G/C (and device noise) is
+    /// recorded here; see [`Linearization`].
+    pub linearization: Option<Linearization>,
 }
 
 impl FixedGridWorkspace {
@@ -1261,6 +1566,7 @@ impl FixedGridWorkspace {
             input_previous2: Vec::new(),
             history: HistoryTerms::new(circuit),
             history2: HistoryTerms::new(circuit),
+            linearization: None,
         }
     }
 }
@@ -1381,6 +1687,7 @@ pub fn advance_fixed_grid<E: Evaluator>(
         input_previous2,
         history,
         history2,
+        linearization,
     } = workspace;
     let FixedGridCarry {
         charge1,
@@ -1590,6 +1897,10 @@ pub fn advance_fixed_grid<E: Evaluator>(
                 device_currents[offset] = evaluation.currents;
                 device_charges[offset] = evaluation.charges;
             }
+        }
+        if let Some(record) = linearization.as_mut() {
+            record.record(sample, circuit, devices, evaluator, terminal_batch,
+                          evaluation_batch, options.gmin);
         }
     }
     true

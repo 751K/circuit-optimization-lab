@@ -82,6 +82,62 @@ class LtvNoise:
         self.idx = {name: i for i, name in enumerate(self.labels)}
         self.n, self.steps = n, steps
 
+    @classmethod
+    def from_transient(cls, result, topo, *, include=None, exclude=(), flicker_devices=None,
+                       temperature: float = 300.15, white_scale: float = 1.0,
+                       flicker_scale: float = 1.0, **taus) -> "LtvNoise":
+        """Build from ``transient(..., linearize={"noise_frequency": f})``.
+
+        ``G``/``C`` are the integrator's own linearization (no device is
+        re-evaluated). Sources: each device's drain-source channel noise
+        (white ``S_w``; flicker as ``K = S_fl(f) * f``, exact at ``f``) and each
+        resistor's ``4kT/R``. ``include``/``exclude`` filter source names;
+        ``flicker_devices`` limits the flicker states (default: all devices).
+        """
+        lin = result.get("linearization") if isinstance(result, Mapping) else None
+        if lin is None:
+            raise ValueError('transient result has no "linearization"; pass linearize=')
+        labels = list(lin["labels"])
+        row = {name: i for i, name in enumerate(labels)}
+        steps, n = len(lin["t"]), len(labels)
+        keep = lambda name: (include is None or name in include) and name not in exclude
+        cols, sw, fcols, kf = [], [], [], []
+        noise = lin.get("noise")
+        if noise is not None:
+            f = float(noise["frequency"])
+            terminals = {name: (d, s) for name, d, _g, s in topo.devices}
+            for k, name in enumerate(lin["devices"]):
+                if not keep(name):
+                    continue
+                d, s = terminals[name]
+                col = np.zeros(n)
+                if d in row:
+                    col[row[d]] -= 1.0        # channel current leaves the drain node
+                if s in row:
+                    col[row[s]] += 1.0
+                cols.append(col)
+                sw.append(np.maximum(noise["white"][:, k], 0.0) * white_scale)
+                if flicker_devices is None or name in flicker_devices:
+                    fcols.append(col)
+                    kf.append(np.maximum(noise["flicker"][:, k], 0.0) * f * flicker_scale)
+        kt4 = 4.0 * 1.380649e-23 * float(temperature)
+        for item in getattr(topo, "resistors", []) or []:
+            name, a, b, r = item[:4]
+            if not keep(name):
+                continue
+            col = np.zeros(n)
+            if a in row:
+                col[row[a]] += 1.0
+            if b in row:
+                col[row[b]] -= 1.0
+            cols.append(col)
+            sw.append(np.full(steps, kt4 / float(r)))
+        B = np.array(cols).T if cols else np.zeros((n, 0))
+        Sw = np.array(sw) if sw else np.zeros((0, steps))
+        Bf = np.array(fcols).T if fcols else None
+        K = np.array(kf) if kf else None
+        return cls(lin["t"], lin["G"], lin["C"], B, Sw, Bf=Bf, K=K, labels=labels, **taus)
+
     # -- helpers --------------------------------------------------------------
     def _system(self):
         return (self.t, self.G, self.C, self.B, self.Sw, self.Bf, self.K, self.taus, self.dln)
