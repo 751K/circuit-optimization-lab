@@ -359,7 +359,7 @@ def assemble_native_bsim4_result(
 
 
 
-def _linearization_payload(plan, times, linearization, request):
+def _linearization_payload(plan, times, linearization, request, coefficients):
     """``result["linearization"]``: the integrator's own small-signal record."""
     G, C, noise, Gin, Cin = linearization
     labels = {i: node for node, i in plan.idx.items()}
@@ -373,6 +373,8 @@ def _linearization_payload(plan, times, linearization, request):
         "C": C,
         "labels": [labels.get(i, f"x{i}") for i in range(size)],
         "devices": [item.name for item in plan.devices],
+        # the integrator's scaled [a0, a1, a2] per sample: dq/dt ~ a0 q_k + a1 q_k-1 + a2 q_k-2
+        "coefficients": np.ascontiguousarray(coefficients, dtype=float),
     }
     names = list((request or {}).get("inputs", ()))
     if names:
@@ -542,13 +544,20 @@ def transient_native_bsim4(
         # through any coupling capacitor into high-impedance nets (measured on
         # the MDAC hold-phase testbench: both CDAC bottom plates stepped
         # 0 -> VCM at t0+, +0.42 V of common-mode on the floating inputs).
+        # Rails driven through node_inputs and gates through transient_inputs
+        # read their waveform's first sample too: the start plan is compiled
+        # with the transient's own input mapping and solved at u(t0), so the
+        # first step does not begin with a jump from the bias rail value.
         V0 = solve_bsim4_dc_rust(
-            CompiledTopology(topo, bias, dc_input_values={
-                key: float(inputs[key][0]) for key in input_keys}),
+            CompiledTopology(topo, bias, input_keys=input_keys,
+                             node_inputs=node_inputs, transient_inputs=True,
+                             dc_input_values={
+                                 key: float(inputs[key][0]) for key in input_keys}),
             devices,
             topo.dc_guess_vectors(bias),
             dc_tolerance=dc_tolerance,
             step_limit=max(0.25, rail_span / 4.0),
+            inputs=input_matrix[:, 0] if input_keys else None,
         )
         if V0 is not None and getattr(topo, "require_dc_in_box", False):
             if not topo.in_voltage_box(topo.node_vals(V0), bias):
@@ -666,5 +675,5 @@ def transient_native_bsim4(
     )
     if linearization is not None:
         result["linearization"] = _linearization_payload(
-            plan, solved_times, linearization, linearize)
+            plan, solved_times, linearization, linearize, integration_coefficients)
     return result

@@ -4252,6 +4252,7 @@ fn circuitopt_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ltv_noise::ltv_functional_cov, m)?)?;
     m.add_function(wrap_pyfunction!(ltv_noise::ltv_probe_variance, m)?)?;
     m.add_function(wrap_pyfunction!(ltv_noise::ltv_monte_carlo, m)?)?;
+    m.add_function(wrap_pyfunction!(ltv_noise::ltv_linear_response, m)?)?;
     m.add_function(wrap_pyfunction!(integration_rows, m)?)?;
     m.add_function(wrap_pyfunction!(bsim4_eval_vp_address, m)?)?;
     m.add_class::<SerialDeviceEval>()?;

@@ -696,6 +696,20 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   21 个器件的 ADC 上约 1 s）。它取代了单独的线性化（那里约 2.7 s），而且是精确的线性化：电压不取整，
   Vds = 0 处的源漏方向也不随求值历史变化。`LtvNoise.from_transient(result, topo, ...)` 直接由它构造
   LTV 噪声系统：沟道噪声和电阻噪声作为噪声源，1/f 取 `K = S_fl(f)·f`。
+- `ltv_noise.linear_response(result, {input_key: du})` 用一阶传播代替"改一点输入、再跑一次瞬态"。
+  它沿记录下来的 `G`/`C`/`Gin`/`Cin`，用瞬态自己的积分系数（BE 或 gear2，存在
+  `linearization.coefficients` 里）传播 `du`，在 Rust 里完成（`ltv_linear_response`）。一组扰动
+  可以一次传完，每步只分解一次矩阵。
+  - 起点：`dc_start=True` 从 `du(t0)` 对应的直流响应出发；`False` 则从零出发。
+  - 耗时：在 ADC 级上 0.025 s，第二次瞬态要 5.2 s。
+  - 精度：有限差分算出的增益和它相差 `O(du)`（5 mV 时 −0.65%，50 µV 时 −0.008%），这是有限差分
+    本身带的曲率误差。
+  - 误差底：它用的是 BSIM 的小信号电容矩阵（和 AC 分析相同）。这个矩阵和端电荷的导数（瞬态积分用的是
+    电荷）最多差几个百分点，在 TSMC65 的一级电路上留下约 4e-4 的相对误差底。
+  - 原生瞬态的初始点是所有波形输入都取 `u(t0)` 时的直流解，包括波形驱动的电压源、经 `node_inputs`
+    驱动的 rail 和 `transient_inputs` 里的栅极。所以 du(t0) 不为零时，`dc_start=True` 也和重跑一次瞬态
+    一致。2026-11-30 之前，`node_inputs` 驱动的 rail 在直流求解时取的是 `bias` 里的值，第一步才跳到
+    `u(t0)`。
 - `max_step`、`max_retry_subdivisions`、`fallback_full_jacobian` 和
   `fallback_least_squares` 用于 switched
   transient 步的受控细分和有界 fallback 求解。

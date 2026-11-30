@@ -782,6 +782,24 @@ Solves the time-domain response of the topology-defined system using backward Eu
   exact linearization: no voltage rounding, and no Vds = 0 orientation that depends on
   evaluation history. `LtvNoise.from_transient(result, topo, ...)` turns it into an LTV
   noise system: channel and resistor sources, with flicker as `K = S_fl(f) * f`.
+- `ltv_noise.linear_response(result, {input_key: du})` is the first-order replacement
+  for "perturb an input and run the transient again". It propagates `du` along the
+  recorded `G`/`C`/`Gin`/`Cin` with the transient's own integration coefficients (BE or
+  gear2, stored as `linearization.coefficients`), in Rust (`ltv_linear_response`). One
+  LU per step serves a whole list of perturbations.
+  - Start: `dc_start=True` begins from the DC response to `du(t0)`; with `False` it
+    begins from zero.
+  - Cost: on the ADC stage it takes 0.025 s, against 5.2 s for a second transient.
+  - Accuracy: a finite-difference gain differs from it by `O(du)` (-0.65 % at 5 mV,
+    -0.008 % at 50 uV), because the finite difference carries the curvature.
+  - Floor: it uses BSIM's small-signal capacitance matrix, the same as AC. That matrix
+    differs from the derivative of the terminal charges (which the transient integrates)
+    by up to a few percent. On a TSMC65 stage this leaves a ~4e-4 relative floor.
+  - The native transient's start point is the DC solution at `u(t0)` for every
+    waveform input: vsources, rails driven through `node_inputs`, and gates in
+    `transient_inputs`. So `dc_start=True` matches a re-run transient even when
+    `du(t0) != 0`. Before 2026-11-30 the `node_inputs` rails sat at their `bias` value
+    at DC, and the first step jumped to `u(t0)`.
 - `cap_mode` / `cap_mode_id` are per-call capacitance-operator overrides.
   Production paths only support `charge`/id 0 and `average`/id 1. `None` uses
   the module/environment default (`charge`), while chopper PSS passes the

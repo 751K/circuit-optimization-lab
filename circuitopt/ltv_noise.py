@@ -213,3 +213,48 @@ class LtvNoise:
             int(n_mc), int(seed), white=white, flicker=flicker)
         return {key: {name: out[i, p].copy() for i, name in enumerate(names)}
                 for p, key in enumerate(keys)}
+
+
+def linear_response(result, perturbations, *, dc_start: bool = True):
+    """Small-signal response of every node to input perturbations, from a
+    ``transient(..., linearize={"inputs": [key, ...]})`` result -- the first-order
+    replacement for "change the input a little and run the transient again".
+
+    ``perturbations`` is ``{input_key: du}`` (or a list of such mappings, solved
+    together with one factorization per step). ``du`` is sampled on the
+    linearization grid ``result["linearization"]["t"]`` or, if it has the
+    requested grid's length, on ``result["t"]`` (then interpolated).
+
+    It uses the transient's own integration coefficients (BE or gear2), so it
+    equals (perturbed - nominal transient) to second order in ``du``. The start
+    is the DC response to ``du(t0)`` when ``dc_start`` (what a re-run transient
+    does, since it solves its own initial operating point), else zero.
+
+    Returns ``{label: dx(t)}`` over the linearization grid (a list for a list).
+    """
+    lin = result.get("linearization") if isinstance(result, Mapping) else None
+    if lin is None or "inputs" not in lin:
+        raise ValueError('linear_response needs transient(..., linearize={"inputs": [...]})')
+    names = list(lin["inputs"]["names"])
+    t = np.asarray(lin["t"], dtype=float)
+    single = isinstance(perturbations, Mapping)
+    cases = [perturbations] if single else list(perturbations)
+    du = np.zeros((len(cases), len(t), len(names)))
+    for r, case in enumerate(cases):
+        for key, wave in case.items():
+            if key not in names:
+                raise KeyError(f"{key!r} was not recorded; linearize inputs are {names}")
+            w = np.asarray(wave, dtype=float)
+            if w.shape == t.shape:
+                du[r, :, names.index(key)] = w
+            elif "t" in result and w.shape == np.shape(result["t"]):
+                du[r, :, names.index(key)] = np.interp(t, np.asarray(result["t"], float), w)
+            else:
+                raise ValueError(f"perturbation {key!r} has length {w.size}, "
+                                 f"expected {t.size} (linearization grid)")
+    dx = _core().ltv_linear_response(
+        lin["G"], lin["C"], lin["inputs"]["G"], lin["inputs"]["C"],
+        np.ascontiguousarray(lin["coefficients"], dtype=float), du, dc_start=dc_start)
+    labels = list(lin["labels"])
+    packed = [{name: a[:, i] for i, name in enumerate(labels)} for a in dx]
+    return packed[0] if single else packed

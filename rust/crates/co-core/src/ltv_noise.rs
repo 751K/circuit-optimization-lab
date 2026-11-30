@@ -608,6 +608,121 @@ impl<'a> LtvSystem<'a> {
     }
 }
 
+/// Deterministic small-signal response to input perturbations along a
+/// linearized trajectory, with the transient's own integration rule.
+///
+/// Per sample `k >= 1`, with `dq_j = C_j dx_j + Cin_j du_j` and the
+/// integrator's scaled coefficients `[a0, a1, a2]` (row `k`; `dq_{-1} = dq_0`):
+///
+/// ```text
+/// G_k dx_k + Gin_k du_k + a0 dq_k + a1 dq_{k-1} + a2 dq_{k-2} = 0
+/// ```
+///
+/// which is the first-order change of the transient's own residual, so it
+/// reproduces the difference of two transients (perturbed minus nominal) to
+/// second order in `du`. `dx_0` is the DC response `G_0 dx_0 = -Gin_0 du_0`
+/// when `dc_start`, else zero. `du` holds `nr` independent perturbations
+/// (nr x steps x ni); every step factors `G_k + a0 C_k` once for all of them.
+/// Returns nr x steps x n.
+#[allow(clippy::too_many_arguments)]
+pub fn linear_response(
+    n: usize,
+    steps: usize,
+    ni: usize,
+    g: &[f64],
+    c: &[f64],
+    gin: &[f64],
+    cin: &[f64],
+    coef: &[f64],
+    du: &[f64],
+    nr: usize,
+    dc_start: bool,
+) -> Result<Vec<f64>, CoreError> {
+    let nn = n * n;
+    if steps == 0 || n == 0 || g.len() != steps * nn || c.len() != steps * nn
+        || gin.len() != steps * n * ni || cin.len() != steps * n * ni
+        || coef.len() != steps * 3 || du.len() != nr * steps * ni
+    {
+        return Err(CoreError::LtvInput("linear_response: array shapes".into()));
+    }
+    let mut out = vec![0.0; nr * steps * n];
+    let mut lu = vec![0.0; nn];
+    let mut piv = vec![0usize; n];
+    let mut rhs = vec![0.0; n * nr];
+    // dq history per perturbation: [k-1], [k-2]
+    let mut dq1 = vec![0.0; nr * n];
+    let mut dq2 = vec![0.0; nr * n];
+    let mut dq0 = vec![0.0; nr * n];
+    // u-coupling helper: y = M u for M (n x ni) at step k, u = du[r, k, :]
+    let couple = |m: &[f64], k: usize, r: usize, row: usize| -> f64 {
+        let mrow = &m[(k * n + row) * ni..(k * n + row + 1) * ni];
+        let u = &du[(r * steps + k) * ni..(r * steps + k + 1) * ni];
+        mrow.iter().zip(u).map(|(a, b)| a * b).sum()
+    };
+    // sample 0
+    if dc_start && ni > 0 {
+        lu.copy_from_slice(&g[..nn]);
+        if !lu_factor(&mut lu, &mut piv, n) {
+            return Err(CoreError::LtvSingular("singular G at sample 0 (DC start)".into()));
+        }
+        for i in 0..n {
+            for r in 0..nr {
+                rhs[i * nr + r] = -couple(gin, 0, r, i);
+            }
+        }
+        lu_solve(&lu, &piv, n, &mut rhs, nr);
+        for i in 0..n {
+            for r in 0..nr {
+                out[(r * steps) * n + i] = rhs[i * nr + r];
+            }
+        }
+    }
+    for r in 0..nr {
+        let x0 = &out[(r * steps) * n..(r * steps + 1) * n];
+        for i in 0..n {
+            let mut q = couple(cin, 0, r, i);
+            for j in 0..n {
+                q += c[i * n + j] * x0[j];
+            }
+            dq1[r * n + i] = q;
+        }
+    }
+    dq2.copy_from_slice(&dq1);
+    for k in 1..steps {
+        let (a0, a1, a2) = (coef[k * 3], coef[k * 3 + 1], coef[k * 3 + 2]);
+        let (gk, ck) = (&g[k * nn..(k + 1) * nn], &c[k * nn..(k + 1) * nn]);
+        for i in 0..nn {
+            lu[i] = gk[i] + a0 * ck[i];
+        }
+        if !lu_factor(&mut lu, &mut piv, n) {
+            return Err(CoreError::LtvSingular(format!("singular G + a0 C at sample {k}")));
+        }
+        for i in 0..n {
+            for r in 0..nr {
+                let uin = couple(gin, k, r, i) + a0 * couple(cin, k, r, i);
+                rhs[i * nr + r] = -(uin + a1 * dq1[r * n + i] + a2 * dq2[r * n + i]);
+            }
+        }
+        lu_solve(&lu, &piv, n, &mut rhs, nr);
+        for r in 0..nr {
+            let base = (r * steps + k) * n;
+            for i in 0..n {
+                out[base + i] = rhs[i * nr + r];
+            }
+            for i in 0..n {
+                let mut q = couple(cin, k, r, i);
+                for j in 0..n {
+                    q += ck[i * n + j] * out[base + j];
+                }
+                dq0[r * n + i] = q;
+            }
+        }
+        std::mem::swap(&mut dq2, &mut dq1); // dq2 <- old dq1
+        std::mem::swap(&mut dq1, &mut dq0); // dq1 <- new
+    }
+    Ok(out)
+}
+
 /// xoshiro256++ seeded through splitmix64; normals by the polar method.
 struct Rng {
     s: [u64; 4],
@@ -690,6 +805,28 @@ mod tests {
         coef[steps - 1] = 1.0;
         let cov = sys.functional_cov(&coef, 1, &[1.0], true, false).unwrap();
         assert!((cov[0] / var[steps - 1] - 1.0).abs() < 1e-12);
+    }
+
+    /// RC low-pass driven from an input through R: a unit input step gives
+    /// the backward-Euler discrete response 1 - (1 + h/RC)^-k from a DC start.
+    #[test]
+    fn linear_response_rc_step() {
+        let (r, cap, h, steps) = (1e3, 1e-12, 1e-10, 50);
+        let g = vec![1.0 / r; steps];
+        let c = vec![cap; steps];
+        let gin = vec![-1.0 / r; steps]; // residual (v - u)/R: d/du = -1/R
+        let cin = vec![0.0; steps];
+        let mut coef = vec![0.0; steps * 3];
+        for k in 1..steps {
+            coef[k * 3] = 1.0 / h;
+            coef[k * 3 + 1] = -1.0 / h;
+        }
+        let du: Vec<f64> = (0..steps).map(|k| if k >= 1 { 1.0 } else { 0.0 }).collect();
+        let out = linear_response(1, steps, 1, &g, &c, &gin, &cin, &coef, &du, 1, true).unwrap();
+        for k in 0..steps {
+            let expect = 1.0 - (1.0 + h / (r * cap)).powi(-(k as i32));
+            assert!((out[k] - expect).abs() < 1e-12, "k={k}: {} vs {expect}", out[k]);
+        }
     }
 
     #[test]

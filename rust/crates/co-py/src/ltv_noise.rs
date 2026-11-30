@@ -162,3 +162,39 @@ pub fn ltv_monte_carlo<'py>(
         .expect("samples x np x n_mc")
         .into_pyarray(py))
 }
+
+/// Small-signal response (nr x steps x n) to input perturbations `du`
+/// (nr x steps x ni) along a recorded linearization, with the transient's own
+/// integration coefficients `coef` (steps x 3). See
+/// `co_core::ltv_noise::linear_response`.
+#[pyfunction]
+#[pyo3(signature = (g, c, gin, cin, coef, du, dc_start=true))]
+#[allow(clippy::too_many_arguments)]
+pub fn ltv_linear_response<'py>(
+    py: Python<'py>,
+    g: PyReadonlyArray3<'py, f64>,
+    c: PyReadonlyArray3<'py, f64>,
+    gin: PyReadonlyArray3<'py, f64>,
+    cin: PyReadonlyArray3<'py, f64>,
+    coef: PyReadonlyArray2<'py, f64>,
+    du: PyReadonlyArray3<'py, f64>,
+    dc_start: bool,
+) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let (steps, n) = (g.shape()[0], g.shape()[1]);
+    let ni = gin.shape()[2];
+    let nr = du.shape()[0];
+    if du.shape()[1] != steps || du.shape()[2] != ni {
+        return Err(PyValueError::new_err("du must be (perturbations, steps, inputs)"));
+    }
+    let (gs, cs, gis, cis, cos, dus) = (
+        slice(&g, "G")?, slice(&c, "C")?, slice(&gin, "Gin")?, slice(&cin, "Cin")?,
+        slice(&coef, "coef")?, slice(&du, "du")?,
+    );
+    let out = py
+        .detach(|| co_core::ltv_noise::linear_response(
+            n, steps, ni, gs, cs, gis, cis, cos, dus, nr, dc_start))
+        .map_err(core_error)?;
+    Ok(Array3::from_shape_vec((nr, steps, n), out)
+        .expect("nr x steps x n")
+        .into_pyarray(py))
+}

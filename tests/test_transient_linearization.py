@@ -126,3 +126,54 @@ def test_linearize_needs_the_native_fixed_grid():
         _run(linearize={"inputs": ["nope"]})
     with pytest.raises(ValueError, match="linearize must be"):
         _run(linearize={"bad": 1})
+
+
+@pytest.mark.parametrize("method", ["be", "gear2"])
+@pytest.mark.parametrize("offset", [False, True])
+def test_linear_response_equals_a_rerun_transient_to_first_order(method, offset):
+    """A step at 5 ns, alone or on top of a t0 offset: the re-run transient
+    solves its start point at the perturbed u(t0), which ``dc_start`` mirrors."""
+    from circuitopt.ltv_noise import linear_response
+
+    base, _ = _run(linearize={"inputs": ["w_in"]}, integration_method=method)
+    lin = base["linearization"]
+    shape = (lin["t"] > 5e-9).astype(float) + (0.5 if offset else 0.0)
+    resp = linear_response(base, {"w_in": shape})
+    errors = []
+    for du in (1e-3, 1e-4):
+        spec = _spec()
+        u = 0.8 + 0.3 * np.sin(2 * np.pi * T / 10e-9) + du * shape
+        bumped = transient(spec.sizes, spec.bias, T, binding=spec.binding(),
+                           inputs={"w_in": u}, node_inputs={"IN": "w_in"},
+                           integration_method=method)
+        fd = (bumped["nodes"]["OUT"] - base["nodes"]["OUT"]) / du
+        errors.append(np.max(np.abs(resp["OUT"] - fd)) / np.max(np.abs(fd)))
+    # The gap is curvature (O(du)) down to a ~4e-4 floor: BSIM's small-signal
+    # capacitance matrix differs from the terminal charges' derivative by a few
+    # percent, and the transient residual integrates the charges.
+    assert errors[1] < 3e-3
+    assert errors[1] < 0.3 * errors[0]
+
+
+def test_native_start_point_follows_node_input_waveforms():
+    """The DC start reads rails driven through node_inputs at u(t0), not the
+    bias rail value (IN is 0 V in the rails table, the waveform starts at 0.8 V)."""
+    res, _ = _run()
+    assert res["nodes"]["G"][0] == pytest.approx(0.8, abs=1e-5)
+    assert abs(res["nodes"]["G"][1] - res["nodes"]["G"][0]) < 2e-3
+
+
+def test_linear_response_batch_and_validation():
+    from circuitopt.ltv_noise import linear_response
+
+    base, _ = _run(linearize={"inputs": ["w_in"]})
+    n = len(base["linearization"]["t"])
+    one = linear_response(base, {"w_in": np.ones(n)})
+    two = linear_response(base, [{"w_in": np.ones(n)}, {"w_in": 2 * np.ones(n)}])
+    np.testing.assert_allclose(two[0]["OUT"], one["OUT"], rtol=1e-12)
+    np.testing.assert_allclose(two[1]["OUT"], 2 * one["OUT"], rtol=1e-12)
+    with pytest.raises(KeyError):
+        linear_response(base, {"nope": np.ones(n)})
+    plain, _ = _run(linearize=True)
+    with pytest.raises(ValueError, match="inputs"):
+        linear_response(plain, {"w_in": np.ones(n)})
