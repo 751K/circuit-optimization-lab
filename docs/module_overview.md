@@ -45,6 +45,7 @@ circuitopt/
   compiled_topology.py Runtime-compiled topology/index/stamp metadata.
   circuit_loader.py    JSON circuit description loader.
   device_model.py      TransistorModel ABC + OtftParams + model factory/registry + PDK/polarity layer.
+  device_batch.py      evaluate_batch: one device at N bias points in one call (the bulk interface).
   device_factory.py    Device build/resolve layer (build_devices, get_ss_params) + corner routing
                         (OTFT CORNERS, silicon apply_silicon_corner). Leaf module: depends
                         only on device_model.
@@ -56,6 +57,7 @@ circuitopt/
   noise_solver.py      Noise propagation and input-referred noise analysis.
   transient_solver.py  Time-domain transient solver.
   transient_noise.py   Transient noise: random source currents injected into a transient.
+  ltv_noise.py         Bias-modulated (LTV) transient noise along a trajectory; Rust kernel.
   transient_profile.py Shared transient/chopper analysis counter slots.
   pss_solver.py        Transient-shooting periodic steady-state solver.
   pac_solver.py        Generic PSS-assisted PAC solver.
@@ -71,6 +73,7 @@ circuitopt/
   explore.py           Design-space exploration / optimization driver.
   search.py            Iterative sizing search: log-space DE from a trust region + grid polish, staged rejection.
   pole_zero.py         Poles/zeros, node attribution and phase-margin budget of an AC result.
+  parasitic_sensitivity.py  Per-node parasitic-cap sensitivities and pre-layout error band.
   startup.py           Power-up check: ramp a supply from the all-off state, compare with the DC point.
   corners.py           Process corners, mismatch MC, and latch detection.
   dataset.py           Labeled surrogate-training dataset builder (provenance + failure-retaining).
@@ -188,6 +191,7 @@ is why the module-level graph stays acyclic.
 topology.py            <- no internal dependency
 compiled_topology.py   <- no internal dependency; consumes Topology-like objects at runtime
 device_model.py        <- no internal dependency (abc, dataclasses only)
+device_batch.py        <- _device_batch
 ac_mna.py              <- no internal dependency
 run_contract.py        <- no internal dependency (dc_measurements imported lazily)
 analysis_options.py    <- no internal dependency (registry)
@@ -199,6 +203,7 @@ adc.py                 <- no internal dependency
 frequency_metrics.py   <- no internal dependency
 search.py              <- no internal dependency (scipy at runtime)
 pole_zero.py           <- no internal dependency (reads the AC result's assembled system)
+parasitic_sensitivity.py <- pole_zero, frequency_metrics, ac_solver
 passive_bom.py         <- no internal dependency
 toolchain.py           <- no internal dependency
 surrogate.py           <- no internal dependency; optional scikit-learn/joblib at runtime
@@ -237,6 +242,7 @@ ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_cont
 noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
 transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
 transient_noise.py     <- diagnostics, device_factory, noise_solver, topology
+ltv_noise.py           <- no internal dependency (circuitopt_core.ltv_*)
 pss_solver.py          <- ac_mna, ac_solver, adaptive_config, device_factory, topology, transient_solver
 pac_solver.py          <- ac_mna, ac_solver, device_factory, topology, transient_solver
 pnoise_solver.py       <- ac_mna, device_factory, noise_solver, pac_solver, run_contract
@@ -328,6 +334,29 @@ keeps an intentional swap-in such as a test stub working silently. A genuine col
 name, for instance two PDK modules racing for the same alias — emits a `RuntimeWarning`
 before overwriting. A repeat import or `importlib.reload` of the *same* class stays
 silent.
+
+### `device_batch.py`
+
+`device.evaluate_batch(vs, vd, vg, noise_frequency=None)` (also
+`circuitopt.evaluate_batch`) is the device interface for anything beyond a handful of
+points: a trajectory, a sweep, a lookup table. It returns a `DeviceBatch` of stacked
+four-terminal arrays: `currents` (N, 4), `conductance` (N, 4, 4), `charges`,
+`capacitance` and, with a noise frequency, complex `noise_white` / `noise_flicker`
+(N, 4, 4). Native BSIM4 devices run through the compiled batch ABI, 256 points per call,
+with exact repeats evaluated once.
+
+| Path (TSMC65, measured) | Per point |
+|---|---|
+| Single-point methods (`get_terminal_linearization`, ...) | ~29 µs, ~44 µs with noise |
+| `evaluate_batch`, noise included | ~1.6 µs |
+| Compact model itself (inside the batch) | ~0.6 µs |
+
+The remaining batch overhead is the noise PSD self-check and the de-duplication sort.
+Backends with only the single-point four-terminal interface fall back to a loop. OTFT
+models, which have no four-terminal interface, raise `TypeError`. Results equal the
+single-point path to round-off, except at exactly `Vds = 0`, where BSIM4's source/drain
+orientation follows the handle's history. PSS monodromy and LTV noise linearization use
+this path.
 
 ### `device_factory.py`
 
@@ -728,6 +757,16 @@ Solves the time-domain response of the topology-defined system using backward Eu
   `1/(2*fmax)`, and injected through `current_inputs`, so it works on the Rust OTFT, native
   BSIM4 and ngspice backends alike. PSDs stay frozen at that point (ngspice `trnoise`
   semantics, not Spectre's bias-dependent noise). See the JSON format doc for options.
+  For noise that follows the bias (switches, sampled kT/C, switched-capacitor stages) use
+  `ltv_noise.LtvNoise`: linearize the noiseless trajectory into `G_k`, `C_k` and per-step
+  source PSDs (`device.evaluate_batch(vs, vd, vg, noise_frequency=f)`, see `device_batch.py`),
+  and the Rust kernel
+  (`circuitopt_core.ltv_functional_cov` / `ltv_probe_variance` / `ltv_monte_carlo`) does
+  the per-step backward-Euler LU, the exact covariance of linear functionals (CDS
+  differences, sums of integrator samples), exact per-step probe variances and parallel
+  Monte Carlo, with 1/f as bias-scaled Ornstein-Uhlenbeck states. Arrays are borrowed,
+  not copied, and the GIL is released. On a 72 k-step, 10-node switched-capacitor ADC
+  stage the white plus flicker functional variances take 0.47 s.
 - `cap_mode` / `cap_mode_id` are per-call capacitance-operator overrides.
   Production paths only support `charge`/id 0 and `average`/id 1. `None` uses
   the module/environment default (`charge`), while chopper PSS passes the
@@ -982,6 +1021,22 @@ single-node RC pole), which names the node/devices that set it. `phase_budget(pz
 splits the phase lag at `f` into per-root contributions (nearby pole/zero pairs
 netted); at `fu` the entries sum to `180 - PM`. `response_from_roots` rebuilds the
 response for checks.
+
+### `parasitic_sensitivity.py`
+
+Estimates how much post-layout parasitics can move a pre-layout AC result, without a
+layout. From the same stored system it solves forward and adjoint once per frequency,
+`dH/dC_k = -s y_k x_k / v_n` for every node at once, and turns that into per-fF
+sensitivities of the DC gain, -3 dB bandwidth, unity-gain frequency and phase margin
+(`cap_sensitivity(ac)`). `parasitic_band(ac, budget)` takes a per-node
+`(c_min, c_max)` budget and returns the first-order interval of each metric, the exact
+values from re-solving the LTI system with the budget applied (`resolve_with_caps`;
+bias held), and the nodes that dominate the spread. `default_budget(topo)` is a crude
+`c_node + c_per_terminal * terminals` wiring guess; replace it with coefficients fitted
+to an extraction when one exists. Coupling caps between nets, wire resistance and
+layout-dependent mismatch are not covered. On the TSMC28 5T OTA, phase margin is most
+sensitive to the mirror node `n1` (about -0.15 deg/fF) and the unity-gain frequency to
+`vout` (about -0.5 %/fF).
 
 ### `startup.py`
 

@@ -955,7 +955,7 @@ def test_orbit_batch_closes_the_terminal_residual_at_the_bulk_node(monkeypatch):
     residual_i = np.array([1e-13, -2e-13, 4e-13])
     residual_q = np.array([3e-22, -1e-22, 5e-22])
 
-    def fake_batch(handles, terminals):
+    def fake_batch(devices, terminals, *, handles=None):
         currents = np.zeros((count, 4))
         currents[:, 0] = 1e-3
         currents[:, 1] = -1e-3
@@ -972,6 +972,10 @@ def test_orbit_batch_closes_the_terminal_residual_at_the_bulk_node(monkeypatch):
 
     monkeypatch.setattr(NativeBsim4Backend, "evaluate_batch",
                         staticmethod(fake_batch))
+    import ctypes
+
+    monkeypatch.setattr(NativeBsim4Backend, "handle_array",
+                        staticmethod(lambda devices: (ctypes.c_void_p * len(devices))()))
 
     batch = _device_batch.NativeOrbitBatch([None] * count, np.zeros(count), count)
     currents, conductance, charges, capacitance = batch.evaluate(

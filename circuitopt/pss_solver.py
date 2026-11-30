@@ -107,13 +107,27 @@ def _shooting_monodromy(tr, topo, sizes, nf, bias, inputs, node_inputs,
     for k in range(n):
         G0[k, k] += gmin
 
+    # Native BSIM4 devices: the whole orbit in one batched call per device.
+    from .device_batch import has_native_batch
+
+    orbit_lin = {}
+    for name, d, g, s in topo.devices:
+        dev = dev_inst[name]
+        if getattr(dev, "HAS_TERMINAL_LINEARIZATION", False) and has_native_batch(dev):
+            bias_m = np.array([[term_value(x, m) for x in (s, d, g)] for m in range(N)])
+            batch = dev.evaluate_batch(bias_m[:, 0], bias_m[:, 1], bias_m[:, 2])
+            orbit_lin[name] = (batch.conductance, batch.capacitance)
+
     def _GC(m):
         G = G0.copy(); C = C0.copy()
         for name, d, g, s in topo.devices:
             Vs = term_value(s, m); Vd = term_value(d, m); Vg = term_value(g, m)
             dev = dev_inst[name]
             if getattr(dev, "HAS_TERMINAL_LINEARIZATION", False):
-                G4, C4 = dev.get_terminal_linearization(Vs, Vd, Vg)
+                if name in orbit_lin:
+                    G4, C4 = orbit_lin[name][0][m], orbit_lin[name][1][m]
+                else:
+                    G4, C4 = dev.get_terminal_linearization(Vs, Vd, Vg)
                 stamp_dense_lti(
                     G, C, rg, rc,
                     (term(d), term(g), term(s), ("v", 0.0)),

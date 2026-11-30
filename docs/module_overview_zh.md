@@ -36,6 +36,7 @@ circuitopt/
   compiled_topology.py 运行态拓扑/index/stamp 元数据编译层。
   circuit_loader.py    JSON 电路描述加载器。
   device_model.py      TransistorModel ABC + OtftParams + 模型工厂/注册表 + PDK/极性分层。
+  device_batch.py      evaluate_batch：一次调用求一个器件在 N 个偏置点上的值（批量接口）。
   device_factory.py    器件构建/解析层（build_devices、get_ss_params）+ corner 路由（OTFT CORNERS、
                         硅工艺 apply_silicon_corner）。leaf 模块：只依赖 device_model。
   pmos_tft_model.py    AT4000TG PMOS-OTFT 紧凑模型实现。
@@ -45,6 +46,7 @@ circuitopt/
   noise_solver.py      噪声传播与等价输入噪声分析。
   transient_solver.py  时域瞬态求解器。
   transient_noise.py   瞬态噪声：把随机噪声电流注入瞬态仿真。
+  ltv_noise.py         沿轨迹随偏置变化的（LTV）瞬态噪声，Rust 内核。
   transient_profile.py 瞬态/chopper 求解器共享分析计数器槽位。
   pss_solver.py        基于 transient shooting 的 PSS 求解器。
   pac_solver.py        通用 PSS 辅助 PAC 求解器。
@@ -60,6 +62,7 @@ circuitopt/
   explore.py           设计空间探索 / 优化驱动。
   search.py            迭代式尺寸搜索：信赖域起步的对数空间 DE + 网格精修，分级提前淘汰。
   pole_zero.py         AC 结果的零极点、节点归因和相位裕度预算。
+  parasitic_sensitivity.py  各节点寄生电容灵敏度和前仿误差带。
   startup.py           上电检查：从全关断状态给电源加斜坡，与 DC 工作点比较。
   corners.py           工艺角、mismatch MC 与 latch 检测。
   dataset.py           带 provenance、保留失败样本的 surrogate 训练数据集构建器。
@@ -175,6 +178,7 @@ flowchart TB
 topology.py            <- 无内部依赖
 compiled_topology.py   <- 无内部依赖; 运行时消费 Topology 形状的对象
 device_model.py        <- 无内部依赖 （仅 abc / dataclasses）
+device_batch.py        <- _device_batch
 ac_mna.py              <- 无内部依赖
 run_contract.py        <- 无内部依赖 （dc_measurements 为延迟导入）
 analysis_options.py    <- 无内部依赖 （注册表）
@@ -186,6 +190,7 @@ adc.py                 <- 无内部依赖
 frequency_metrics.py   <- 无内部依赖
 search.py              <- 无内部依赖（运行时需要 scipy）
 pole_zero.py           <- 无内部依赖（读取 AC 结果上组装好的系统）
+parasitic_sensitivity.py <- pole_zero、frequency_metrics、ac_solver
 passive_bom.py         <- 无内部依赖
 toolchain.py           <- 无内部依赖
 surrogate.py           <- 无内部依赖; 运行时可选 scikit-learn/joblib
@@ -224,6 +229,7 @@ ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_cont
 noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
 transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
 transient_noise.py     <- diagnostics, device_factory, noise_solver, topology
+ltv_noise.py           <- 无内部依赖（circuitopt_core.ltv_*）
 pss_solver.py          <- ac_mna, ac_solver, adaptive_config, device_factory, topology, transient_solver
 pac_solver.py          <- ac_mna, ac_solver, device_factory, topology, transient_solver
 pnoise_solver.py       <- ac_mna, device_factory, noise_solver, pac_solver, run_contract
@@ -311,6 +317,24 @@ AC 和噪声分析时，求解器通过有限差分 `get_Idc` 提取端 `gm` 和
 继续静默生效。真正的冲突——不同的类（按 `__module__.__qualname__` 判断）抢占已被占用
 的名字，例如两个 PDK 模块争同一别名——会在覆盖前发出 `RuntimeWarning`。对*同一个*类的
 重复 import 或 `importlib.reload` 仍保持静默。
+
+### `device_batch.py`
+
+只要超过几个点（轨迹、扫描、查找表），就用 `device.evaluate_batch(vs, vd, vg, noise_frequency=None)`
+（也可以用 `circuitopt.evaluate_batch`）。它返回一个 `DeviceBatch`，里面是按点堆叠的四端数组：
+`currents` (N, 4)、`conductance` (N, 4, 4)、`charges`、`capacitance`；给了噪声频率时还有复数的
+`noise_white` / `noise_flicker` (N, 4, 4)。原生 BSIM4 器件走编译好的批量接口，每次调用算 256 个点，
+完全相同的偏置点只算一次。
+
+| 调用方式（TSMC65 实测） | 每个点耗时 |
+|---|---|
+| 逐点方法（`get_terminal_linearization` 等） | 约 29 µs，带噪声约 44 µs |
+| `evaluate_batch`（含噪声） | 约 1.6 µs |
+| 紧凑模型本身（在批量调用内部） | 约 0.6 µs |
+
+批量路径剩下的开销是噪声 PSD 的自检和去重排序。只有逐点四端接口的后端会退回到逐点循环；OTFT 模型
+没有四端接口，调用时抛出 `TypeError`。结果与逐点调用在舍入误差内一致，只有 `Vds = 0` 处例外：
+那里 BSIM4 的源漏方向取决于句柄之前算过哪些点。PSS 的单周期传递矩阵和 LTV 噪声的线性化都走这条路径。
 
 ### `device_factory.py`
 
@@ -652,6 +676,14 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   （相关端口一起生成），每 `1/(2*fmax)` 采样一次，经 `current_inputs` 注入，因此 Rust OTFT、
   原生 BSIM4 和 ngspice 三个后端都能用。PSD 固定在该工作点（与 ngspice `trnoise` 相同，
   不是 Spectre 的偏置相关噪声）。选项见 JSON 格式文档。
+  噪声要随偏置变化时（开关、采样冻结的 kT/C、开关电容级）用 `ltv_noise.LtvNoise`：把无噪声轨迹
+  线性化成每步的 `G_k`、`C_k` 和各噪声源的 PSD（`device.evaluate_batch(vs, vd, vg, noise_frequency=f)`，
+  见 `device_batch.py`），
+  其余都在 Rust 内核里（`circuitopt_core.ltv_functional_cov` / `ltv_probe_variance` /
+  `ltv_monte_carlo`）：每步后向欧拉的 LU、线性泛函（CDS 差值、积分器各次采样之和）的精确协方差、
+  每步探针的精确方差和并行蒙特卡洛；1/f 用随偏置缩放的 Ornstein–Uhlenbeck 状态表示。数组直接借用、
+  不复制，计算期间释放 GIL。在一个 7.2 万步、10 个节点的开关电容 ADC 级上，白噪声和 1/f 的泛函方差
+  共 0.47 s。
 - `max_step`、`max_retry_subdivisions`、`fallback_full_jacobian` 和
   `fallback_least_squares` 用于 switched
   transient 步的受控细分和有界 fallback 求解。
@@ -842,6 +874,17 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 对各节点电容的占比（`C_kk u_k v_k / u^T C v`；单节点 RC 极点为 +1），据此可以看出是哪个节点、
 哪些器件决定了这个极点。`phase_budget(pz, f)` 把频率 `f` 处的相位滞后拆到每个根上（相近的零极点
 成对计算）；在 `fu` 处各项之和等于 `180 - PM`。`response_from_roots` 用于重建响应做自检。
+
+### `parasitic_sensitivity.py`
+
+在没有版图的情况下，估计后仿寄生最多能把前仿 AC 结果拉偏多少。它用同一个保存下来的系统，每个频点
+做一次正向求解和一次伴随求解，一次得到所有节点的 `dH/dC_k = -s y_k x_k / v_n`，再换算成直流增益、
+-3 dB 带宽、单位增益频率和相位裕度对每 fF 电容的灵敏度（`cap_sensitivity(ac)`）。
+`parasitic_band(ac, budget)` 接收每个节点的 `(c_min, c_max)` 预算，返回每个指标的一阶区间、
+把预算加进 LTI 系统后精确重解得到的数值（`resolve_with_caps`，偏置不变），以及对区间贡献最大的
+节点。`default_budget(topo)` 是一个粗略的走线估计 `c_node + c_per_terminal * 端子数`；有提取结果后
+应换成拟合出的系数。网络间耦合电容、走线电阻和与版图相关的失配都不在范围内。在 TSMC28 5T OTA 上，
+相位裕度对镜像节点 `n1` 最敏感（约 -0.15 度/fF），单位增益频率对 `vout` 最敏感（约 -0.5 %/fF）。
 
 ### `startup.py`
 

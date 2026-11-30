@@ -375,68 +375,46 @@ class _NativeDevice:
                     flicker_imag.ctypes.data_as(pointer),
                 )
                 _raise_status(status, "noise evaluation")
-                total = total_real + 1j * total_imag
-                flicker = flicker_real + 1j * flicker_imag
-                noise = Bsim4Noise(
-                    total,
-                    {
-                        "white": total - flicker,
-                        "flicker": flicker,
-                    },
-                )
-        # BSIM's cutoff-state load equations retain an abstol/gmin-scale
-        # terminal residual. Circuit simulators close that numerical remainder
-        # at the reference terminal; do the same before enforcing the public
-        # four-terminal KCL contract. A genuinely broken reduction still fails.
-        current_error = float(np.sum(currents))
-        current_scale = max(float(np.max(np.abs(currents))), 1e-18)
-        if abs(current_error) > max(1e-8 * current_scale, 1e-9):
-            raise Bsim4NativeError(
-                "BSIM4 terminal-current reduction failed KCL: "
-                f"sum={current_error:.6g} A")
-        currents[3] -= current_error
-        conductance_error = np.sum(conductance, axis=0)
-        conductance_scale = max(
-            float(np.max(np.abs(conductance))), 1e-18)
-        if float(np.max(np.abs(conductance_error))) > max(
-            1e-8 * conductance_scale, 1e-9
-        ):
-            raise Bsim4NativeError(
-                "BSIM4 terminal-conductance reduction failed KCL")
-        conductance[3, :] -= conductance_error
-        charge_error = float(np.sum(charges))
-        charge_scale = max(float(np.max(np.abs(charges))), 1e-24)
-        if abs(charge_error) > max(1e-8 * charge_scale, 1e-18):
-            raise Bsim4NativeError(
-                "BSIM4 terminal-charge reduction failed conservation")
-        charges[3] -= charge_error
-        capacitance_error = np.sum(capacitance, axis=0)
-        capacitance_scale = max(
-            float(np.max(np.abs(capacitance))), 1e-24)
-        if float(np.max(np.abs(capacitance_error))) > max(
-            1e-8 * capacitance_scale, 1e-18
-        ):
-            raise Bsim4NativeError(
-                "BSIM4 terminal-capacitance reduction failed conservation")
-        capacitance[3, :] -= capacitance_error
-        return Bsim4Evaluation(
-            terminal_currents=currents,
-            conductance=conductance,
-            terminal_charges=charges,
-            capacitance=capacitance,
-            operating_point={
-                "ids": op[0],
-                "gm": op[1],
-                "gds": op[2],
-                "gmb": op[3],
-                "vth": op[4],
-                "vdsat": op[5],
-                "ueff": op[6],
-                "internal_nodes": op[7],
-            },
+                noise = Bsim4Noise.from_native(
+                    total_real + 1j * total_imag, flicker_real + 1j * flicker_imag)
+        _close_terminal_residuals(currents, conductance, charges, capacitance)
+        ids, gm, gds, gmb, vth, vdsat, ueff, internal = op.tolist()
+        return Bsim4Evaluation.from_native(
+            currents, conductance, charges, capacitance,
+            {"ids": ids, "gm": gm, "gds": gds, "gmb": gmb, "vth": vth,
+             "vdsat": vdsat, "ueff": ueff, "internal_nodes": internal},
             noise=noise,
         )
 
+
+
+def _close_terminal_residuals(currents, conductance, charges, capacitance):
+    """Close BSIM's abstol/gmin-scale terminal residual at the bulk terminal.
+
+    BSIM's cutoff-state load equations retain a small four-terminal remainder.
+    Circuit simulators close it at the reference terminal; do the same before
+    the public KCL contract, and fail on a genuinely broken reduction. Scalars
+    go through Python floats and each matrix through one column-sum, since this
+    runs on every scalar evaluation.
+    """
+    i = currents.tolist()
+    current_error = i[0] + i[1] + i[2] + i[3]
+    if abs(current_error) > max(1e-8 * max(map(abs, i), default=0.0), 1e-9):
+        raise Bsim4NativeError(
+            f"BSIM4 terminal-current reduction failed KCL: sum={current_error:.6g} A")
+    currents[3] -= current_error
+    q = charges.tolist()
+    charge_error = q[0] + q[1] + q[2] + q[3]
+    if abs(charge_error) > max(1e-8 * max(map(abs, q), default=0.0), 1e-18):
+        raise Bsim4NativeError("BSIM4 terminal-charge reduction failed conservation")
+    charges[3] -= charge_error
+    for matrix, floor, label in ((conductance, 1e-9, "terminal-conductance reduction failed KCL"),
+                                 (capacitance, 1e-18,
+                                  "terminal-capacitance reduction failed conservation")):
+        error = matrix.sum(axis=0)
+        if abs(error).max() > max(1e-8 * abs(matrix).max(), floor):
+            raise Bsim4NativeError(f"BSIM4 {label}")
+        matrix[3, :] -= error
 
 class _DeviceStore:
     """One namespace of leased native handles."""
@@ -753,11 +731,25 @@ class NativeBsim4Backend:
         return _NativeDeviceLease(self, device, cached, store)
 
     @staticmethod
+    def handle_array(devices):
+        """A ctypes ``void*`` array of the handles' pointers, for callers that
+        evaluate the same handle set many times (pass it as ``handles=``)."""
+        device_list = list(devices)
+        return (C.c_void_p * len(device_list))(
+            *(C.c_void_p(device.pointer) for device in device_list))
+
+    @staticmethod
     def evaluate_batch(
         devices,
         terminals,
+        *,
+        handles=None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Evaluate existing native handles through the stable C batch ABI."""
+        """Evaluate existing native handles through the stable C batch ABI.
+
+        ``handles`` optionally supplies :meth:`handle_array` of ``devices``
+        (or a prefix view of one) so a repeated batch skips rebuilding it.
+        """
         device_list = list(devices)
         values = np.ascontiguousarray(terminals, dtype=np.float64)
         count = len(device_list)
@@ -772,10 +764,12 @@ class NativeBsim4Backend:
                 np.empty((0, 4, 4)),
             )
         library = device_list[0]._library
-        if any(device._library is not library for device in device_list):
-            raise ValueError("all BSIM4 batch handles must use the same native library")
-        handles = (C.c_void_p * count)(
-            *(C.c_void_p(device.pointer) for device in device_list))
+        if handles is None:
+            if any(device._library is not library for device in device_list):
+                raise ValueError("all BSIM4 batch handles must use the same native library")
+            handles = NativeBsim4Backend.handle_array(device_list)
+        elif len(handles) != count:
+            raise ValueError("handles must match devices")
         currents = np.empty((count, 4), dtype=np.float64)
         conductance = np.empty((count, 4, 4), dtype=np.float64)
         charges = np.empty((count, 4), dtype=np.float64)
@@ -799,7 +793,7 @@ class NativeBsim4Backend:
         return currents, conductance, charges, capacitance
 
     @staticmethod
-    def noise_batch(devices, frequencies) -> tuple[np.ndarray, np.ndarray]:
+    def noise_batch(devices, frequencies, *, handles=None) -> tuple[np.ndarray, np.ndarray]:
         """Evaluate terminal-noise matrices for independent biased handles.
 
         The handles must already have been evaluated at their operating points.
@@ -814,14 +808,16 @@ class NativeBsim4Backend:
         if count == 0:
             shape = (0, len(values), 4, 4)
             return np.empty(shape, dtype=complex), np.empty(shape, dtype=complex)
-        pointers = [device.pointer for device in device_list]
-        if len(set(pointers)) != count:
-            raise ValueError("BSIM4 noise batch requires independent handles")
         library = device_list[0]._library
-        if any(device._library is not library for device in device_list):
-            raise ValueError("all BSIM4 noise handles must use the same native library")
-
-        handles = (C.c_void_p * count)(*(C.c_void_p(value) for value in pointers))
+        if handles is None:
+            pointers = [device.pointer for device in device_list]
+            if len(set(pointers)) != count:
+                raise ValueError("BSIM4 noise batch requires independent handles")
+            if any(device._library is not library for device in device_list):
+                raise ValueError("all BSIM4 noise handles must use the same native library")
+            handles = NativeBsim4Backend.handle_array(device_list)
+        elif len(handles) != count:
+            raise ValueError("handles must match devices")
         shape = (count, len(values), 4, 4)
         total_real = np.empty(shape, dtype=np.float64)
         total_imag = np.empty(shape, dtype=np.float64)

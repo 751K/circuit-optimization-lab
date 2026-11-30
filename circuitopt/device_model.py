@@ -221,6 +221,15 @@ class TransistorModel(ABC):
     (NMOS-like) device, whose drain current flows drain→source (out of the drain).
     Solvers apply ``kcl_sign * abs(get_Idc(...))`` so both polarities share one KCL."""
 
+    def evaluate_batch(self, vs, vd, vg, *, noise_frequency: float | None = None):
+        """Four-terminal currents, G, charges, C (and noise) at N bias points in
+        one call -- the interface to use for trajectories, sweeps and tables.
+        Native BSIM4 runs batched in compiled code (~2-4 us/point); see
+        :mod:`circuitopt.device_batch`."""
+        from .device_batch import evaluate_batch
+
+        return evaluate_batch(self, vs, vd, vg, noise_frequency=noise_frequency)
+
     def estimate_channel_charge(self, Vs: float, Vd: float, Vg: float,
                                 mobile_only: bool = True) -> float:
         """Estimate turn‑off channel charge [C].

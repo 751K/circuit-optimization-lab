@@ -7,6 +7,7 @@ the same terminal sign convention and ``capacitance[i, j]`` is
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Mapping, Protocol
@@ -93,7 +94,7 @@ class Bsim4Bias:
 
     def __post_init__(self):
         values = (self.drain, self.gate, self.source, self.bulk, self.temperature_k)
-        if not all(np.isfinite(float(value)) for value in values):
+        if not all(math.isfinite(float(value)) for value in values):
             raise Bsim4ValidationError("bias values must be finite")
         if self.temperature_k <= 0:
             raise Bsim4ValidationError("temperature must be positive kelvin")
@@ -140,6 +141,29 @@ class Bsim4Noise:
         object.__setattr__(self, "spectral_density", matrix)
         object.__setattr__(self, "components", normalized_components)
 
+    @classmethod
+    def from_native(cls, total: np.ndarray, flicker: np.ndarray) -> "Bsim4Noise":
+        """Build from a native backend's (total, flicker) 4x4 matrices.
+
+        Checks the same contract as the constructor (finite, Hermitian, PSD) in
+        one vectorized pass over the stacked total/white/flicker matrices, then
+        skips the per-component re-normalization the generic constructor does.
+        """
+        white = total - flicker
+        stack = np.stack((total, white, flicker))
+        if not np.all(np.isfinite(stack)):
+            raise Bsim4ValidationError("noise matrix contains non-finite values")
+        scale = max(float(np.max(np.abs(stack))), 1e-30)
+        if float(np.max(np.abs(stack - np.conj(np.swapaxes(stack, -1, -2))))) > 1e-8 * scale:
+            raise Bsim4ValidationError("noise matrix must be Hermitian")
+        eigenvalues = np.linalg.eigvalsh((total + total.conj().T) * 0.5)
+        if float(eigenvalues[0]) < -1e-8 * max(float(np.max(np.abs(eigenvalues))), 1e-30):
+            raise Bsim4ValidationError("noise matrix must be positive semidefinite")
+        obj = object.__new__(cls)
+        object.__setattr__(obj, "spectral_density", total)
+        object.__setattr__(obj, "components", {"white": white, "flicker": flicker})
+        return obj
+
 
 @dataclass(frozen=True)
 class Bsim4Evaluation:
@@ -184,6 +208,28 @@ class Bsim4Evaluation:
             "operating_point",
             _numeric_map(self.operating_point, "operating-point"),
         )
+
+    @classmethod
+    def from_native(cls, currents, conductance, charges, capacitance, operating_point,
+                    noise=None) -> "Bsim4Evaluation":
+        """Build from a native backend's float64 output buffers.
+
+        The backend has already enforced and closed terminal KCL/charge
+        conservation at the bulk terminal, so only finiteness is checked here;
+        the generic constructor's shape/KCL re-checks and operating-point
+        re-normalization are skipped.
+        """
+        if not (np.isfinite(currents).all() and np.isfinite(conductance).all()
+                and np.isfinite(charges).all() and np.isfinite(capacitance).all()):
+            raise Bsim4ValidationError("BSIM4 evaluation contains non-finite values")
+        obj = object.__new__(cls)
+        object.__setattr__(obj, "terminal_currents", currents)
+        object.__setattr__(obj, "conductance", conductance)
+        object.__setattr__(obj, "terminal_charges", charges)
+        object.__setattr__(obj, "capacitance", capacitance)
+        object.__setattr__(obj, "operating_point", operating_point)
+        object.__setattr__(obj, "noise", noise)
+        return obj
 
 
 class Bsim4Backend(Protocol):

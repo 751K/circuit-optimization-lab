@@ -79,7 +79,15 @@ class NativeOrbitBatch:
     """
 
     def __init__(self, handles, bulk, devices_per_sample):
+        import ctypes
+
+        from .compact_models.bsim4 import NativeBsim4Backend
+
         self._handles = list(handles)
+        # Built once: every block passes a prefix view of it to the batch ABI.
+        self._handle_array = NativeBsim4Backend.handle_array(self._handles)
+        self._prefix = lambda count: (ctypes.c_void_p * count).from_address(
+            ctypes.addressof(self._handle_array))
         self._stride = int(devices_per_sample)
         self._samples = len(self._handles) // max(self._stride, 1)
         self._bulk = np.asarray(bulk, dtype=float)
@@ -131,7 +139,8 @@ class NativeOrbitBatch:
         terminals[:, 1] = np.ravel(vg)
         terminals[:, 2] = np.ravel(vs)
         currents, conductance, charges, capacitance = (
-            NativeBsim4Backend.evaluate_batch(self._handles[:count], terminals))
+            NativeBsim4Backend.evaluate_batch(self._handles[:count], terminals,
+                                              handles=self._prefix(count)))
         for block in (currents, conductance, charges, capacitance):
             if not np.all(np.isfinite(block)):
                 raise Bsim4NativeError(
@@ -151,7 +160,8 @@ class NativeOrbitBatch:
         from .compact_models.bsim4 import Bsim4ValidationError, NativeBsim4Backend
 
         total, flicker = NativeBsim4Backend.noise_batch(
-            self._handles[:self._active], np.asarray(frequencies, dtype=float))
+            self._handles[:self._active], np.asarray(frequencies, dtype=float),
+            handles=self._prefix(self._active))
         white = total - flicker
         if not (np.all(np.isfinite(total)) and np.all(np.isfinite(flicker))):
             raise Bsim4ValidationError("noise matrix contains non-finite values")
@@ -203,3 +213,4 @@ def open_orbit_batch(devices, n_samples=ORBIT_BATCH_SAMPLES):
             detail="native BSIM4 orbit batch unavailable; using scalar evaluation",
         )
         return None
+
