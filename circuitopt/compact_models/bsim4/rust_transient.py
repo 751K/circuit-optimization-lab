@@ -49,8 +49,12 @@ def solve_bsim4_dc_rust(
     max_iterations=100,
     step_limit=0.25,
     gmin=1e-12,
+    inputs=None,
 ):
     """Return the first converged native DC state, reusing transient devices.
+
+    ``inputs`` are the waveform-input values the plan's input terminals read
+    (one per ``plan.input_keys``), e.g. every waveform at its first sample.
 
     This is the narrow fast path used before a native transient. Callers retain
     the full AC/DC fallback for difficult or topology-specific operating points.
@@ -70,7 +74,8 @@ def solve_bsim4_dc_rust(
                 continue
             converged, candidate, _, residual_inf = problem.solve_dc(
                 values,
-                np.empty(0, dtype=float),
+                np.ascontiguousarray(
+                    np.empty(0) if inputs is None else inputs, dtype=float),
                 max_iterations=int(max_iterations),
                 voltage_tolerance=min(float(dc_tolerance), 1e-10),
                 step_limit=float(step_limit),
