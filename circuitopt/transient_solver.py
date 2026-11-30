@@ -977,9 +977,10 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         ``noise`` entry with the seed, grid and sources used.
 
     linearize : ``True`` or ``{"noise_frequency": f}`` (native BSIM4, fixed
-        grid). The result gains ``linearization``: the small-signal ``G``/``C``
-        (``(samples, size, size)``) the integrator converged on at every sample
-        of the integration grid ``t`` (which includes ``max_step`` refinement),
+        grid or adaptive). The result gains ``linearization``: the small-signal
+        ``G``/``C`` (``(samples, size, size)``, as
+        :class:`~circuitopt.ltv_noise.PackedMatrices`) the integrator converged
+        on at every accepted sample ``t`` (which includes ``max_step`` refinement),
         their row ``labels`` (solved nodes, then ``I(source)`` branch rows), the
         ``devices`` order and, with a frequency, each device's drain-source
         ``noise`` ``white``/``flicker`` PSD (``(samples, devices)``). With

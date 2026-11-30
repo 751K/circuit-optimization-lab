@@ -39,15 +39,66 @@ use rayon::prelude::*;
 
 use crate::error::CoreError;
 
+/// A stack of row-major `rows x cols` matrices, one per time step, stored
+/// either dense (`values` is steps x rows x cols) or packed: every matrix has
+/// the same structural nonzeros at the flat row-major positions `index`, and
+/// `values` is steps x index.len(). A transient's linearization is packed
+/// (its sparsity is fixed by the topology), which keeps a long record small;
+/// kernels expand one step at a time into a dense scratch matrix.
+#[derive(Clone, Copy, Debug)]
+pub struct Stack<'a> {
+    pub rows: usize,
+    pub cols: usize,
+    pub index: Option<&'a [usize]>,
+    pub values: &'a [f64],
+}
+
+impl<'a> Stack<'a> {
+    pub fn dense(rows: usize, cols: usize, values: &'a [f64]) -> Self {
+        Self { rows, cols, index: None, values }
+    }
+
+    pub fn packed(rows: usize, cols: usize, index: &'a [usize], values: &'a [f64]) -> Self {
+        Self { rows, cols, index: Some(index), values }
+    }
+
+    fn per_step(&self) -> usize {
+        self.index.map_or(self.rows * self.cols, <[usize]>::len)
+    }
+
+    /// Whether this holds `steps` matrices of `rows x cols`.
+    pub fn fits(&self, steps: usize, rows: usize, cols: usize) -> bool {
+        self.rows == rows
+            && self.cols == cols
+            && self.values.len() == steps * self.per_step()
+            && self.index.is_none_or(|index| index.iter().all(|&i| i < rows * cols))
+    }
+
+    /// Matrix `k` written densely into `out` (rows * cols).
+    pub fn fill(&self, k: usize, out: &mut [f64]) {
+        let per = self.per_step();
+        let values = &self.values[k * per..(k + 1) * per];
+        match self.index {
+            None => out.copy_from_slice(values),
+            Some(index) => {
+                out.iter_mut().for_each(|x| *x = 0.0);
+                for (&i, &v) in index.iter().zip(values) {
+                    out[i] = v;
+                }
+            }
+        }
+    }
+}
+
 /// Borrowed LTV system. All matrices are row-major and contiguous.
 pub struct LtvSystem<'a> {
     pub n: usize,
     pub steps: usize,
     pub t: &'a [f64],
-    /// steps * n * n
-    pub g: &'a [f64],
-    /// steps * n * n
-    pub c: &'a [f64],
+    /// steps of n x n
+    pub g: Stack<'a>,
+    /// steps of n x n
+    pub c: Stack<'a>,
     pub ns: usize,
     /// n * ns
     pub b: &'a [f64],
@@ -64,6 +115,8 @@ pub struct LtvSystem<'a> {
 
 /// Per-step discrete matrices, reused across steps.
 struct StepWork {
+    gk: Vec<f64>,
+    ck: Vec<f64>,
     lu: Vec<f64>,
     piv: Vec<usize>,
     mv: Vec<f64>,
@@ -75,6 +128,8 @@ struct StepWork {
 impl StepWork {
     fn new(n: usize, ns: usize, nf: usize) -> Self {
         Self {
+            gk: vec![0.0; n * n],
+            ck: vec![0.0; n * n],
             lu: vec![0.0; n * n],
             piv: vec![0; n],
             mv: vec![0.0; n * n],
@@ -169,8 +224,8 @@ impl<'a> LtvSystem<'a> {
         if self.t.len() != s {
             return bad("t length != steps");
         }
-        if self.g.len() != s * n * n || self.c.len() != s * n * n {
-            return bad("G/C must be steps x n x n");
+        if !self.g.fits(s, n, n) || !self.c.fits(s, n, n) {
+            return bad("G/C must be steps x n x n (dense, or packed with in-range indices)");
         }
         if self.b.len() != n * self.ns || self.sw.len() != self.ns * s {
             return bad("B must be n x ns and S_w ns x steps");
@@ -195,10 +250,10 @@ impl<'a> LtvSystem<'a> {
         let n = self.n;
         let h = self.t[k] - self.t[k - 1];
         let nn = n * n;
-        let gk = &self.g[k * nn..(k + 1) * nn];
-        let ck = &self.c[k * nn..(k + 1) * nn];
+        self.g.fill(k, &mut w.gk);
+        self.c.fill(k, &mut w.ck);
         for i in 0..nn {
-            w.lu[i] = ck[i] / h + gk[i];
+            w.lu[i] = w.ck[i] / h + w.gk[i];
         }
         if !lu_factor(&mut w.lu, &mut w.piv, n) {
             return Err(CoreError::LtvSingular(format!(
@@ -207,9 +262,9 @@ impl<'a> LtvSystem<'a> {
         if !cov {
             return Ok(h);
         }
-        let cp = &self.c[(k - 1) * nn..k * nn];
+        self.c.fill(k - 1, &mut w.mv);
         for i in 0..nn {
-            w.mv[i] = cp[i] / h;
+            w.mv[i] /= h;
         }
         lu_solve(&w.lu, &w.piv, n, &mut w.mv, n);
         w.qw.iter_mut().for_each(|x| *x = 0.0);
@@ -535,7 +590,8 @@ impl<'a> LtvSystem<'a> {
         for k in 1..s {
             let h = self.step(k, &mut w, white, flicker, false)?;
             // rhs = C_{k-1}/h v
-            let cp = &self.c[(k - 1) * n * n..k * n * n];
+            self.c.fill(k - 1, &mut w.ck);
+            let cp = &w.ck;
             for i in 0..n {
                 for j in 0..r {
                     rhs[i * r + j] = 0.0;
@@ -629,22 +685,25 @@ pub fn linear_response(
     n: usize,
     steps: usize,
     ni: usize,
-    g: &[f64],
-    c: &[f64],
-    gin: &[f64],
-    cin: &[f64],
+    g: Stack<'_>,
+    c: Stack<'_>,
+    gin: Stack<'_>,
+    cin: Stack<'_>,
     coef: &[f64],
     du: &[f64],
     nr: usize,
     dc_start: bool,
 ) -> Result<Vec<f64>, CoreError> {
     let nn = n * n;
-    if steps == 0 || n == 0 || g.len() != steps * nn || c.len() != steps * nn
-        || gin.len() != steps * n * ni || cin.len() != steps * n * ni
+    if steps == 0 || n == 0 || !g.fits(steps, n, n) || !c.fits(steps, n, n)
+        || !gin.fits(steps, n, ni) || !cin.fits(steps, n, ni)
         || coef.len() != steps * 3 || du.len() != nr * steps * ni
     {
         return Err(CoreError::LtvInput("linear_response: array shapes".into()));
     }
+    // dense scratch for the current step's matrices
+    let (mut gk, mut ck) = (vec![0.0; nn], vec![0.0; nn]);
+    let (mut gik, mut cik) = (vec![0.0; n * ni], vec![0.0; n * ni]);
     let mut out = vec![0.0; nr * steps * n];
     let mut lu = vec![0.0; nn];
     let mut piv = vec![0usize; n];
@@ -653,21 +712,26 @@ pub fn linear_response(
     let mut dq1 = vec![0.0; nr * n];
     let mut dq2 = vec![0.0; nr * n];
     let mut dq0 = vec![0.0; nr * n];
-    // u-coupling helper: y = M u for M (n x ni) at step k, u = du[r, k, :]
+    // u-coupling helper: y = M u for M (n x ni, step k's), u = du[r, k, :]
     let couple = |m: &[f64], k: usize, r: usize, row: usize| -> f64 {
-        let mrow = &m[(k * n + row) * ni..(k * n + row + 1) * ni];
+        // m is already step k's matrix; k picks the perturbation sample
+        let mrow = &m[row * ni..(row + 1) * ni];
         let u = &du[(r * steps + k) * ni..(r * steps + k + 1) * ni];
         mrow.iter().zip(u).map(|(a, b)| a * b).sum()
     };
     // sample 0
+    g.fill(0, &mut gk);
+    c.fill(0, &mut ck);
+    gin.fill(0, &mut gik);
+    cin.fill(0, &mut cik);
     if dc_start && ni > 0 {
-        lu.copy_from_slice(&g[..nn]);
+        lu.copy_from_slice(&gk);
         if !lu_factor(&mut lu, &mut piv, n) {
             return Err(CoreError::LtvSingular("singular G at sample 0 (DC start)".into()));
         }
         for i in 0..n {
             for r in 0..nr {
-                rhs[i * nr + r] = -couple(gin, 0, r, i);
+                rhs[i * nr + r] = -couple(&gik, 0, r, i);
             }
         }
         lu_solve(&lu, &piv, n, &mut rhs, nr);
@@ -680,9 +744,9 @@ pub fn linear_response(
     for r in 0..nr {
         let x0 = &out[(r * steps) * n..(r * steps + 1) * n];
         for i in 0..n {
-            let mut q = couple(cin, 0, r, i);
+            let mut q = couple(&cik, 0, r, i);
             for j in 0..n {
-                q += c[i * n + j] * x0[j];
+                q += ck[i * n + j] * x0[j];
             }
             dq1[r * n + i] = q;
         }
@@ -690,7 +754,10 @@ pub fn linear_response(
     dq2.copy_from_slice(&dq1);
     for k in 1..steps {
         let (a0, a1, a2) = (coef[k * 3], coef[k * 3 + 1], coef[k * 3 + 2]);
-        let (gk, ck) = (&g[k * nn..(k + 1) * nn], &c[k * nn..(k + 1) * nn]);
+        g.fill(k, &mut gk);
+        c.fill(k, &mut ck);
+        gin.fill(k, &mut gik);
+        cin.fill(k, &mut cik);
         for i in 0..nn {
             lu[i] = gk[i] + a0 * ck[i];
         }
@@ -699,7 +766,7 @@ pub fn linear_response(
         }
         for i in 0..n {
             for r in 0..nr {
-                let uin = couple(gin, k, r, i) + a0 * couple(cin, k, r, i);
+                let uin = couple(&gik, k, r, i) + a0 * couple(&cik, k, r, i);
                 rhs[i * nr + r] = -(uin + a1 * dq1[r * n + i] + a2 * dq2[r * n + i]);
             }
         }
@@ -710,7 +777,7 @@ pub fn linear_response(
                 out[base + i] = rhs[i * nr + r];
             }
             for i in 0..n {
-                let mut q = couple(cin, k, r, i);
+                let mut q = couple(&cik, k, r, i);
                 for j in 0..n {
                     q += ck[i * n + j] * out[base + j];
                 }
@@ -791,7 +858,7 @@ mod tests {
         let c = vec![cap; steps];
         let sw = vec![4.0 * kt / r; steps];
         let sys = LtvSystem {
-            n: 1, steps, t: &t, g: &g, c: &c, ns: 1, b: &[1.0], sw: &sw, nf: 0, bf: &[],
+            n: 1, steps, t: &t, g: Stack::dense(1, 1, &g), c: Stack::dense(1, 1, &c), ns: 1, b: &[1.0], sw: &sw, nf: 0, bf: &[],
             kf: &[], taus: &[], dln: 0.0,
         };
         let var = sys.probe_variance(&[1.0], 1, true, false).unwrap();
@@ -822,7 +889,8 @@ mod tests {
             coef[k * 3 + 1] = -1.0 / h;
         }
         let du: Vec<f64> = (0..steps).map(|k| if k >= 1 { 1.0 } else { 0.0 }).collect();
-        let out = linear_response(1, steps, 1, &g, &c, &gin, &cin, &coef, &du, 1, true).unwrap();
+        let out = linear_response(1, steps, 1, Stack::dense(1, 1, &g), Stack::dense(1, 1, &c),
+                                  Stack::dense(1, 1, &gin), Stack::dense(1, 1, &cin), &coef, &du, 1, true).unwrap();
         for k in 0..steps {
             let expect = 1.0 - (1.0 + h / (r * cap)).powi(-(k as i32));
             assert!((out[k] - expect).abs() < 1e-12, "k={k}: {} vs {expect}", out[k]);

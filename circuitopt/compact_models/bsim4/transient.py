@@ -87,6 +87,76 @@ def _expanded_grid(tgrid, inputs, max_step):
     return expanded, waveforms, np.asarray(requested, dtype=int)
 
 
+def native_terminal_sinks(plan, devices, topo, bias, node_inputs=None):
+    """Where each device terminal's current goes in the public branch currents.
+
+    Returns ``(columns, taps)``: ``columns`` names the device-fed outputs
+    (``rail:``-less rail names, then ``node:<n>`` for waveform-driven nodes,
+    then ``gate:<device>`` for transient-input gates) and ``taps`` is the
+    ordered ``(device position, terminal 0..4 = d g s b, column, weight)`` list.
+    The native fixed-grid solver accumulates these sums per sample itself
+    (no per-device history); :func:`assemble_native_bsim4_result` applies the
+    same taps to recorded histories, so the two agree bit for bit.
+    """
+    node_inputs = dict(node_inputs or {})
+    rail_values = topo.rail_values(bias)
+    rails = [name for name, value in rail_values.items()
+             if value != 0.0 and name not in node_inputs]
+    columns = list(rails) + [f"node:{node}" for node in node_inputs]
+    index = {name: k for k, name in enumerate(columns)}
+    taps = []
+
+    def bulk_rail(dev):
+        matches = [name for name in rails
+                   if np.isclose(rail_values[name], dev.vb, rtol=0.0, atol=1e-15)]
+        return matches[0] if matches else None
+
+    for position, item in enumerate(plan.devices):
+        terminals = tuple(node if node in rails else None
+                          for node in (item.d_node, item.g_node, item.s_node))
+        terminals += (bulk_rail(devices[item.name]),)
+        for terminal, rail in enumerate(terminals):
+            if rail is not None:
+                taps.append((position, terminal, index[rail], -1.0))
+        if item.name in topo.transient_inputs:
+            index[f"gate:{item.name}"] = len(columns)
+            columns.append(f"gate:{item.name}")
+            taps.append((position, 1, index[f"gate:{item.name}"], -1.0))
+        else:
+            for terminal, node in enumerate((item.d_node, item.g_node, item.s_node)):
+                key = f"node:{node}"
+                if key in index:
+                    taps.append((position, terminal, index[key], -1.0))
+    return columns, taps
+
+
+def native_record_request(plan, devices, topo, bias, node_inputs=None, linearize=None,
+                          device_history=False):
+    """The native per-sample recorder request every BSIM driver (fixed grid,
+    adaptive Gear2, SAR continuation) takes as ``record=``.
+
+    Terminal sums for the public branch currents are always requested; see
+    :func:`native_terminal_sinks`. ``linearize`` is the public
+    ``{"noise_frequency": f, "inputs": [waveform key, ...]}`` (keys become the
+    plan's input indices); ``device_history`` adds per-device terminal
+    currents and charges.
+    """
+    columns, taps = native_terminal_sinks(plan, devices, topo, bias, node_inputs)
+    request = {"terminal_sinks": (len(columns), taps)}
+    if device_history:
+        request["device_history"] = True
+    if linearize is not None:
+        keys = list(linearize.get("inputs", ()))
+        missing = [k for k in keys if k not in plan.input_index]
+        if missing:
+            raise ValueError(f"linearize inputs are not waveform inputs: {missing}")
+        request["linearize"] = {
+            "noise_frequency": linearize.get("noise_frequency"),
+            "inputs": [int(plan.input_index[k]) for k in keys],
+        }
+    return request
+
+
 def assemble_native_bsim4_result(
     *,
     plan,
@@ -99,12 +169,12 @@ def assemble_native_bsim4_result(
     requested_index,
     integration_coefficients,
     xhist,
-    device_currents,
-    device_charges,
+    recording,
     nfail,
     first_fail,
     method,
     node_inputs=None,
+    linearize=None,
     adaptive=False,
     adaptive_config=None,
     native_profile=None,
@@ -118,14 +188,17 @@ def assemble_native_bsim4_result(
     Both ordinary BSIM transients and the compiled SAR continuation use this
     single reconstruction path, so terminal-charge derivatives, source-current
     signs, legacy aliases, and power-facing branch currents stay identical.
+
+    ``recording`` is the native recorder dict for a
+    :func:`native_record_request`: its ``terminal_sums`` give the device-fed
+    branch currents, and its ``linearization`` (with the public ``linearize``
+    request) becomes ``result["linearization"]``.
     """
     tgrid = np.asarray(tgrid, dtype=float)
     input_matrix = np.asarray(input_matrix, dtype=float)
     requested_t = np.asarray(requested_t, dtype=float)
     requested_index = np.asarray(requested_index, dtype=int)
     xhist = np.asarray(xhist, dtype=float)
-    device_currents = np.asarray(device_currents, dtype=float)
-    device_charges = np.asarray(device_charges, dtype=float)
     node_inputs = dict(node_inputs or {})
     native_profile = dict(native_profile or {})
     a0_col, a1_col, a2_col = _integration_coefficient_columns(
@@ -140,55 +213,22 @@ def assemble_native_bsim4_result(
             return input_matrix[ref]
         return np.full(len(tgrid), float(ref))
 
-    rail_values = topo.rail_values(bias)
-    rail_currents = {
-        name: np.zeros(len(tgrid), dtype=float)
-        for name, value in rail_values.items()
-        if value != 0.0 and name not in node_inputs
-    }
-    waveform_currents = {
-        f"node:{node}": np.zeros(len(tgrid), dtype=float)
-        for node in node_inputs
-    }
+    columns, _ = native_terminal_sinks(plan, devices, topo, bias, node_inputs)
+    terminal_sums = np.asarray(recording["terminal_sums"], dtype=float)
+    if terminal_sums.shape != (len(tgrid), len(columns)):
+        raise RuntimeError(
+            f"native BSIM4 terminal sums have shape {terminal_sums.shape}, "
+            f"expected {(len(tgrid), len(columns))}")
+    # Each column is a fresh (writable) copy; passives and sources add below.
+    rail_currents = {}
+    waveform_currents = {}
+    for k, name in enumerate(columns):
+        target = waveform_currents if name.startswith(("node:", "gate:")) else rail_currents
+        target[name] = terminal_sums[:, k].copy()
+    del terminal_sums
 
     def rail_for_node(node):
         return node if node in rail_currents else None
-
-    def bulk_rail(dev):
-        matches = [
-            name for name in rail_currents
-            if np.isclose(rail_values[name], dev.vb, rtol=0.0, atol=1e-15)
-        ]
-        return matches[0] if matches else None
-
-    device_totals = device_currents.copy()
-    if len(tgrid) > 1:
-        device_totals[1:] += (
-            a0_col[:, None, None] * device_charges[1:]
-            + a1_col[:, None, None] * device_charges[:-1]
-            + a2_col[:, None, None] * _shift_two(device_charges)
-        )
-
-    for position, item in enumerate(plan.devices):
-        total = device_totals[:, position, :]
-        terminals = (
-            rail_for_node(item.d_node),
-            rail_for_node(item.g_node),
-            rail_for_node(item.s_node),
-            bulk_rail(devices[item.name]),
-        )
-        for terminal_index, rail in enumerate(terminals):
-            if rail is not None:
-                rail_currents[rail] -= total[:, terminal_index]
-        if item.name in topo.transient_inputs:
-            waveform_currents[f"gate:{item.name}"] = -total[:, 1].copy()
-        else:
-            for terminal_index, node in enumerate(
-                (item.d_node, item.g_node, item.s_node)
-            ):
-                key = f"node:{node}"
-                if key in waveform_currents:
-                    waveform_currents[key] -= total[:, terminal_index]
 
     for item in plan.resistors:
         current = (term_series(item.a) - term_series(item.b)) * item.g
@@ -298,6 +338,9 @@ def assemble_native_bsim4_result(
             for name, values in waveform_currents.items()
         },
     }
+    if "linearization" in recording:
+        result["linearization"] = _linearization_payload(
+            plan, tgrid, recording["linearization"], linearize, integration_coefficients)
     if adaptive:
         result.update({
             "adaptive_reltol": float(adaptive_config.reltol),
@@ -360,17 +403,27 @@ def assemble_native_bsim4_result(
 
 
 def _linearization_payload(plan, times, linearization, request, coefficients):
-    """``result["linearization"]``: the integrator's own small-signal record."""
-    G, C, noise, Gin, Cin = linearization
+    """``result["linearization"]``: the integrator's own small-signal record.
+
+    ``G``/``C`` and the input couplings are :class:`~circuitopt.ltv_noise.PackedMatrices`
+    (values at the topology's structural nonzeros only).
+    """
+    from ...ltv_noise import PackedMatrices
+
+    def packed(key):
+        values, index, rows, cols = linearization[key]
+        return PackedMatrices(values, index, rows, cols)
+
     labels = {i: node for node, i in plan.idx.items()}
     for group in (plan.vsources, plan.vcvs, plan.ccvs):
         for item in group:
             labels[item.bi] = f"I({getattr(item, 'name', item.bi)})"
-    size = G.shape[1]
+    G = packed("G")
+    size = G.rows
     out = {
         "t": np.asarray(times, dtype=float),
         "G": G,
-        "C": C,
+        "C": packed("C"),
         "labels": [labels.get(i, f"x{i}") for i in range(size)],
         "devices": [item.name for item in plan.devices],
         # the integrator's scaled [a0, a1, a2] per sample: dq/dt ~ a0 q_k + a1 q_k-1 + a2 q_k-2
@@ -378,12 +431,11 @@ def _linearization_payload(plan, times, linearization, request, coefficients):
     }
     names = list((request or {}).get("inputs", ()))
     if names:
-        out["inputs"] = {"names": names, "G": Gin, "C": Cin}
-    frequency = (request or {}).get("noise_frequency")
-    if noise is not None:
-        out["noise"] = {"frequency": float(frequency),
-                        "white": np.ascontiguousarray(noise[:, :, 0]),
-                        "flicker": np.ascontiguousarray(noise[:, :, 1])}
+        out["inputs"] = {"names": names, "G": packed("Gin"), "C": packed("Cin")}
+    if "noise_white" in linearization:
+        out["noise"] = {"frequency": float((request or {}).get("noise_frequency")),
+                        "white": linearization["noise_white"],
+                        "flicker": linearization["noise_flicker"]}
     return out
 
 def transient_native_bsim4(
@@ -616,12 +668,10 @@ def transient_native_bsim4(
         solved_inputs,
         integration_coefficients,
         xhist,
-        device_currents,
-        device_charges,
         nfail,
         first_fail,
         native_profile,
-        linearization,
+        recording,
     ) = solve_bsim4_rust(
         plan,
         devices,
@@ -641,7 +691,7 @@ def transient_native_bsim4(
         adaptive_config=adaptive_config,
         max_step=max_step,
         profile=profile,
-        linearize=linearize,
+        record=native_record_request(plan, devices, topo, bias, node_inputs, linearize),
     )
     if adaptive:
         tgrid = solved_times
@@ -659,12 +709,12 @@ def transient_native_bsim4(
         requested_index=requested_index,
         integration_coefficients=integration_coefficients,
         xhist=xhist,
-        device_currents=device_currents,
-        device_charges=device_charges,
+        recording=recording,
         nfail=nfail,
         first_fail=first_fail,
         method=method,
         node_inputs=node_inputs,
+        linearize=linearize,
         adaptive=adaptive,
         adaptive_config=adaptive_config,
         native_profile=native_profile,
@@ -673,7 +723,4 @@ def transient_native_bsim4(
         failed_residuals=failed_residuals,
         near_residuals=near_residuals,
     )
-    if linearization is not None:
-        result["linearization"] = _linearization_payload(
-            plan, solved_times, linearization, linearize, integration_coefficients)
     return result

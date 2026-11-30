@@ -48,6 +48,89 @@ def _core():
     return circuitopt_core
 
 
+class PackedMatrices:
+    """A ``(steps, rows, cols)`` stack of matrices sharing one sparsity pattern,
+    stored as ``values`` ``(steps, nnz)`` at the flat row-major positions
+    ``index`` ``(nnz,)``.
+
+    ``transient(linearize=...)`` returns its ``G``/``C``/input couplings this
+    way: the topology fixes which entries can ever be nonzero, so a long record
+    keeps only those (a third of a dense 10 x 10 on a switched-capacitor stage).
+    The Rust kernels consume it directly. ``stack[k]`` is step ``k`` as a dense
+    matrix, ``stack[a:b]`` a packed sub-stack, and ``toarray()`` the full dense
+    stack (``np.asarray`` works too) -- mind its size on a long transient.
+    """
+
+    __slots__ = ("values", "index", "rows", "cols")
+
+    def __init__(self, values, index, rows: int, cols: int):
+        self.values = np.ascontiguousarray(values, dtype=float)
+        self.index = np.ascontiguousarray(index, dtype=np.int64)
+        self.rows, self.cols = int(rows), int(cols)
+        if self.values.ndim != 2 or self.values.shape[1] != self.index.size:
+            raise ValueError("values must be (steps, nnz) matching index")
+        if self.index.size and (self.index.min() < 0 or self.index.max() >= self.rows * self.cols):
+            raise ValueError("index out of range for rows x cols")
+
+    @classmethod
+    def from_dense(cls, dense) -> "PackedMatrices":
+        """Pack a dense ``(steps, rows, cols)`` stack on its union nonzero pattern."""
+        dense = np.asarray(dense, dtype=float)
+        steps, rows, cols = dense.shape
+        flat = dense.reshape(steps, rows * cols)
+        index = np.flatnonzero(np.any(flat != 0.0, axis=0))
+        return cls(flat[:, index], index, rows, cols)
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        return (self.values.shape[0], self.rows, self.cols)
+
+    ndim = 3
+    dtype = np.dtype(float)
+
+    @property
+    def nbytes(self) -> int:
+        return self.values.nbytes + self.index.nbytes
+
+    def __len__(self) -> int:
+        return self.values.shape[0]
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return PackedMatrices(self.values[key], self.index, self.rows, self.cols)
+        if isinstance(key, (int, np.integer)):
+            out = np.zeros(self.rows * self.cols)
+            out[self.index] = self.values[key]
+            return out.reshape(self.rows, self.cols)
+        return self.toarray()[key]
+
+    def toarray(self) -> np.ndarray:
+        out = np.zeros((len(self), self.rows * self.cols))
+        out[:, self.index] = self.values
+        return out.reshape(self.shape)
+
+    def __array__(self, dtype=None, copy=None):
+        out = self.toarray()
+        return out if dtype is None else out.astype(dtype)
+
+    def _core_arg(self):
+        return (self.values, self.index, self.rows, self.cols)
+
+    def __repr__(self) -> str:
+        return (f"PackedMatrices(shape={self.shape}, nnz={self.index.size}, "
+                f"{self.nbytes / 2**20:.1f} MiB)")
+
+
+def _stack(x, name):
+    """A dense (steps, rows, cols) array, or PackedMatrices, as a Rust stack arg."""
+    if isinstance(x, PackedMatrices):
+        return x._core_arg()
+    a = np.ascontiguousarray(x, dtype=float)
+    if a.ndim != 3:
+        raise ValueError(f"{name} must be (steps, rows, cols), got shape {a.shape}")
+    return a
+
+
 def _f64(x, ndim):
     a = np.ascontiguousarray(x, dtype=float)
     if a.ndim != ndim:
@@ -56,7 +139,8 @@ def _f64(x, ndim):
 
 
 class LtvNoise:
-    """An LTV noise system: ``t`` (steps), ``G``/``C`` (steps x n x n), white
+    """An LTV noise system: ``t`` (steps), ``G``/``C`` (steps x n x n, dense
+    arrays or :class:`PackedMatrices`), white
     sources ``B`` (n x ns) with PSDs ``Sw`` (ns x steps), and optional flicker
     sources ``Bf`` (n x nf) with coefficients ``K`` (nf x steps).
 
@@ -67,8 +151,8 @@ class LtvNoise:
     def __init__(self, t, G, C, B, Sw, *, Bf=None, K=None, labels: Sequence[str] | None = None,
                  tau_min: float = 1e-8, tau_max: float = 1.0, per_decade: int = 3):
         self.t = _f64(t, 1)
-        self.G = _f64(G, 3)
-        self.C = _f64(C, 3)
+        self.G = G if isinstance(G, PackedMatrices) else _f64(G, 3)
+        self.C = C if isinstance(C, PackedMatrices) else _f64(C, 3)
         steps, n, _ = self.G.shape
         self.B = _f64(np.reshape(B, (n, -1)), 2)
         self.Sw = _f64(np.reshape(Sw, (self.B.shape[1], steps)), 2)
@@ -140,7 +224,8 @@ class LtvNoise:
 
     # -- helpers --------------------------------------------------------------
     def _system(self):
-        return (self.t, self.G, self.C, self.B, self.Sw, self.Bf, self.K, self.taus, self.dln)
+        return (self.t, _stack(self.G, "G"), _stack(self.C, "C"), self.B, self.Sw, self.Bf,
+                self.K, self.taus, self.dln)
 
     def step_index(self, time: float) -> int:
         """Nearest time-grid index to ``time``."""
@@ -253,7 +338,8 @@ def linear_response(result, perturbations, *, dc_start: bool = True):
                 raise ValueError(f"perturbation {key!r} has length {w.size}, "
                                  f"expected {t.size} (linearization grid)")
     dx = _core().ltv_linear_response(
-        lin["G"], lin["C"], lin["inputs"]["G"], lin["inputs"]["C"],
+        _stack(lin["G"], "G"), _stack(lin["C"], "C"),
+        _stack(lin["inputs"]["G"], "Gin"), _stack(lin["inputs"]["C"], "Cin"),
         np.ascontiguousarray(lin["coefficients"], dtype=float), du, dc_start=dc_start)
     labels = list(lin["labels"])
     packed = [{name: a[:, i] for i, name in enumerate(labels)} for a in dx]

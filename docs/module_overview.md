@@ -768,13 +768,21 @@ Solves the time-domain response of the topology-defined system using backward Eu
   not copied, and the GIL is released. On a 72 k-step, 10-node switched-capacitor ADC
   stage the white plus flicker functional variances take 0.47 s.
 - `linearize=True` or `linearize={"noise_frequency": f, "inputs": [key, ...]}`
-  (native BSIM4, fixed grid) makes the Rust transient record what it converged on at
-  every grid sample. `result["linearization"]` holds:
+  (native BSIM4, fixed grid or adaptive) makes the Rust transient record what it
+  converged on at every accepted sample. `result["linearization"]` holds:
   - `G`/`C` `(samples, size, size)` over the MNA unknowns (solved nodes, then `I(source)`
     branch rows): devices, passives, controlled sources, ideal-source rows and gmin;
   - each device's drain-source white/flicker PSD at `f`;
   - for the listed waveform inputs, `inputs.G`/`inputs.C` = d(KCL residual)/d(input) and
     d(charge)/d(input), so `(G + sC) dx = -(Gin + s Cin) du`.
+
+  `G`, `C`, `inputs.G` and `inputs.C` are `ltv_noise.PackedMatrices`. The topology fixes
+  which entries can ever be nonzero, so only those values are stored per sample (on the
+  10-node ADC stage, G has 30 and C has 34 of 100). `stack[k]` is one dense step,
+  `toarray()` the whole dense stack. `LtvNoise` and `linear_response` read the packed
+  form directly, with results bit-identical to dense. On the 380k-step ADC the record
+  is 319 MB instead of 637 MB, and the transient's peak with linearize is 0.9 GB
+  instead of 1.6 GB.
 
   The trajectory is unchanged. `G`/`C` recording has no measurable cost; device noise
   adds one BSIM noise call per device and step (about 1 s on the 72 k-step, 21-device
@@ -800,6 +808,26 @@ Solves the time-domain response of the topology-defined system using backward Eu
     `transient_inputs`. So `dc_start=True` matches a re-run transient even when
     `du(t0) != 0`. Before 2026-11-30 the `node_inputs` rails sat at their `bias` value
     at DC, and the first step jumped to `u(t0)`.
+- Per-sample recorders (`co_core::bsim_recording`). Every native BSIM driver (fixed
+  grid, adaptive Gear2, SAR continuation) hands each accepted sample (index, time,
+  state, inputs, integration coefficients, device terminals and I/G/Q/C, the two
+  previous charge sets) to one `Recording`. What gets kept is a `RecordSpec`, not a
+  property of the driver, so every recorder works on every driver:
+  - `DeviceHistory`: per-device terminal currents and charges;
+  - `TerminalSinks`: weighted sums of terminal currents (conduction plus the
+    integrator's charge derivative). The public `branch_currents` use these, with
+    taps from `bsim4.transient.native_terminal_sinks`, so no per-device history is
+    kept;
+  - `Linearization`: the `linearize=` record above.
+
+  Rows are keyed by sample index and overwrite, so the SAR continuation's rollback
+  and re-solve needs nothing special. In Python, `native_record_request` builds the
+  `record=` request, and `assemble_native_bsim4_result` turns any driver's recording
+  into the payload. The sums are bit-identical to reconstructing them from a device
+  history (tested on BE, gear2 and adaptive). The SAR continuation still matches its
+  frozen replay exactly, power included. On a 22-device, 380k-step ADC the transient
+  peak dropped from 2.06 GB to 0.58 GB (~0.8 KB per step, mostly the state history
+  and the result).
 - `cap_mode` / `cap_mode_id` are per-call capacitance-operator overrides.
   Production paths only support `charge`/id 0 and `average`/id 1. `None` uses
   the module/environment default (`charge`), while chopper PSS passes the

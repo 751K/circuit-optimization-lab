@@ -244,6 +244,7 @@ impl CandidateEvaluator for SarEvaluator<'_> {
                 &t.grid,
                 vin,
                 false,
+                &co_core::bsim_transient::RecordSpec::default(),
             )
             .ok_or_else(|| format!("trial {index}: SAR conversion failed to converge"))?;
             codes.push(conversion.code as i64);
@@ -257,7 +258,8 @@ struct SarTrajectoryEvaluator {
     trial: Arc<SarTrial>,
     ranges: Vec<core::ops::Range<usize>>,
     outer_parallel: bool,
-    record_trajectory: bool,
+    /// `Some` records each conversion's trajectory with these recorders.
+    record: Option<co_core::bsim_transient::RecordSpec>,
 }
 
 fn balanced_ranges(item_count: usize, requested_workers: usize) -> Vec<core::ops::Range<usize>> {
@@ -300,7 +302,8 @@ impl CandidateEvaluator for SarTrajectoryEvaluator {
                     &t.tgrid,
                     &t.grid,
                     t.vins[vin_index],
-                    self.record_trajectory,
+                    self.record.is_some(),
+                    self.record.as_ref().unwrap_or(&co_core::bsim_transient::RecordSpec::default()),
                 )
                 .ok_or_else(|| format!("SAR conversion {vin_index} failed to converge"))
             })
@@ -312,7 +315,7 @@ fn evaluate_trial_conversions(
     template: Arc<SarTemplate>,
     trial: SarTrial,
     workers: usize,
-    record_trajectory: bool,
+    record: Option<co_core::bsim_transient::RecordSpec>,
 ) -> Result<Vec<co_core::sar::Conversion>, String> {
     if trial.delvto.len() != template.cards.len() {
         return Err(format!(
@@ -338,7 +341,7 @@ fn evaluate_trial_conversions(
         template,
         trial: Arc::new(trial),
         outer_parallel: ranges.len() > 1,
-        record_trajectory,
+        record,
         ranges,
     };
     let progress = BatchProgress::new();
@@ -459,6 +462,7 @@ impl PyCompiledSarConversion {
                     &template.grid,
                     template.vins[vin_index],
                     false,
+                    &co_core::bsim_transient::RecordSpec::default(),
                 )
                 .ok_or_else(|| format!("SAR conversion {vin_index} failed to converge"))
             })
@@ -533,7 +537,7 @@ impl PyCompiledSarConversion {
         }
         let trial = parse_trial(trial)?;
         let template = Arc::clone(&self.template);
-        py.detach(move || evaluate_trial_conversions(template, trial, workers, false))
+        py.detach(move || evaluate_trial_conversions(template, trial, workers, None))
             .map(|conversions| {
                 conversions
                     .into_iter()
@@ -546,12 +550,15 @@ impl PyCompiledSarConversion {
     /// Evaluate one physical trial and return each input's complete accepted
     /// trajectory. This is the public ADC path: code-only campaign/MC callers
     /// continue to use `evaluate_batch` and allocate no waveform history.
-    #[pyo3(signature = (trial, workers=1))]
+    /// `record=` asks for per-sample recorders (same format as the BSIM
+    /// transient, see `recording.rs`); each item's `"recording"` holds them.
+    #[pyo3(signature = (trial, workers=1, record=None))]
     fn evaluate_trajectories<'py>(
         &self,
         py: Python<'py>,
         trial: &Bound<'py, PyDict>,
         workers: usize,
+        record: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyList>> {
         if workers == 0 {
             return Err(PyValueError::new_err("workers must be positive"));
@@ -560,10 +567,11 @@ impl PyCompiledSarConversion {
         let template = Arc::clone(&self.template);
         let sample_count = template.grid.times.len();
         let state_width = template.circuit.size;
-        let device_count = template.devices.len();
         let input_count = template.config.roles.len();
+        let spec = crate::recording::checked_record_spec(
+            record, template.devices.len(), input_count)?;
         let conversions = py
-            .detach(move || evaluate_trial_conversions(template, trial, workers, true))
+            .detach(move || evaluate_trial_conversions(template, trial, workers, Some(spec)))
             .map_err(PyValueError::new_err)?;
 
         let results = PyList::empty(py);
@@ -582,27 +590,13 @@ impl PyCompiledSarConversion {
                 state_width,
                 "SAR transient states",
             )?;
-            let currents = crate::terminal_history_into_array3(
-                py,
-                trajectory.device_currents,
-                sample_count,
-                device_count,
-                "SAR transient device currents",
-            )?;
-            let charges = crate::terminal_history_into_array3(
-                py,
-                trajectory.device_charges,
-                sample_count,
-                device_count,
-                "SAR transient device charges",
-            )?;
             let item = PyDict::new(py);
             item.set_item("code", conversion.code)?;
             item.set_item("bits", conversion.bits)?;
             item.set_item("inputs", inputs)?;
             item.set_item("states", states)?;
-            item.set_item("device_currents", currents)?;
-            item.set_item("device_charges", charges)?;
+            item.set_item("recording",
+                          crate::recording::recording_dict(py, trajectory.recording, sample_count)?)?;
             item.set_item("failures", trajectory.failures)?;
             item.set_item(
                 "first_failure",
@@ -718,7 +712,6 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
         voltage_tolerance: newton[2],
         step_limit: newton[3],
         gmin: newton[4],
-        record_device_history: false,
         profile: false,
     };
 

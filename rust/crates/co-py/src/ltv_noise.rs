@@ -6,6 +6,7 @@
 use numpy::ndarray::{Array2, Array3};
 use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2,
             PyReadonlyArray3, PyUntypedArrayMethods};
+use co_core::ltv_noise::Stack;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -22,11 +23,66 @@ fn slice<'a, D: numpy::ndarray::Dimension>(
         .map_err(|_| PyValueError::new_err(format!("{name} must be a C-contiguous float64 array")))
 }
 
+/// A stack of per-step matrices from Python: a dense `(steps, rows, cols)`
+/// array, or a packed `(values (steps, nnz), index (nnz,), rows, cols)` tuple
+/// whose `index` holds flat row-major positions (see `co_core::ltv_noise::Stack`).
+#[derive(FromPyObject)]
+pub enum StackArg<'py> {
+    Dense(PyReadonlyArray3<'py, f64>),
+    Packed((PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, i64>, usize, usize)),
+}
+
+/// A [`StackArg`] with its index converted, ready to borrow as a `Stack`.
+pub struct StackView<'py> {
+    arg: StackArg<'py>,
+    index: Vec<usize>,
+}
+
+impl<'py> StackView<'py> {
+    fn new(arg: StackArg<'py>, name: &str) -> PyResult<Self> {
+        let index = match &arg {
+            StackArg::Dense(_) => Vec::new(),
+            StackArg::Packed((values, index, rows, cols)) => {
+                let index = index.as_slice().map_err(|_| PyValueError::new_err(
+                    format!("{name} index must be a contiguous int64 array")))?;
+                if values.shape()[1] != index.len()
+                    || index.iter().any(|&i| i < 0 || i as usize >= rows * cols)
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "{name}: packed values must be (steps, nnz) with nnz in-range indices")));
+                }
+                index.iter().map(|&i| i as usize).collect()
+            }
+        };
+        Ok(Self { arg, index })
+    }
+
+    /// (steps, rows, cols)
+    fn shape(&self) -> (usize, usize, usize) {
+        match &self.arg {
+            StackArg::Dense(a) => (a.shape()[0], a.shape()[1], a.shape()[2]),
+            StackArg::Packed((v, _, rows, cols)) => (v.shape()[0], *rows, *cols),
+        }
+    }
+
+    fn stack(&self, name: &str) -> PyResult<Stack<'_>> {
+        Ok(match &self.arg {
+            StackArg::Dense(a) => {
+                let (_, rows, cols) = self.shape();
+                Stack::dense(rows, cols, slice(a, name)?)
+            }
+            StackArg::Packed((v, _, rows, cols)) => {
+                Stack::packed(*rows, *cols, &self.index, slice(v, name)?)
+            }
+        })
+    }
+}
+
 /// The borrowed system arguments shared by every entry point.
 pub struct SystemArgs<'py> {
     t: PyReadonlyArray1<'py, f64>,
-    g: PyReadonlyArray3<'py, f64>,
-    c: PyReadonlyArray3<'py, f64>,
+    g: StackView<'py>,
+    c: StackView<'py>,
     b: PyReadonlyArray2<'py, f64>,
     sw: PyReadonlyArray2<'py, f64>,
     bf: PyReadonlyArray2<'py, f64>,
@@ -37,8 +93,7 @@ pub struct SystemArgs<'py> {
 
 impl<'py> SystemArgs<'py> {
     fn system(&self) -> PyResult<LtvSystem<'_>> {
-        let shape = self.g.shape();
-        let (steps, n) = (shape[0], shape[1]);
+        let (steps, n, _) = self.g.shape();
         let ns = self.b.shape()[1];
         let nf = self.bf.shape()[1];
         if self.b.shape()[0] != n || self.bf.shape()[0] != n {
@@ -48,8 +103,8 @@ impl<'py> SystemArgs<'py> {
             n,
             steps,
             t: slice(&self.t, "t")?,
-            g: slice(&self.g, "G")?,
-            c: slice(&self.c, "C")?,
+            g: self.g.stack("G")?,
+            c: self.c.stack("C")?,
             ns,
             b: slice(&self.b, "B")?,
             sw: slice(&self.sw, "S_w")?,
@@ -69,8 +124,8 @@ impl<'py> SystemArgs<'py> {
 pub fn ltv_functional_cov<'py>(
     py: Python<'py>,
     t: PyReadonlyArray1<'py, f64>,
-    g: PyReadonlyArray3<'py, f64>,
-    c: PyReadonlyArray3<'py, f64>,
+    g: StackArg<'py>,
+    c: StackArg<'py>,
     b: PyReadonlyArray2<'py, f64>,
     sw: PyReadonlyArray2<'py, f64>,
     bf: PyReadonlyArray2<'py, f64>,
@@ -82,6 +137,7 @@ pub fn ltv_functional_cov<'py>(
     white: bool,
     flicker: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
     let args = SystemArgs { t, g, c, b, sw, bf, kf, taus, dln };
     let sys = args.system()?;
     let na = coef.shape()[1];
@@ -102,8 +158,8 @@ pub fn ltv_functional_cov<'py>(
 pub fn ltv_probe_variance<'py>(
     py: Python<'py>,
     t: PyReadonlyArray1<'py, f64>,
-    g: PyReadonlyArray3<'py, f64>,
-    c: PyReadonlyArray3<'py, f64>,
+    g: StackArg<'py>,
+    c: StackArg<'py>,
     b: PyReadonlyArray2<'py, f64>,
     sw: PyReadonlyArray2<'py, f64>,
     bf: PyReadonlyArray2<'py, f64>,
@@ -114,6 +170,7 @@ pub fn ltv_probe_variance<'py>(
     white: bool,
     flicker: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
     let args = SystemArgs { t, g, c, b, sw, bf, kf, taus, dln };
     let sys = args.system()?;
     let np = probes.shape()[0];
@@ -135,8 +192,8 @@ pub fn ltv_probe_variance<'py>(
 pub fn ltv_monte_carlo<'py>(
     py: Python<'py>,
     t: PyReadonlyArray1<'py, f64>,
-    g: PyReadonlyArray3<'py, f64>,
-    c: PyReadonlyArray3<'py, f64>,
+    g: StackArg<'py>,
+    c: StackArg<'py>,
     b: PyReadonlyArray2<'py, f64>,
     sw: PyReadonlyArray2<'py, f64>,
     bf: PyReadonlyArray2<'py, f64>,
@@ -150,6 +207,7 @@ pub fn ltv_monte_carlo<'py>(
     white: bool,
     flicker: bool,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
     let args = SystemArgs { t, g, c, b, sw, bf, kf, taus, dln };
     let sys = args.system()?;
     let np = probes.shape()[0];
@@ -164,6 +222,7 @@ pub fn ltv_monte_carlo<'py>(
 }
 
 /// Small-signal response (nr x steps x n) to input perturbations `du`
+/// (G/C/Gin/Cin dense or packed, see [`StackArg`])
 /// (nr x steps x ni) along a recorded linearization, with the transient's own
 /// integration coefficients `coef` (steps x 3). See
 /// `co_core::ltv_noise::linear_response`.
@@ -172,22 +231,24 @@ pub fn ltv_monte_carlo<'py>(
 #[allow(clippy::too_many_arguments)]
 pub fn ltv_linear_response<'py>(
     py: Python<'py>,
-    g: PyReadonlyArray3<'py, f64>,
-    c: PyReadonlyArray3<'py, f64>,
-    gin: PyReadonlyArray3<'py, f64>,
-    cin: PyReadonlyArray3<'py, f64>,
+    g: StackArg<'py>,
+    c: StackArg<'py>,
+    gin: StackArg<'py>,
+    cin: StackArg<'py>,
     coef: PyReadonlyArray2<'py, f64>,
     du: PyReadonlyArray3<'py, f64>,
     dc_start: bool,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
-    let (steps, n) = (g.shape()[0], g.shape()[1]);
-    let ni = gin.shape()[2];
+    let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
+    let (gin, cin) = (StackView::new(gin, "Gin")?, StackView::new(cin, "Cin")?);
+    let (steps, n, _) = g.shape();
+    let ni = gin.shape().2;
     let nr = du.shape()[0];
     if du.shape()[1] != steps || du.shape()[2] != ni {
         return Err(PyValueError::new_err("du must be (perturbations, steps, inputs)"));
     }
     let (gs, cs, gis, cis, cos, dus) = (
-        slice(&g, "G")?, slice(&c, "C")?, slice(&gin, "Gin")?, slice(&cin, "Cin")?,
+        g.stack("G")?, c.stack("C")?, gin.stack("Gin")?, cin.stack("Cin")?,
         slice(&coef, "coef")?, slice(&du, "du")?,
     );
     let out = py

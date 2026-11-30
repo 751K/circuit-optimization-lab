@@ -116,23 +116,20 @@ def solve_bsim4_rust(
     adaptive_config=None,
     max_step=None,
     profile=False,
-    linearize=None,
+    record=None,
 ):
     """Run BSIM4 model evaluation, MNA stamp, Newton, and time integration.
 
-    ``linearize`` (fixed grid only): ``None`` or ``{"noise_frequency": f|None,
-    "inputs": [waveform key, ...]}``. When given, the last tuple entry is
-    ``(G, C, noise, Gin, Cin)``: the circuit-level small-signal matrices at
-    every accepted sample, each device's drain-source ``[white, flicker]`` PSD
-    (with a frequency), and the coupling of the listed waveform inputs;
-    otherwise it is ``None``.
+    ``record`` is the native per-sample recorder request, the same for the
+    fixed grid and adaptive Gear2 (``{"device_history": bool,
+    "terminal_sinks": (columns, taps), "linearize": {"noise_frequency": f,
+    "inputs": [input index, ...]}}``, every key optional). The last tuple entry
+    is the matching recording dict, one row per accepted sample.
     """
-    if linearize is not None and adaptive:
-        raise ValueError("linearize is only available on the fixed-grid BSIM4 transient")
-    linearization = None
     wrappers = [devices[item.name] for item in plan.devices]
     if not wrappers:
         raise ValueError("native BSIM4 transient requires at least one device")
+    record = dict(record or {})
     leases = []
     try:
         for wrapper in wrappers:
@@ -149,10 +146,9 @@ def solve_bsim4_rust(
                 accepted_times,
                 states,
                 accepted_inputs,
-                device_currents,
-                device_charges,
                 integration_coefficients,
                 adaptive_stats,
+                recording,
             ) = problem.solve_adaptive_gear2(
                 np.asarray(x0, dtype=float),
                 np.asarray(tgrid, dtype=float),
@@ -175,6 +171,7 @@ def solve_bsim4_rust(
                 model_bypass_tolerance=float(model_bypass_tolerance),
                 newton_error_fraction=float(newton_error_fraction),
                 profile=bool(profile),
+                record=record,
             )
             (
                 accepted_steps,
@@ -197,12 +194,21 @@ def solve_bsim4_rust(
             integration_coefficients = np.asarray(
                 integration_coefficients, dtype=float)
         else:
-            grid_args = (
+            (
+                completed,
+                states,
+                failures,
+                first_failure,
+                newton_iterations,
+                bsim_evaluations,
+                bsim_batches,
+                gear2_predictor_steps,
+                failed_steps,
+                recording,
+            ) = problem.solve_fixed_grid(
                 np.asarray(x0, dtype=float),
                 np.asarray(tgrid, dtype=float),
                 np.asarray(input_values, dtype=float),
-            )
-            grid_kwargs = dict(
                 integration_method=method,
                 max_iterations=int(newton_maxit),
                 voltage_tolerance=float(newton_vtol),
@@ -211,31 +217,8 @@ def solve_bsim4_rust(
                 final_load_tolerance=float(final_load_tolerance),
                 model_bypass_tolerance=float(model_bypass_tolerance),
                 profile=bool(profile),
+                record=record,
             )
-            if linearize is None:
-                raw = problem.solve_fixed_grid(*grid_args, **grid_kwargs)
-            else:
-                missing = [k for k in linearize.get("inputs", ()) if k not in plan.input_index]
-                if missing:
-                    raise ValueError(f"linearize inputs are not waveform inputs: {missing}")
-                raw, linearization = problem.solve_fixed_grid_linearized(
-                    *grid_args, **grid_kwargs,
-                    noise_frequency=linearize.get("noise_frequency"),
-                    record_inputs=[int(plan.input_index[k])
-                                   for k in linearize.get("inputs", ())])
-            (
-                completed,
-                states,
-                device_currents,
-                device_charges,
-                failures,
-                first_failure,
-                newton_iterations,
-                bsim_evaluations,
-                bsim_batches,
-                gear2_predictor_steps,
-                failed_steps,
-            ) = raw
             accepted_times = np.asarray(tgrid, dtype=float)
             accepted_inputs = np.asarray(input_values, dtype=float)
             integration_coefficients = np.asarray(
@@ -263,27 +246,14 @@ def solve_bsim4_rust(
             )
             raise Bsim4NativeError(f"Rust BSIM4 transient failed at {location}")
         states = np.asarray(states, dtype=float)
-        device_currents = np.asarray(device_currents, dtype=float)
-        device_charges = np.asarray(device_charges, dtype=float)
-        expected = (len(accepted_times), len(wrappers), 4)
-        if device_currents.shape != expected or device_charges.shape != expected:
-            raise Bsim4NativeError(
-                "Rust BSIM4 transient returned invalid device-history shapes: "
-                f"currents={device_currents.shape}, charges={device_charges.shape}, "
-                f"expected={expected}")
-        if (
-            not np.all(np.isfinite(device_currents))
-            or not np.all(np.isfinite(device_charges))
-        ):
-            raise Bsim4NativeError(
-                "Rust BSIM4 transient returned non-finite device history")
+        sums = recording.get("terminal_sums")
+        if sums is not None and not np.all(np.isfinite(sums)):
+            raise Bsim4NativeError("Rust BSIM4 transient returned non-finite terminal sums")
         return (
             accepted_times,
             accepted_inputs,
             integration_coefficients,
             states,
-            device_currents,
-            device_charges,
             int(failures),
             int(first_failure),
             {
@@ -305,7 +275,7 @@ def solve_bsim4_rust(
                 "model_bypass_tolerance_v": float(model_bypass_tolerance),
                 "newton_error_fraction": float(newton_error_fraction),
             },
-            linearization,
+            recording,
         )
     finally:
         for lease in reversed(leases):

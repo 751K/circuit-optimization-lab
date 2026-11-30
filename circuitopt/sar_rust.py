@@ -167,14 +167,20 @@ class CompiledSarBatch:
     ) -> list[dict]:
         """Convert one trial and return public native-transient payloads.
 
-        Unlike :meth:`run`, this records accepted states and terminal history.
+        Unlike :meth:`run`, this records accepted states and the per-sample
+        terminal-current sums behind the branch currents.
         The continuation itself finishes the decided waveform, eliminating the
         former Python final replay while preserving the public result schema.
         """
-        from .compact_models.bsim4.transient import assemble_native_bsim4_result
+        from .compact_models.bsim4.transient import (
+            assemble_native_bsim4_result,
+            native_record_request,
+        )
 
         raw = self._rust.evaluate_trajectories(
-            self._trial_record(trial), int(workers))
+            self._trial_record(trial), int(workers),
+            record=native_record_request(
+                self._plan, self._devices, self._topo, self._bias))
         results = []
         for item in raw:
             input_matrix = np.asarray(item["inputs"], dtype=float)
@@ -189,8 +195,7 @@ class CompiledSarBatch:
                 requested_index=self._requested_index,
                 integration_coefficients=self._integration_coefficients,
                 xhist=item["states"],
-                device_currents=item["device_currents"],
-                device_charges=item["device_charges"],
+                recording=item["recording"],
                 nfail=item["failures"],
                 first_fail=item["first_failure"],
                 method="gear2",

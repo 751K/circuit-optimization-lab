@@ -95,8 +95,6 @@ def test_fixed_grid_wrapper_returns_native_integration_coefficients(monkeypatch)
             return (
                 True,
                 np.zeros((count, len(initial))),
-                np.zeros((count, 1, 4)),
-                np.zeros((count, 1, 4)),
                 0,
                 -1,
                 3,
@@ -104,6 +102,7 @@ def test_fixed_grid_wrapper_returns_native_integration_coefficients(monkeypatch)
                 5,
                 0,
                 [],
+                {"terminal_sums": np.zeros((count, 0))},
             )
 
         def fixed_grid_coefficients(self, times, **kwargs):
@@ -136,8 +135,8 @@ def test_fixed_grid_wrapper_returns_native_integration_coefficients(monkeypatch)
     )
 
     np.testing.assert_array_equal(result[2], coefficients)
-    assert result[-1]["final_load_tolerance_v"] == 5e-13
-    assert result[-1]["model_bypass_tolerance_v"] == 2e-9
+    assert result[-2]["final_load_tolerance_v"] == 5e-13
+    assert result[-2]["model_bypass_tolerance_v"] == 2e-9
     assert handles and handles[0].closed
 
 
@@ -164,10 +163,9 @@ def test_adaptive_wrapper_passes_final_load_tolerance(monkeypatch):
                 np.asarray(times),
                 np.zeros((count, len(initial))),
                 np.asarray(inputs).T,
-                np.zeros((count, 1, 4)),
-                np.zeros((count, 1, 4)),
                 np.zeros((count, 3)),
                 (count - 1, 0, count - 1, 3, 4, 5, 0, 0, 0, 0, 0),
+                {},
             )
 
     monkeypatch.setattr(
@@ -203,8 +201,8 @@ def test_adaptive_wrapper_passes_final_load_tolerance(monkeypatch):
         adaptive_config=config,
     )
 
-    assert result[-1]["final_load_tolerance_v"] == 2e-13
-    assert result[-1]["model_bypass_tolerance_v"] == 1e-9
+    assert result[-2]["final_load_tolerance_v"] == 2e-13
+    assert result[-2]["model_bypass_tolerance_v"] == 1e-9
 
 
 def test_wrapper_releases_partial_handle_batch_if_leasing_fails():

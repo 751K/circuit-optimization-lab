@@ -684,13 +684,19 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   每步探针的精确方差和并行蒙特卡洛；1/f 用随偏置缩放的 Ornstein–Uhlenbeck 状态表示。数组直接借用、
   不复制，计算期间释放 GIL。在一个 7.2 万步、10 个节点的开关电容 ADC 级上，白噪声和 1/f 的泛函方差
   共 0.47 s。
-- `linearize=True` 或 `linearize={"noise_frequency": f, "inputs": [key, ...]}`（原生 BSIM4、
-  固定网格）让 Rust 瞬态在每个网格点记下它收敛时用的线性化。`result["linearization"]` 包含：
+- `linearize=True` 或 `linearize={"noise_frequency": f, "inputs": [key, ...]}`（原生 BSIM4，
+  固定步长或自适应步长）让 Rust 瞬态在每个接受的采样点记下它收敛时用的线性化。`result["linearization"]` 包含：
   - `G`/`C` `(samples, size, size)`：行列是 MNA 未知量（先求解节点，再 `I(source)` 支路行），包括
     器件、无源件、受控源、理想源支路行和 gmin；
   - 给了频率 `f` 时，每个器件在 `f` 处的漏源白噪声和 1/f 噪声 PSD；
   - 对列出的波形输入，`inputs.G`/`inputs.C` = KCL 残差和电荷对该输入的导数，满足
     `(G + sC) dx = -(Gin + s Cin) du`。
+
+  `G`、`C`、`inputs.G` 和 `inputs.C` 都是 `ltv_noise.PackedMatrices`。哪些元素可能非零由拓扑决定，
+  所以每步只存这些位置的值（10 个节点的 ADC 级上，G 存 100 个里的 30 个，C 存 34 个）。`stack[k]`
+  取出某一步的稠密矩阵，`toarray()` 展开整个稠密数组。`LtvNoise` 和 `linear_response` 直接读打包
+  格式，结果和稠密格式逐位相同。在 38 万步的 ADC 上，这份记录从 637 MB 降到 319 MB，开着 linearize
+  的瞬态峰值从 1.6 GB 降到 0.9 GB。
 
   大信号轨迹不变。记录 `G`/`C` 的开销测不出来；器件噪声是每步每个器件多一次 BSIM 噪声调用（7.2 万步、
   21 个器件的 ADC 上约 1 s）。它取代了单独的线性化（那里约 2.7 s），而且是精确的线性化：电压不取整，
@@ -710,6 +716,20 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
     驱动的 rail 和 `transient_inputs` 里的栅极。所以 du(t0) 不为零时，`dc_start=True` 也和重跑一次瞬态
     一致。2026-11-30 之前，`node_inputs` 驱动的 rail 在直流求解时取的是 `bias` 里的值，第一步才跳到
     `u(t0)`。
+- 逐采样点记录器（`co_core::bsim_recording`）。原生 BSIM 的三条求解路径（固定步长、自适应
+  Gear2、SAR 续算）每接受一个采样点，就把它交给同一个 `Recording`。交过去的内容包括序号、
+  时间、状态、输入、积分系数、器件端电压和 I/G/Q/C，以及前两个采样点的电荷。记录什么由
+  `RecordSpec` 决定，与求解路径无关，所以每种记录器在每条路径上都能用：
+  - `DeviceHistory`：每个器件的端电流和端电荷；
+  - `TerminalSinks`：端电流（导通电流加积分器的电荷导数）的加权和。公开的 `branch_currents`
+    就用它，抽头表由 `bsim4.transient.native_terminal_sinks` 生成，不保存逐器件历史；
+  - `Linearization`：上面 `linearize=` 的记录。
+
+  记录按采样点序号写入、重写时覆盖，所以 SAR 续算回滚重解不需要特殊处理。Python 端由
+  `native_record_request` 生成 `record=` 请求，`assemble_native_bsim4_result` 把任一路径的记录
+  组装成结果。端电流和与由器件历史重建的结果逐位相同（BE、gear2、自适应都测过），SAR 续算
+  和冻结重放仍完全一致，功耗也一样。在 22 个器件、38 万步的 ADC 上，瞬态峰值从 2.06 GB 降到
+  0.58 GB（每步约 0.8 KB，主要是状态历史和结果本身）。
 - `max_step`、`max_retry_subdivisions`、`fallback_full_jacobian` 和
   `fallback_least_squares` 用于 switched
   transient 步的受控细分和有界 fallback 求解。

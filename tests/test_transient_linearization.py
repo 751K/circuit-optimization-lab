@@ -119,9 +119,7 @@ def test_from_transient_builds_channel_and_resistor_sources():
     assert np.all(np.isfinite(var)) and var[-1] > 0
 
 
-def test_linearize_needs_the_native_fixed_grid():
-    with pytest.raises(ValueError, match="fixed-grid"):
-        _run(linearize=True, adaptive=True, integration_method="gear2")
+def test_linearize_request_validation():
     with pytest.raises(ValueError, match="waveform inputs"):
         _run(linearize={"inputs": ["nope"]})
     with pytest.raises(ValueError, match="linearize must be"):
@@ -177,3 +175,39 @@ def test_linear_response_batch_and_validation():
     plain, _ = _run(linearize=True)
     with pytest.raises(ValueError, match="inputs"):
         linear_response(plain, {"w_in": np.ones(n)})
+
+
+def test_packed_record_equals_dense_through_every_kernel():
+    """The record is packed at its structural nonzeros; expanding it to dense
+    stacks changes no kernel's answer (bit for bit)."""
+    from circuitopt.ltv_noise import LtvNoise, PackedMatrices, linear_response
+
+    res, spec = _run(linearize={"noise_frequency": 1e3, "inputs": ["w_in"]})
+    lin = res["linearization"]
+    assert isinstance(lin["G"], PackedMatrices) and isinstance(lin["inputs"]["C"], PackedMatrices)
+    G = lin["G"].toarray()
+    np.testing.assert_array_equal(lin["G"][7], G[7])
+    np.testing.assert_array_equal(lin["G"][3:9].toarray(), G[3:9])
+    np.testing.assert_array_equal(PackedMatrices.from_dense(G).toarray(), G)
+
+    dense = {**lin, "G": G, "C": lin["C"].toarray(),
+             "inputs": {**lin["inputs"], "G": lin["inputs"]["G"].toarray(),
+                        "C": lin["inputs"]["C"].toarray()}}
+    n = len(lin["t"])
+    du = {"w_in": (lin["t"] > 5e-9).astype(float)}
+    a = linear_response(res, du)["OUT"]
+    b = linear_response({**res, "linearization": dense}, du)["OUT"]
+    assert np.array_equal(a, b)
+
+    topo = spec.binding().topo
+    packed_sys = LtvNoise.from_transient(res, topo, flicker_devices=("M1",))
+    dense_sys = LtvNoise.from_transient({**res, "linearization": dense}, topo,
+                                        flicker_devices=("M1",))
+    terms = [(4e-9, -1.0), (18e-9, 1.0)]
+    assert packed_sys.components(terms, "OUT") == dense_sys.components(terms, "OUT")
+    assert np.array_equal(packed_sys.probe_variance(["OUT", "G"]),
+                          dense_sys.probe_variance(["OUT", "G"]))
+    mc_p = packed_sys.monte_carlo({"s": 18e-9}, ["OUT"], n_mc=64, seed=3)
+    mc_d = dense_sys.monte_carlo({"s": 18e-9}, ["OUT"], n_mc=64, seed=3)
+    assert np.array_equal(mc_p["OUT"]["s"], mc_d["OUT"]["s"])
+    assert n == G.shape[0] == len(lin["G"])

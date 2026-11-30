@@ -354,9 +354,9 @@ pub struct Trajectory {
     /// Row-major input waveforms: `n_roles * expanded_grid_len`.
     pub inputs: Vec<f64>,
     pub states: Vec<Vec<f64>>,
-    /// Sample-major, then device-major terminal currents and charges.
-    pub device_currents: Vec<[f64; 4]>,
-    pub device_charges: Vec<[f64; 4]>,
+    /// The recorders the caller's [`bsim_transient::RecordSpec`] asked for,
+    /// one row per expanded-grid sample.
+    pub recording: bsim_transient::Recording,
     pub failures: usize,
     pub first_failure: Option<usize>,
 }
@@ -408,6 +408,7 @@ pub fn run_conversion<E: Evaluator>(
     grid: &ExpandedGrid,
     vin: f64,
     record_trajectory: bool,
+    record: &bsim_transient::RecordSpec,
 ) -> Option<Conversion> {
     let n_bits = cfg.n_bits;
     let n_rows = cfg.roles.len();
@@ -426,25 +427,19 @@ pub fn run_conversion<E: Evaluator>(
                 expanded.to_bits() == requested.to_bits() && grid.requested_index[index] == index
             });
 
-    let options = bsim_transient::Options {
-        record_device_history: record_trajectory,
-        ..cfg.newton
-    };
+    let options = cfg.newton;
     let mut states = vec![vec![0.0; circuit.size]; exp_n];
     states[0].copy_from_slice(v0);
     let mut workspace = bsim_transient::FixedGridWorkspace::new(circuit, devices);
+    // Only a recorded trajectory records; re-solved samples around each
+    // decision overwrite their rows.
+    if record_trajectory {
+        if record.validate(devices.len(), n_rows).is_err() {
+            return None;
+        }
+        workspace.recording = bsim_transient::Recording::new(record, circuit, devices, exp_n);
+    }
     let mut profile = bsim_transient::Profile::default();
-    let history_len = exp_n.saturating_mul(devices.len());
-    let mut device_currents = if record_trajectory {
-        vec![[0.0; 4]; history_len]
-    } else {
-        Vec::new()
-    };
-    let mut device_charges = if record_trajectory {
-        vec![[0.0; 4]; history_len]
-    } else {
-        Vec::new()
-    };
 
     // Sample 0 of the first trial's stimulus. Every trial agrees there, so the
     // initial evaluation is shared by the whole conversion.
@@ -464,14 +459,14 @@ pub fn run_conversion<E: Evaluator>(
     }
     let initial_inputs = Waveforms::new(&flat, n_rows, exp_n)?.sample(0)?;
     let mut carry = bsim_transient::begin_fixed_grid(
+        circuit,
         devices,
         evaluator,
         &mut workspace,
+        grid.times[0],
         v0,
         &initial_inputs,
         options,
-        &mut device_currents,
-        &mut device_charges,
         &mut profile,
     )?;
 
@@ -513,8 +508,6 @@ pub fn run_conversion<E: Evaluator>(
                 options,
                 solved_upto + 1..resume_at + 1,
                 &mut carry,
-                &mut device_currents,
-                &mut device_charges,
                 &mut profile,
             )
         {
@@ -537,8 +530,6 @@ pub fn run_conversion<E: Evaluator>(
                     options,
                     resume_at + 1..upper + 1,
                     &mut carry,
-                    &mut device_currents,
-                    &mut device_charges,
                     &mut profile,
                 )
             {
@@ -606,8 +597,6 @@ pub fn run_conversion<E: Evaluator>(
                 options,
                 solved_upto + 1..exp_n,
                 &mut carry,
-                &mut device_currents,
-                &mut device_charges,
                 &mut profile,
             )
         {
@@ -616,8 +605,11 @@ pub fn run_conversion<E: Evaluator>(
         Some(Trajectory {
             inputs: flat,
             states,
-            device_currents,
-            device_charges,
+            recording: {
+                let mut recording = std::mem::take(&mut workspace.recording);
+                bsim_transient::Recorder::finish(&mut recording, exp_n);
+                recording
+            },
             failures: carry.failures(),
             first_failure: carry.first_failure(),
         })
@@ -676,7 +668,6 @@ mod tests {
                 voltage_tolerance: 1.0e-8,
                 step_limit: 0.25,
                 gmin: 1.0e-12,
-                record_device_history: false,
                 profile: false,
             },
         };
