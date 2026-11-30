@@ -141,6 +141,22 @@ PSS_OPTIONS = (
     _opt("adaptive_freeze_factor", cast=_float, schema=POSITIVE_NUMBER),
 ) + ADAPTIVE_OPTIONS
 
+TRANSIENT_NOISE = {
+    "type": "object",
+    "description": "Transient noise: device/resistor noise currents frozen at the DC op.",
+    "properties": {
+        "fmax": POSITIVE_NUMBER,
+        "fmin": POSITIVE_NUMBER,
+        "seed": {"type": ["integer", "null"], "minimum": 0},
+        "scale": {"type": "number", "minimum": 0.0},
+        "sources": {"type": "array", "items": {"type": "string"}},
+        "points_per_decade": {"type": "integer", "minimum": 4},
+        "return_currents": {"type": "boolean"},
+    },
+    "required": ["fmax"],
+    "additionalProperties": False,
+}
+
 TRANSIENT_OPTIONS = (
     _opt("tgrid", forward=False, schema=TIME_GRID),
     _opt("periodic", forward=False, schema=PERIODIC),
@@ -179,6 +195,7 @@ TRANSIENT_OPTIONS = (
          schema={"type": "boolean"}, aliases=("gear2_be_fallback",)),
     _opt("cap_mode", schema=CAP_MODE),
     _opt("cap_mode_id", cast=_int, schema={"type": "integer", "minimum": 0, "maximum": 1}),
+    _opt("noise", cast=_dict, schema=TRANSIENT_NOISE),
 ) + ADAPTIVE_OPTIONS
 
 PAC_OPTIONS = (

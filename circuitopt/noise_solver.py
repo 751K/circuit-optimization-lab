@@ -24,6 +24,7 @@ Ground-truth check (Cadence Spectre, afe_gt/tb_noise.raw/noiseAnal.noise):
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
@@ -91,18 +92,92 @@ def device_psd(W, L, Vs, Vd, Vg, freqs, corner=None, nf=1, model_type=None,
     return S_th + S_fl_1 / freqs, S_th, S_fl_1
 
 
-def noise_analysis(sizes: Mapping[str, tuple[float, float]],
-                   bias: Mapping[str, float], freqs: np.ndarray,
-                   corner: str | Mapping[str, Any] | None = None,
-                   x0_guess: Any = None, topo: Any = None,
-                   nf: int | Mapping[str, int] | None = None,
-                   ac_result: dict | None = None,
-                   model_types: Mapping[str, str] | None = None,
-                   device_kwargs: Mapping[str, Mapping[str, Any]] | None = None,
-                   *, binding: CircuitBinding | None = None) -> dict | None:
-    """binding: optional :class:`CircuitBinding` supplying defaults for
-    topo/nf/corner/model_types/device_kwargs/x0_guess; explicit non-None kwargs
-    override it (binding=None reproduces the legacy path exactly)."""
+@dataclass(frozen=True)
+class NoiseSource:
+    """One uncorrelated group of small-signal noise currents.
+
+    ``ports`` lists ``(p, q)`` node-name pairs; port ``k`` carries a noise
+    current flowing from ``p`` to ``q`` (into ``q``). A fixed node (rail, AC
+    ground) is ``None``. ``psd`` is the one-sided cross-spectral density of the
+    port currents, shape ``(F, k, k)`` in A^2/Hz: a channel or resistor is one
+    port with a 1x1 matrix, a terminal-noise compact model is up to three
+    correlated ports (drain, gate, source) each injected from ground.
+    ``components`` holds named parts of ``psd`` (``white``/``flicker``) when the
+    model reports them; ``split`` keeps the legacy ``(S_th, S_fl_1Hz)`` pair of a
+    channel source.
+    """
+    name: str
+    kind: str                       # "channel" | "terminal" | "resistor"
+    ports: tuple
+    psd: np.ndarray
+    components: Mapping[str, np.ndarray] | None = None
+    split: tuple | None = None
+
+
+def _node_name(plan, term):
+    return plan.solved[term[1]] if term[0] == "n" else None
+
+
+def _native_terminal_noise(dev_inst, bpts, freqs):
+    """Batched BSIM4 terminal-noise matrices ``(total, flicker)`` or ``None``."""
+    if not (dev_inst and bpts and all(
+        getattr(dev_inst[name], "HAS_TERMINAL_NOISE", False)
+        and callable(getattr(dev_inst[name], "create_native_solver_handle", None))
+        for name in bpts
+    )):
+        return None
+    from .compact_models.bsim4 import NativeBsim4Backend
+
+    native_handles = []
+    try:
+        native_handles = [
+            dev_inst[name].create_native_solver_handle() for name in bpts
+        ]
+        terminals = np.asarray([
+            (Vd, Vg, Vs, float(getattr(dev_inst[name], "vb", 0.0)))
+            for name, (Vs, Vd, Vg) in bpts.items()
+        ], dtype=float)
+        NativeBsim4Backend.evaluate_batch(native_handles, terminals)
+        # Contiguous, not merely float64: a strided caller array (an ngspice
+        # frequency column, say) would otherwise be rejected by the batch ABI
+        # and silently demote this to the scalar terminal-noise path.
+        return NativeBsim4Backend.noise_batch(
+            native_handles, np.ascontiguousarray(freqs, dtype=float))
+    except Exception as exc:
+        diagnostics.note(
+            "model.terminal_noise_batch_fallback", exc,
+            detail="BSIM4 noise batch unavailable; using scalar terminal noise",
+        )
+        return None
+    finally:
+        for handle in native_handles:
+            handle.close()
+
+
+def _scalar_terminal_noise(name, dev, bias_point, freqs):
+    """Per-frequency terminal-noise matrices: total plus named components."""
+    Vs, Vd, Vg = bias_point
+    total = np.zeros((len(freqs), 4, 4), dtype=complex)
+    parts = {"white": None, "flicker": None}
+    for fi, frequency in enumerate(freqs):
+        try:
+            noise = dev.get_terminal_noise(Vs, Vd, Vg, float(frequency))
+        except Exception as exc:
+            raise ModelEvaluationError(
+                name, "terminal-noise evaluation", exc) from exc
+        total[fi] = noise.spectral_density
+        for component_name in parts:
+            matrix = noise.components.get(component_name)
+            if matrix is None:
+                continue
+            if parts[component_name] is None:
+                parts[component_name] = np.zeros_like(total)
+            parts[component_name][fi] = matrix
+    return total, {k: v for k, v in parts.items() if v is not None}
+
+
+def _noise_context(sizes, bias, freqs, *, corner, x0_guess, topo, nf, ac_result,
+                   model_types, device_kwargs, binding):
     topo, nf, corner, model_types, device_kwargs, x0_guess = resolve_binding(
         binding, topo=topo, nf=nf, corner=corner, model_types=model_types,
         device_kwargs=device_kwargs, x0_guess=x0_guess)
@@ -119,10 +194,7 @@ def noise_analysis(sizes: Mapping[str, tuple[float, float]],
     if ac is None:
         return None
     dc = ac["dc_op"]
-    ss = ac["ss"]
-    Hmag = ac["gains"]                      # |vop-von|/vin_diff at each freq
     plan = CompiledTopology(topo, bias)
-
     # per-device bias (Vs,Vd,Vg) + AC terminals — DERIVED from the topology.
     # Noise: inputs carry no signal -> M7/M8 gates are AC ground (drive={}),
     # so the Y matrix equals the AC Y. Only the RHS (injected noise) differs.
@@ -135,151 +207,146 @@ def noise_analysis(sizes: Mapping[str, tuple[float, float]],
             sizes, nf=nf, corner=corner, topo=topo,
             model_types=model_types, device_kwargs=device_kwargs,
         )
-    ac_caps = plan.ac_capacitors()
-    ac_res = plan.ac_resistors()
-    ac_vccs = plan.ac_vccs()
-    inj = {name: (d, s) for name, d, g, s in devs}   # drain/source for noise injection
+    return {"ac": ac, "dc": dc, "plan": plan, "bpts": bpts, "devs": devs,
+            "dev_inst": dev_inst, "topo": topo, "nf": nf, "corner": corner,
+            "model_types": model_types, "device_kwargs": device_kwargs}
 
-    # per-device noise PSD
-    psd = {}
-    psd_split = {}
-    for name in bpts:
-        if getattr(dev_inst[name], "HAS_TERMINAL_NOISE", False):
-            psd[name] = None
-            psd_split[name] = None
+
+def _collect_sources(ctx, sizes, freqs):
+    """Every device-channel, terminal-noise and resistor source at the DC op."""
+    plan, bpts, devs, dev_inst = ctx["plan"], ctx["bpts"], ctx["devs"], ctx["dev_inst"]
+    corner, nf = ctx["corner"], ctx["nf"]
+    model_types, device_kwargs = ctx["model_types"], ctx["device_kwargs"]
+    terms = {name: (d, g, s) for name, d, g, s in devs}
+    native = _native_terminal_noise(dev_inst, bpts, freqs)
+    sources = []
+    for device_index, name in enumerate(bpts):
+        dev = dev_inst[name]
+        d, g, s = terms[name]
+        if getattr(dev, "HAS_TERMINAL_NOISE", False):
+            if native is not None:
+                total = native[0][device_index]
+                flicker = native[1][device_index]
+                components = {"white": total - flicker, "flicker": flicker}
+            else:
+                total, components = _scalar_terminal_noise(
+                    name, dev, bpts[name], freqs)
+            # Terminal order is (d, g, s, b). A fixed terminal (rail, AC ground,
+            # the bulk) cannot move, so its row/column contributes nothing.
+            keep = [k for k, term in enumerate((d, g, s)) if term[0] == "n"]
+            ports = tuple((None, _node_name(plan, (d, g, s)[k])) for k in keep)
+            sel = np.ix_(range(len(freqs)), keep, keep)
+            sources.append(NoiseSource(
+                name, "terminal", ports, np.asarray(total)[sel],
+                {key: np.asarray(m)[sel] for key, m in components.items()}))
             continue
         W, L = sizes[name]
         Vs, Vd, Vg = bpts[name]
         S, S_th, S_fl1 = device_psd(
             W, L, Vs, Vd, Vg, freqs, corner=dev_corner(corner, name),
             nf=dev_nf(nf, name), model_type=(model_types or {}).get(name),
-            device_kwargs=(device_kwargs or {}).get(name),
-            dev_inst=dev_inst[name])
-        psd[name] = S
-        psd_split[name] = (S_th, S_fl1)
+            device_kwargs=(device_kwargs or {}).get(name), dev_inst=dev)
+        sources.append(NoiseSource(
+            name, "channel", ((_node_name(plan, d), _node_name(plan, s)),),
+            np.asarray(S, dtype=complex).reshape(-1, 1, 1),
+            split=(S_th, S_fl1)))
+    temperature = _resistor_noise_temperature(dev_inst)
+    for rname, a, b, R, _ in plan.ac_resistors():   # resistors: 4kT/R
+        S_th = 4.0 * _KB * temperature / R
+        sources.append(NoiseSource(
+            rname, "resistor", ((_node_name(plan, a), _node_name(plan, b)),),
+            np.full((len(freqs), 1, 1), S_th, dtype=complex)))
+    return sources
 
-    # ── 2/3. per-frequency: build Y, get transimpedance per device ──
-    out_psd = np.zeros(len(freqs))                       # total output V^2/Hz
-    dev_psd = {name: np.zeros(len(freqs)) for name in bpts}  # per-device output V^2/Hz
-    for rname, *_ in topo.resistors:                     # resistors are noise sources too
-        dev_psd[rname] = np.zeros(len(freqs))
-    ambient_temperature = _resistor_noise_temperature(dev_inst)
-    res_inj = [(rname, a, b, 4.0 * _KB * ambient_temperature / R)
-               for rname, a, b, R, _ in ac_res]  # (name, term_a, term_b, S_th)
-    sense = plan.output_sense(dtype=float)
 
-    native_noise = None
-    if (dev_inst and all(
-        getattr(dev_inst[name], "HAS_TERMINAL_NOISE", False)
-        and callable(getattr(dev_inst[name], "create_native_solver_handle", None))
-        for name in bpts
-    )):
-        from .compact_models.bsim4 import NativeBsim4Backend
+def noise_sources(sizes: Mapping[str, tuple[float, float]],
+                  bias: Mapping[str, float], freqs: np.ndarray,
+                  corner: str | Mapping[str, Any] | None = None,
+                  x0_guess: Any = None, topo: Any = None,
+                  nf: int | Mapping[str, int] | None = None,
+                  ac_result: dict | None = None,
+                  model_types: Mapping[str, str] | None = None,
+                  device_kwargs: Mapping[str, Mapping[str, Any]] | None = None,
+                  *, binding: CircuitBinding | None = None) -> dict | None:
+    """The circuit's noise sources at its DC operating point.
 
-        native_handles = []
-        try:
-            native_handles = [
-                dev_inst[name].create_native_solver_handle() for name in bpts
-            ]
-            terminals = np.asarray([
-                (Vd, Vg, Vs, float(getattr(dev_inst[name], "vb", 0.0)))
-                for name, (Vs, Vd, Vg) in bpts.items()
-            ], dtype=float)
-            NativeBsim4Backend.evaluate_batch(native_handles, terminals)
-            # Contiguous, not merely float64: a strided caller array (an ngspice
-            # frequency column, say) would otherwise be rejected by the batch ABI
-            # and silently demote this to the scalar terminal-noise path.
-            native_noise = NativeBsim4Backend.noise_batch(
-                native_handles, np.ascontiguousarray(freqs, dtype=float))
-        except Exception as exc:
-            diagnostics.note(
-                "model.terminal_noise_batch_fallback", exc,
-                detail="BSIM4 noise batch unavailable; using scalar terminal noise",
-            )
-            native_noise = None
-        finally:
-            for handle in native_handles:
-                handle.close()
+    Returns ``{"sources": [NoiseSource, ...], "dc": dc_op, "freqs": freqs}``
+    (``None`` if the DC solve fails). These are exactly the sources
+    :func:`noise_analysis` propagates; :mod:`circuitopt.transient_noise`
+    synthesizes time-domain currents from them.
+    """
+    freqs = np.asarray(freqs, dtype=float)
+    ctx = _noise_context(
+        sizes, bias, freqs, corner=corner, x0_guess=x0_guess, topo=topo, nf=nf,
+        ac_result=ac_result, model_types=model_types,
+        device_kwargs=device_kwargs, binding=binding)
+    if ctx is None:
+        return None
+    return {"sources": _collect_sources(ctx, sizes, freqs), "dc": ctx["dc"],
+            "freqs": freqs, "topo": ctx["topo"]}
 
+
+def noise_analysis(sizes: Mapping[str, tuple[float, float]],
+                   bias: Mapping[str, float], freqs: np.ndarray,
+                   corner: str | Mapping[str, Any] | None = None,
+                   x0_guess: Any = None, topo: Any = None,
+                   nf: int | Mapping[str, int] | None = None,
+                   ac_result: dict | None = None,
+                   model_types: Mapping[str, str] | None = None,
+                   device_kwargs: Mapping[str, Mapping[str, Any]] | None = None,
+                   *, binding: CircuitBinding | None = None) -> dict | None:
+    """binding: optional :class:`CircuitBinding` supplying defaults for
+    topo/nf/corner/model_types/device_kwargs/x0_guess; explicit non-None kwargs
+    override it (binding=None reproduces the legacy path exactly)."""
+    ctx = _noise_context(
+        sizes, bias, freqs, corner=corner, x0_guess=x0_guess, topo=topo, nf=nf,
+        ac_result=ac_result, model_types=model_types,
+        device_kwargs=device_kwargs, binding=binding)
+    if ctx is None:
+        return None
+    ac, dc, plan = ctx["ac"], ctx["dc"], ctx["plan"]
+    Hmag = ac["gains"]                      # |vop-von|/vin_diff at each freq
+    sources = _collect_sources(ctx, sizes, freqs)
+
+    # ── 2/3. transimpedance from every node to the output, then z S z^H ──
     from ._rust_lti import build_lti_problem, complex_array
 
     lti_problem = build_lti_problem(
-        plan, devs, dev_inst, bpts, ss, ac_caps, ac_res, ac_vccs)
+        plan, ctx["devs"], ctx["dev_inst"], ctx["bpts"], ac["ss"],
+        plan.ac_capacitors(), plan.ac_resistors(), plan.ac_vccs())
     tvec = complex_array(lti_problem.solve_transpose(
-        np.ascontiguousarray(freqs, dtype=float), sense))
+        np.ascontiguousarray(freqs, dtype=float), plan.output_sense(dtype=float)))
 
-    def transimpedance(term_d, term_s):
-        Z = np.zeros(len(freqs), dtype=complex)
-        if term_d[0] == "n":
-            Z += tvec[:, term_d[1]]
-        if term_s[0] == "n":
-            Z -= tvec[:, term_s[1]]
-        return Z
+    def port_gain(ports):
+        z = np.zeros((len(freqs), len(ports)), dtype=complex)
+        for k, (p, q) in enumerate(ports):
+            if q is not None:
+                z[:, k] += tvec[:, plan.idx[q]]
+            if p is not None:
+                z[:, k] -= tvec[:, plan.idx[p]]
+        return z
 
-    for device_index, name in enumerate(bpts):
-        d, s = inj[name]
-        dev = dev_inst[name]
-        if getattr(dev, "HAS_TERMINAL_NOISE", False):
-            terms = next(
-                (d0, g0, s0, ("v", 0.0))
-                for dev_name, d0, g0, s0 in devs
-                if dev_name == name
-            )
-            z = np.zeros((len(freqs), 4), dtype=complex)
-            for terminal_index, term in enumerate(terms):
-                if term[0] == "n":
-                    z[:, terminal_index] = tvec[:, term[1]]
-            if native_noise is not None:
-                total_matrix = native_noise[0][device_index]
-                flicker_matrix = native_noise[1][device_index]
-                white_matrix = total_matrix - flicker_matrix
-                def contribution(matrix):
-                    return np.maximum(
-                        np.real(np.einsum("fi,fij,fj->f", z, matrix, z.conj())),
-                        0.0,
-                    )
-                contrib = contribution(total_matrix)
-                white = contribution(white_matrix)
-                flicker = contribution(flicker_matrix)
-            else:
-                contrib = np.zeros(len(freqs))
-                white = np.zeros(len(freqs))
-                flicker = np.zeros(len(freqs))
-                Vs, Vd, Vg = bpts[name]
-                for fi, frequency in enumerate(freqs):
-                    try:
-                        noise = dev.get_terminal_noise(
-                            Vs, Vd, Vg, float(frequency))
-                    except Exception as exc:
-                        raise ModelEvaluationError(
-                            name, "terminal-noise evaluation", exc) from exc
-                    zi = z[fi]
-                    contrib[fi] = max(
-                        float(np.real(zi @ noise.spectral_density @ zi.conj())),
-                        0.0,
-                    )
-                    for component_name, target in (
-                        ("white", white),
-                        ("flicker", flicker),
-                    ):
-                        matrix = noise.components.get(component_name)
-                        if matrix is not None:
-                            target[fi] = max(
-                                float(np.real(zi @ matrix @ zi.conj())),
-                                0.0,
-                            )
-            psd_split[name] = {
-                "white_out_psd": white,
-                "flicker_out_psd": flicker,
+    def contribution(z, matrix):
+        return np.maximum(
+            np.real(np.einsum("fi,fij,fj->f", z, matrix, z.conj())), 0.0)
+
+    out_psd = np.zeros(len(freqs))                       # total output V^2/Hz
+    dev_psd = {}                                         # per-source output V^2/Hz
+    psd_split = {}
+    for src in sources:
+        z = port_gain(src.ports)
+        contrib = contribution(z, src.psd)
+        dev_psd[src.name] = contrib
+        out_psd += contrib
+        if src.kind == "channel":
+            psd_split[src.name] = src.split
+        elif src.kind == "terminal":
+            psd_split[src.name] = {
+                f"{key}_out_psd": (contribution(z, src.components[key])
+                                   if key in (src.components or {})
+                                   else np.zeros(len(freqs)))
+                for key in ("white", "flicker")
             }
-        else:
-            contrib = (np.abs(transimpedance(d, s)) ** 2) * psd[name]
-        dev_psd[name] = contrib
-        out_psd += contrib
-    for rname, ta, tb, S_th in res_inj:                  # resistor thermal noise 4kT/R
-        contrib = (np.abs(transimpedance(ta, tb)) ** 2) * S_th
-        dev_psd[rname] = contrib
-        out_psd += contrib
 
     # ── 4/5. integrate + input-refer ──
     result = {

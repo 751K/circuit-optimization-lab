@@ -681,6 +681,48 @@ PAC and PNoise reuse a PSS orbit, so all three must run at the same corner. When
 `pss` sets no corner, dispatch inherits the unique PAC/PNoise corner. A dependent
 analysis that requests a corner different from an already-built PSS is an error.
 
+#### Transient noise
+
+A `transient` block may carry a `noise` object. Every noise source the `noise`
+analysis uses — MOS channel noise (thermal + 1/f), the correlated drain/gate/source
+terminal noise of BSIM4 compact models, and 4kT/R of each resistor — is drawn as
+a Gaussian random current with the matching PSD and injected into the transient
+(the same idea as Spectre `tran noisefmax=` / ngspice `trnoise`). Correlated
+terminals of one device are drawn jointly; separate sources are independent.
+
+```json
+"transient": {"tstop": 1e-6, "n_points": 11, "integration_method": "gear2",
+              "noise": {"fmax": 5e10, "seed": 0}}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `fmax` | required | Highest noise frequency [Hz]. Noise is sampled every `1/(2*fmax)`, and the time grid is refined to that step (the caller's points are kept). |
+| `fmin` | `1/(tstop - tstart)` | Lowest noise frequency [Hz]; no noise is generated below it, which bounds the 1/f power. |
+| `seed` | random | Random seed. The seed actually used is reported in the result, so any run can be repeated. |
+| `scale` | `1.0` | Multiplier on every noise PSD. `0` gives a noiseless run on the same grid. |
+| `sources` | all | Only these devices/resistors make noise, e.g. `["M1"]` for a per-device breakdown. |
+| `points_per_decade` | `40` | Density of the log grid the PSDs are evaluated on before interpolation onto the FFT bins. |
+| `return_currents` | `false` | Also return the injected current waveforms. |
+
+The result gains `noise` with the seed, `dt`, `fmin`/`fmax`, the source list, the
+DC point the PSDs were taken at (`dc_op`) and `op_mismatch_V`, the largest gap
+between that point and the transient's own start; waveform-driven sources are
+held at their t0 value for it. A gap above 1 mV is logged through the solver
+diagnostics.
+
+Limits:
+
+- PSDs are frozen at the DC operating point. This is exact for small-signal
+  operation (an amplifier around its bias), as ngspice `trnoise` is, but noise
+  is not modulated by a large signal the way Spectre's bias-dependent transient
+  noise is. Use `pnoise` for switched/cyclostationary circuits.
+- Needs a fixed grid (`adaptive: false`); an adaptive step would skip noise samples.
+- Choose `fmax` well above the circuit bandwidth: the integrator damps noise
+  near `fmax` (backward Euler gives `kT/C * 2/(2 + dt/RC)` on an RC).
+- Spectral estimates (Welch) are only reliable a few bins above
+  `1/segment_length`; 1/f power below that leaks upward.
+
 #### PSS
 
 | Key | Default | Meaning |

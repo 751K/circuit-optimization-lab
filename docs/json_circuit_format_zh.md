@@ -639,6 +639,43 @@ PAC 与 PNoise 复用 PSS 轨道，因此三者必须运行在同一 corner。`p
 dispatch 会继承唯一的 PAC/PNoise corner；依赖分析请求的 corner 与已构建的 PSS 不同时
 直接报错，避免 typical/slow 混用。
 
+#### 瞬态噪声
+
+`transient` 块可以带一个 `noise` 对象。`noise` 分析用到的每个噪声源——MOS 沟道噪声
+（热噪声 + 1/f）、BSIM4 compact model 的漏/栅/源相关端口噪声、以及每个电阻的 4kT/R——
+都会按对应 PSD 生成高斯随机电流，注入到瞬态仿真中（与 Spectre 的 `tran noisefmax=`、
+ngspice 的 `trnoise` 思路相同）。同一器件的相关端口一起生成，不同噪声源之间相互独立。
+
+```json
+"transient": {"tstop": 1e-6, "n_points": 11, "integration_method": "gear2",
+              "noise": {"fmax": 5e10, "seed": 0}}
+```
+
+| 键 | 默认 | 含义 |
+| --- | --- | --- |
+| `fmax` | 必填 | 最高噪声频率 [Hz]。噪声每 `1/(2*fmax)` 采样一次，时间网格会细化到这个步长（用户给的时间点全部保留）。 |
+| `fmin` | `1/(tstop - tstart)` | 最低噪声频率 [Hz]；低于它不生成噪声，用来限制 1/f 噪声的总功率。 |
+| `seed` | 随机 | 随机种子。实际用到的 seed 会写进结果，任何一次运行都能复现。 |
+| `scale` | `1.0` | 所有噪声 PSD 的倍数。设为 `0` 得到同一网格上的无噪声参考结果。 |
+| `sources` | 全部 | 只让这些器件/电阻产生噪声，例如 `["M1"]`，用来逐器件拆分。 |
+| `points_per_decade` | `40` | 先在对数频率网格上计算 PSD、再插值到 FFT 频点，这是该网格每十倍频的点数。 |
+| `return_currents` | `false` | 同时返回注入的噪声电流波形。 |
+
+结果中会多一个 `noise` 条目：seed、`dt`、`fmin`/`fmax`、噪声源列表、计算 PSD 所用的
+直流工作点（`dc_op`），以及 `op_mismatch_V`——该工作点与瞬态自身起点之间的最大偏差。
+计算这个工作点时，波形驱动的源固定在 t0 时刻的值；偏差超过 1 mV 会记入求解器诊断日志。
+
+限制：
+
+- PSD 固定在直流工作点上。对小信号工作（放大器在偏置点附近）这是准确的，与 ngspice
+  `trnoise` 相同；但噪声不会像 Spectre 的偏置相关瞬态噪声那样随大信号调制。
+  开关/周期平稳电路请用 `pnoise`。
+- 需要固定时间网格（`adaptive: false`）；自适应步长会跳过噪声采样点。
+- `fmax` 要远高于电路带宽：积分器会衰减接近 `fmax` 的噪声（对 RC，backward Euler
+  给出 `kT/C * 2/(2 + dt/RC)`）。
+- 用 Welch 估计谱时，只有比 `1/分段长度` 高几个频点以上的结果才可靠；更低频的 1/f
+  功率会泄漏上来。
+
 #### PSS
 
 | 键 | 默认 | 含义 |

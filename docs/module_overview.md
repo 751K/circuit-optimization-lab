@@ -55,6 +55,7 @@ circuitopt/
                         seeding/continuation heuristics.
   noise_solver.py      Noise propagation and input-referred noise analysis.
   transient_solver.py  Time-domain transient solver.
+  transient_noise.py   Transient noise: random source currents injected into a transient.
   transient_profile.py Shared transient/chopper analysis counter slots.
   pss_solver.py        Transient-shooting periodic steady-state solver.
   pac_solver.py        Generic PSS-assisted PAC solver.
@@ -235,6 +236,7 @@ dc_solver.py           <- device_factory, topology
 ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_contract, topology
 noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
 transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
+transient_noise.py     <- diagnostics, device_factory, noise_solver, topology
 pss_solver.py          <- ac_mna, ac_solver, adaptive_config, device_factory, topology, transient_solver
 pac_solver.py          <- ac_mna, ac_solver, device_factory, topology, transient_solver
 pnoise_solver.py       <- ac_mna, device_factory, noise_solver, pac_solver, run_contract
@@ -511,6 +513,13 @@ mixes two different concerns:
 
 Performs noise propagation on the same topology-derived MNA system used by AC analysis. Each transistor drain-current noise source is injected between drain and source, propagated to the configured output, and divided by the signal gain to obtain input-referred noise.
 
+`noise_sources(...)` returns the same sources without propagating them: a list of
+`NoiseSource(name, kind, ports, psd)` where `ports` are `(p, q)` node pairs (fixed nodes
+are `None`) and `psd` is the one-sided cross-spectral matrix `(F, k, k)`. A channel or
+resistor is one port; a BSIM4 terminal-noise device is up to three correlated ports
+(drain/gate/source to ground). `noise_analysis` sums `z S z^H` over that list, and
+`transient_noise.py` synthesizes time-domain currents from it.
+
 The noise flow supports the same topology-derived terminal mapping and corner/mismatch parameter passing as the AC solver. In JSON dispatch, when AC and noise use the same frequency grid, noise reuses the prior AC `dc_op`, small-signal parameters, and gains instead of running DC/AC again; with different grids it still uses the AC `dc_op` as a warm seed.
 
 ### `chopper.py`
@@ -713,6 +722,12 @@ Solves the time-domain response of the topology-defined system using backward Eu
 - `current_inputs=[{"p": node_a, "q": node_b, "input": key}]` stamps a
   time-varying ideal current source flowing `p -> q`; the PMOS chopper helper uses
   this for charge-injection pulses.
+- `noise={"fmax": ..., "seed": ...}` turns on transient noise (`transient_noise.py`): every
+  `noise_sources` entry, evaluated at the DC point with waveform sources held at t0, is drawn
+  as a Gaussian current by FFT synthesis (correlated ports jointly), sampled every
+  `1/(2*fmax)`, and injected through `current_inputs`, so it works on the Rust OTFT, native
+  BSIM4 and ngspice backends alike. PSDs stay frozen at that point (ngspice `trnoise`
+  semantics, not Spectre's bias-dependent noise). See the JSON format doc for options.
 - `cap_mode` / `cap_mode_id` are per-call capacitance-operator overrides.
   Production paths only support `charge`/id 0 and `average`/id 1. `None` uses
   the module/environment default (`charge`), while chopper PSS passes the

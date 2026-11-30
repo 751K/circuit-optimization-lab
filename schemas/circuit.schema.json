@@ -616,6 +616,21 @@
         "gear2_be_fallback": {"type": "boolean"},
         "cap_mode": {"type": "string", "enum": ["charge", "q", "qstamp", "q-stamp", "average", "avg", "trapezoid", "trap"]},
         "cap_mode_id": {"type": "integer", "minimum": 0, "maximum": 1},
+        "noise": {
+          "type": "object",
+          "description": "Transient noise: device and resistor noise currents, PSDs frozen at the DC operating point, sampled every 1/(2*fmax).",
+          "properties": {
+            "fmax": {"$ref": "#/$defs/positiveNumber"},
+            "fmin": {"$ref": "#/$defs/positiveNumber"},
+            "seed": {"type": ["integer", "null"], "minimum": 0},
+            "scale": {"type": "number", "minimum": 0.0},
+            "sources": {"type": "array", "items": {"type": "string"}},
+            "points_per_decade": {"type": "integer", "minimum": 4},
+            "return_currents": {"type": "boolean"}
+          },
+          "required": ["fmax"],
+          "additionalProperties": false
+        },
         "adaptive": {"type": "boolean"},
         "adaptive_reltol": {"$ref": "#/$defs/positiveNumber"},
         "adaptive_vabstol": {"$ref": "#/$defs/positiveNumber"},

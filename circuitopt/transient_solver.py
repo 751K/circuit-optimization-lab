@@ -886,7 +886,8 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
               newton_error_fraction: float = 0.0, *,
               binding: CircuitBinding | None = None,
               mismatch: Mapping[str, float] | None = None,
-              gear2_be_fallback: bool | None = None) -> dict:
+              gear2_be_fallback: bool | None = None,
+              noise: Any = None) -> dict:
     """Backward-Euler (default) or gear2/BDF2 transient.
 
       be_rerun_on_step_failures : when a gear2 solve fails more than a tenth of
@@ -965,7 +966,20 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         model-card ngspice paths render the process-specific parameter
         (``delvto`` for FreePDK45, ``_delvto`` for TSMC28HPC+).
         ``None`` leaves every instance nominal.
+
+    noise : optional transient noise (see :mod:`circuitopt.transient_noise`),
+        a :class:`~circuitopt.transient_noise.TransientNoise` or a mapping such
+        as ``{"fmax": 1e9, "seed": 1}``. Every device and resistor noise source
+        of the small-signal ``noise`` analysis is drawn as a random current
+        (PSDs frozen at the DC operating point) and injected; the time grid is
+        refined to the noise sample step ``1/(2*fmax)``. The result gains a
+        ``noise`` entry with the seed, grid and sources used.
     """
+    if noise is not None:
+        call = dict(locals())
+        from .transient_noise import run_transient_noise
+
+        return run_transient_noise(call, transient)
     if gear2_be_fallback is not None:
         # The retired spelling named both the whole-run rerun and the per-step
         # order drop. A caller who still passes it means the rerun, so honour

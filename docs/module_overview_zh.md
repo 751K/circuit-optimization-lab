@@ -44,6 +44,7 @@ circuitopt/
   dc_solver.py         DC 求解 fallback（有界最小二乘）+ AFE 专用对称 DC seeding/续流启发式。
   noise_solver.py      噪声传播与等价输入噪声分析。
   transient_solver.py  时域瞬态求解器。
+  transient_noise.py   瞬态噪声：把随机噪声电流注入瞬态仿真。
   transient_profile.py 瞬态/chopper 求解器共享分析计数器槽位。
   pss_solver.py        基于 transient shooting 的 PSS 求解器。
   pac_solver.py        通用 PSS 辅助 PAC 求解器。
@@ -222,6 +223,7 @@ dc_solver.py           <- device_factory, topology
 ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_contract, topology
 noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
 transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
+transient_noise.py     <- diagnostics, device_factory, noise_solver, topology
 pss_solver.py          <- ac_mna, ac_solver, adaptive_config, device_factory, topology, transient_solver
 pac_solver.py          <- ac_mna, ac_solver, device_factory, topology, transient_solver
 pnoise_solver.py       <- ac_mna, device_factory, noise_solver, pac_solver, run_contract
@@ -475,6 +477,11 @@ DC 工作点求解支持代码——以前内嵌在 `ac_solver.py` 里，现在�
 
 在与 AC 分析相同的拓扑派生 MNA 系统上执行噪声传播。每个晶体管漏极电流噪声源注入到漏源之间，传播到配置的输出，并除以信号增益得到等价输入噪声。
 
+`noise_sources(...)` 返回同一组噪声源但不做传播：一个 `NoiseSource(name, kind, ports, psd)`
+列表，`ports` 是 `(p, q)` 节点对（固定节点记为 `None`），`psd` 是单边互谱矩阵 `(F, k, k)`。
+沟道噪声和电阻是单端口；BSIM4 端口噪声器件最多有三个相关端口（漏/栅/源对地）。
+`noise_analysis` 对这个列表累加 `z S z^H`，`transient_noise.py` 用它合成时域电流。
+
 噪声流程支持与 AC 求解器相同的拓扑派生端映射和 corner/mismatch 参数传递。
 当 JSON dispatch 中 AC 与 noise 使用同一频点网格时，noise 会直接复用前面
 AC 的 `dc_op`、小信号参数和增益，避免重复 DC/AC 求解；频点不同则至少复用
@@ -640,6 +647,11 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 - `node_inputs={node: input_key}` 在某个（rail）节点上驱动波形——用于前端 testbench，其激励在源节点注入并通过无源网络传播，而非直接驱动器件栅极。
 - `current_inputs=[{"p": node_a, "q": node_b, "input": key}]` stamp 一个时变
   理想电流源，方向为 `p -> q`；PMOS chopper helper 用它注入 charge-injection 脉冲。
+- `noise={"fmax": ..., "seed": ...}` 打开瞬态噪声（`transient_noise.py`）：每个
+  `noise_sources` 噪声源在直流工作点上取值（波形源固定在 t0 的值），用 FFT 合成高斯电流
+  （相关端口一起生成），每 `1/(2*fmax)` 采样一次，经 `current_inputs` 注入，因此 Rust OTFT、
+  原生 BSIM4 和 ngspice 三个后端都能用。PSD 固定在该工作点（与 ngspice `trnoise` 相同，
+  不是 Spectre 的偏置相关噪声）。选项见 JSON 格式文档。
 - `max_step`、`max_retry_subdivisions`、`fallback_full_jacobian` 和
   `fallback_least_squares` 用于 switched
   transient 步的受控细分和有界 fallback 求解。
