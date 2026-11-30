@@ -297,10 +297,13 @@ def render_devices(topo, sizes, bias, node_inputs, node, *, nf=None, model_types
             if dvt != 0.0:
                 line += f" delvto={dvt:.17g}"
         else:
+            params = adapter.instance_parameters(
+                polarity, width_um=float(W), length_um=float(L),
+                nf=dev_nf(nf, name), device_kwargs=kwargs)
             line = adapter.render_instance(
                 name=_element("X", name), d=node(d), g=gate, s=node(s), b=bulk,
                 model_type=model_type, width_um=float(W), length_um=float(L),
-                nf=dev_nf(nf, name), mismatch=dvt, mult=m)
+                nf=dev_nf(nf, name), mismatch=dvt, mult=m, params=params)
         lines.append(line)
     return lines, branch_vectors
 

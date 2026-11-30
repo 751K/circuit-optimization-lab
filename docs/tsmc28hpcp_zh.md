@@ -79,7 +79,8 @@ spba=115.715n spba1=117.043n dfm_flag=0 spmt=1.11111e+15 ...
 ```
 
 默认的 `"layout": "virtuoso"` 按 CDF 的规则为任意 W、L、`nf` 生成这些值。`"layout": "macro"` 保留
-macro 默认值，ngspice 对照网表（只写 w/l/nf）和模型报告都对应这种情况。Rust campaign 引擎会在每个候选尺寸上
+macro 默认值，模型报告对应这种情况。ngspice oracle 与原生后端使用同一套 `layout` 和 `instance`
+设置：生成的数值会写到它的器件实例行（以及特征化网表）里，因此两个引擎描述的是同一个器件。Rust campaign 引擎会在每个候选尺寸上
 重新生成这些值，所以尺寸扫描、工艺角和 Monte Carlo 用的都和标量路径相同。这套规则是从 TSMC N28 HPC+ 的原理图网表反推出来的：LDE 项的样本是核心和 ulvt 的
 `nch_mac`/`pch_mac`，L = 30 nm，nf = 1 到 40；面积和周长的样本还包括 L = 1 µm、nf 最多 220 的管子：
 
@@ -133,6 +134,12 @@ ngspice 只保留为独立 oracle。需要交叉核对时，显式使用
 `tsmc28hpcp_ngspice.nmos` / `tsmc28hpcp_ngspice.pmos`，或调用
 `circuitopt.ngspice_ac` 中的完整电路 helper。只有这条 oracle 路径需要
 `NGSPICE_BIN`。
+
+oracle 网表按 HSPICE 的定义重新声明了 `.func pwr(x,y)`，即 `sign(x)*|x|^y`。ngspice 内置的
+参数 `pwr()` 会丢掉符号（即使开启 `ngbehavior=hsa` 也一样），而 `pch_mac` 有一个 LOD 应力项
+（`steta002*pwr(kstress_vth002,1)`）的底数是负的。不加这个覆盖时，Virtuoso 版图的 PMOS 在
+ngspice 里 `eta0` 偏高 12%，对 2 µm / 50 nm 的管子约为 4 mV 的直流偏移。加上之后，NMOS 和
+PMOS 在 1 到 4 个 finger、两种 layout 下，原生后端与 ngspice 的差别都在 0.01 mV 以内。
 
 当前代码负责电路仿真和优化，不负责 Cadence library 导入、版图、DRC/LVS、PEX、
 可靠性检查或 tapeout sign-off；这些仍应使用官方 iPDK 与 foundry 认可的工具。

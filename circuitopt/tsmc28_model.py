@@ -26,6 +26,14 @@ from .toolchain import tsmc28_model_dir
 _MODEL_FILE = "cln28hpcp_1d8_elk_v1d0_2p2.l"
 
 
+_HSPICE_PWR = ".func pwr(x,y) '(x<0 ? -1 : 1)*pow(abs(x),y)'"
+
+
+def _param_text(params) -> str:
+    return "".join(f" {name}={float(value):.17g}"
+                   for name, value in sorted((params or {}).items()))
+
+
 class Tsmc28HpcpAdapter(NgspiceProcessAdapter):
     name = "TSMC28HPC+"
     model_prefix = "tsmc28hpcp_ngspice"
@@ -33,6 +41,7 @@ class Tsmc28HpcpAdapter(NgspiceProcessAdapter):
     default_corner = "tt"
     vdd = 0.9
     cache_namespace = "tsmc28hpcp"
+    cache_tag = "_hpwr"          # characterisation decks carry the HSPICE pwr()
     command_args = ("-D", "ngbehavior=hsa")
 
     def normalize_corner(self, corner) -> str:
@@ -55,7 +64,12 @@ class Tsmc28HpcpAdapter(NgspiceProcessAdapter):
         # dependency closure explicitly while leaving the model file untouched.
         path = self.model_path()
         sections = ("setup", self.normalize_corner(corner), "global", "total", "stat")
-        return [f'.lib "{path}" {section}' for section in sections]
+        # HSPICE defines pwr(x,y) = sign(x)*|x|^y; ngspice's parameter pwr()
+        # drops the sign, even with ngbehavior=hsa. The pch_mac LOD stress term
+        # steta002*pwr(kstress_vth002,1) has a negative base, so without this
+        # override ngspice's eta0 for a Virtuoso-layout PMOS is 12 % high
+        # (~4 mV of DC shift on a 2u/50n single-finger device).
+        return [_HSPICE_PWR] + [f'.lib "{path}" {section}' for section in sections]
 
     def deck_preamble(self, model_types, device_kwargs, device_names):
         self.validate_model_types(model_types, device_names)
@@ -70,25 +84,41 @@ class Tsmc28HpcpAdapter(NgspiceProcessAdapter):
         return polarity
 
     def render_instance(self, *, name, d, g, s, b, model_type, width_um,
-                        length_um, nf, mismatch=0.0, mult=1):
+                        length_um, nf, mismatch=0.0, mult=1, params=None):
         polarity = self._polarity(model_type)
         model = "nch_mac" if polarity == "nmos" else "pch_mac"
         line = (f"{name} {d} {g} {s} {b} {model} "
                 f"w={float(width_um):.17g}u l={float(length_um):.17g}u nf={int(nf)}")
+        line += _param_text(params)
         if int(mult) > 1:
             line += f" m={int(mult)}"
         if float(mismatch) != 0.0:
             line += f" _delvto={float(mismatch):.17g}"
         return line
 
+    def instance_parameters(self, polarity, *, width_um, length_um, nf,
+                            device_kwargs=None, corner=None):
+        """The native adapter's layout parameters as numbers (``layout`` defaults
+        to ``"virtuoso"`` exactly as for ``tsmc28hpcp.*``), so the oracle deck
+        and the native card describe the same device."""
+        from .pdk.tsmc28.library import load_tsmc28_core_library
+
+        kwargs = dict(device_kwargs or {})
+        return load_tsmc28_core_library().macro_parameters(
+            polarity, width_um=float(width_um), length_um=float(length_um),
+            nf=int(nf), corner=self.normalize_corner(corner or self.default_corner),
+            instance=kwargs.get("instance"),
+            layout=kwargs.get("layout", "virtuoso"))
+
     def characterization_preamble(self, corner, polarity, card_path):
         del polarity, card_path
         return self._library_lines(corner)
 
-    def characterization_instance(self, *, name, polarity, width_um, length_um, nf=1):
+    def characterization_instance(self, *, name, polarity, width_um, length_um, nf=1,
+                                  params=None):
         model = "nch_mac" if polarity == "nmos" else "pch_mac"
         return (f"{name} d g s b {model} w={float(width_um):.17g}u "
-                f"l={float(length_um):.17g}u nf={int(nf)}")
+                f"l={float(length_um):.17g}u nf={int(nf)}" + _param_text(params))
 
     def op_vector(self, instance_name: str, variable: str) -> str:
         # nch_mac/pch_mac name their selected BSIM4 instance ``main``.
@@ -115,11 +145,13 @@ class _Tsmc28CoreFet(NgspiceDevice):
 
     def __init__(self, W: float = 1.0, L: float = 0.03, NF: int = 1, *,
                  corner: str = "tt", vb: float = 0.0, temperature: float = 300.15,
-                 extract_w: float = None, **_ignored):
+                 extract_w: float = None, layout: str = "virtuoso",
+                 instance=None, **_ignored):
         corner = TSMC28HPCP_ADAPTER.normalize_corner(corner)
         self.CARD_PATH = TSMC28HPCP_ADAPTER.model_path()
         super().__init__(W=W, L=L, NF=NF, vb=vb, corner=corner,
-                         temperature=temperature, extract_w=extract_w)
+                         temperature=temperature, extract_w=extract_w,
+                         layout=layout, instance=instance)
 
 
 class Tsmc28Nfet(_Tsmc28CoreFet):

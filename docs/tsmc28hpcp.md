@@ -87,7 +87,9 @@ spba=115.715n spba1=117.043n dfm_flag=0 spmt=1.11111e+15 ...
 
 `"layout": "virtuoso"`, the default, generates these values the way the CDF
 does, for any W, L and `nf`. `"layout": "macro"` keeps the macro's defaults and
-is what the ngspice oracle deck (w/l/nf only) and the model report use. The
+is what the model report uses. The ngspice oracle honours the same `layout` and
+`instance` settings: it writes the generated values onto its instance lines (and
+into its characterisation decks), so both engines describe the same device. The
 Rust campaign engine regenerates the layout at every candidate geometry, so
 size sweeps, corners and Monte Carlo use the same values as the scalar path.
 The
@@ -155,6 +157,14 @@ ngspice remains available only as an independent oracle. Bind every MOS to
 `tsmc28hpcp_ngspice.nmos` / `tsmc28hpcp_ngspice.pmos`, or use the helpers in
 `circuitopt.ngspice_ac`, when an explicit comparison against ngspice is wanted.
 Set `NGSPICE_BIN` only for that oracle path.
+
+The oracle deck defines `.func pwr(x,y)` as HSPICE does, `sign(x)*|x|^y`.
+ngspice's built-in parameter `pwr()` drops the sign, even with
+`ngbehavior=hsa`, and `pch_mac` feeds a negative base into it in an LOD stress
+term (`steta002*pwr(kstress_vth002,1)`). Without the override a Virtuoso-layout
+PMOS gets a 12 % higher `eta0` in ngspice, about 4 mV of DC shift on a 2 µm /
+50 nm device. With it, native and ngspice agree to within 0.01 mV on NMOS and
+PMOS, from 1 to 4 fingers, for both layouts.
 
 This adapter covers circuit simulation and optimization. Cadence library setup,
 layout, DRC/LVS, extraction, reliability checks, and tapeout sign-off remain

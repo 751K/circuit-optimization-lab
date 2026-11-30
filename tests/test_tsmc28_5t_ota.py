@@ -159,3 +159,78 @@ def test_native_5t_ota_matches_ngspice_ac_and_noise():
     native_rms = np.sqrt(np.trapezoid(
         native_noise["out_psd"], oracle_noise["freq"]))
     assert native_rms == pytest.approx(oracle_noise["onoise_rms"], rel=0.02)
+
+
+def _single_device(polarity, nf, layout=None, instance=None):
+    from circuitopt.circuit_loader import circuit_from_dict
+
+    model = {"pdk": "tsmc28hpcp", "model": polarity, "section": "inherit", "bin": "auto"}
+    if layout:
+        model["layout"] = layout
+    if instance:
+        model["instance"] = instance
+    if polarity == "nmos":
+        device = {"name": "M1", "drain": "OUT", "gate": "GATE", "source": "GND"}
+        load, vg = ["RLOAD", "VDD", "OUT", 5e3], 0.5
+    else:
+        model["vb"] = 0.9
+        device = {"name": "M1", "drain": "OUT", "gate": "GATE", "source": "VDD"}
+        load, vg = ["RLOAD", "OUT", "GND", 5e3], 0.4
+    device.update({"W": 2.0, "L": 0.05, "NF": nf})
+    return circuit_from_dict({
+        "name": "t28_single", "solved": ["OUT"],
+        "rails": {"VDD": "VDD", "GND": 0.0, "GATE": "VG"},
+        "devices": [device], "models": {"M1": model},
+        "bias": {"VDD": 0.9, "VG": vg}, "outputs": ["OUT"],
+        "resistors": [load], "capacitors": [["CL", "OUT", "GND", 1e-13]],
+        "dc_guesses": [{"OUT": 0.45}]})
+
+
+@needs_oracle
+@pytest.mark.parametrize("polarity,nf,layout,instance", [
+    ("nmos", 4, None, None),
+    # Single-finger Virtuoso PMOS: the pch_mac LOD term with a negative pwr()
+    # base, which plain ngspice evaluated without its sign (+4.4 mV).
+    ("pmos", 1, None, None),
+    ("nmos", 2, "macro", {"sa": 2e-7, "sb": 2e-7}),
+])
+def test_ngspice_oracle_dc_matches_native_layout(polarity, nf, layout, instance):
+    """The oracle deck carries the same layout/instance parameters as the native
+    card (default Virtuoso LDE), so the two engines agree on the DC point."""
+    from circuitopt.ac_solver import ac_solve
+    from circuitopt.engine_crosscheck import ensure_oracle_registered
+    from circuitopt.transient_solver import transient
+
+    ensure_oracle_registered("tsmc28hpcp")
+    spec = _single_device(polarity, nf, layout, instance)
+    binding = spec.binding()
+    native = ac_solve(spec.sizes, spec.bias, np.array([1.0]),
+                      binding=binding)["dc_op"]["OUT"]
+    oracle_types = {name: kind.replace("tsmc28hpcp.", "tsmc28hpcp_ngspice.")
+                    for name, kind in binding.model_types.items()}
+    deck = transient(spec.sizes, spec.bias, np.linspace(0.0, 1e-9, 3),
+                     binding=binding, model_types=oracle_types)["nodes"]["OUT"][-1]
+    assert deck == pytest.approx(native, abs=1e-4)
+
+
+@needs_model
+def test_macro_parameters_follow_layout():
+    from circuitopt.pdk.tsmc28.library import load_tsmc28_core_library
+
+    lib = load_tsmc28_core_library()
+    assert lib.macro_parameters("pmos", width_um=2.0, length_um=0.05,
+                                layout="macro") == {}
+    virtuoso = lib.macro_parameters("pmos", width_um=2.0, length_um=0.05, nf=1)
+    # Every value is numeric, including the CDF's sapb expression.
+    assert virtuoso["sa"] == pytest.approx(75e-9)
+    assert isinstance(virtuoso["sapb"], float) and virtuoso["sapb"] > 0
+    override = lib.macro_parameters("nmos", width_um=1.0, length_um=0.1,
+                                    layout="macro", instance={"sa": 2e-7})
+    assert override == {"sa": pytest.approx(2e-7)}
+
+
+def test_oracle_preamble_redefines_pwr_with_hspice_sign():
+    from circuitopt.tsmc28_model import _HSPICE_PWR, _param_text
+
+    assert _HSPICE_PWR.startswith(".func pwr(x,y)")
+    assert _param_text({"sb": 1e-7, "sa": 2e-7}) == " sa=1.9999999999999999e-07 sb=9.9999999999999995e-08"

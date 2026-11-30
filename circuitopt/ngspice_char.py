@@ -148,8 +148,16 @@ def _adapter_cache_dir(adapter) -> str:
 
 
 # ── ngspice batch characterisation ─────────────────────────────────────────────
+def _params_suffix(params) -> str:
+    """Cache-key tag for extra instance parameters (empty -> legacy key)."""
+    if not params:
+        return ""
+    text = ";".join(f"{k}={float(v):.12g}" for k, v in sorted(params.items()))
+    return "_P" + hashlib.sha1(text.encode()).hexdigest()[:8]
+
+
 def _sweep_one_vsb(card_path, model_name, W, L, vb, vgs, vds, temp_c=27.0,
-                   *, polarity="nmos", corner="nom", adapter=None, nf=1):
+                   *, polarity="nmos", corner="nom", adapter=None, nf=1, params=None):
     """Run one 2-D ``dc`` sweep (Vgs inner, Vds outer) at a fixed bulk bias → op-vars.
 
     ``vgs``/``vds`` are the *signed* device-natural axes (NMOS 0→+hi, PMOS 0→−hi);
@@ -176,7 +184,8 @@ def _sweep_one_vsb(card_path, model_name, W, L, vb, vgs, vds, temp_c=27.0,
             title = f"* {adapter.name} char {model_name} W={W:g} L={L:g} nf={nf}"
             preamble = adapter.characterization_preamble(corner, polarity, card_path)
             instance = adapter.characterization_instance(
-                name=instance_name, polarity=polarity, width_um=W, length_um=L, nf=nf)
+                name=instance_name, polarity=polarity, width_um=W, length_um=L, nf=nf,
+                params=params)
             command_args = adapter.command_args
         deck = (title + "\n" + "\n".join(preamble) + "\n"
                 f".options temp={temp_c:g}\n"
@@ -206,7 +215,7 @@ def _sweep_one_vsb(card_path, model_name, W, L, vb, vgs, vds, temp_c=27.0,
 
 
 def characterize(card_path, model_name, polarity, W, L, corner, vdd=1.0,
-                 temp_c=27.0, *, adapter=None, nf=1) -> CharGrid:
+                 temp_c=27.0, *, adapter=None, nf=1, params=None) -> CharGrid:
     """Characterise one FreePDK45 FET into a cached :class:`CharGrid`.
 
     One ngspice ``dc`` sweep per Vsb slice; the slices stack into
@@ -216,7 +225,8 @@ def characterize(card_path, model_name, polarity, W, L, corner, vdd=1.0,
     vgs, vds, vsb = _default_grid(polarity, vdd)
     cache_dir = _adapter_cache_dir(adapter)
     os.makedirs(cache_dir, exist_ok=True)
-    suffix = f"_NF{int(nf)}" if adapter is not None else ""
+    suffix = (f"_NF{int(nf)}{adapter.cache_tag}" if adapter is not None
+              else "") + _params_suffix(params)
     cache = os.path.join(cache_dir,
                          _grid_key(model_name, W, L, corner, vgs, vds, vsb,
                                    temp_c, suffix=suffix) + ".npz")
@@ -234,7 +244,7 @@ def characterize(card_path, model_name, polarity, W, L, corner, vdd=1.0,
         vb = sb if polarity == "pmos" else -sb
         slc = _sweep_one_vsb(
             card_path, model_name, W, L, vb, vgs, vds, temp_c,
-            polarity=polarity, corner=corner, adapter=adapter, nf=nf)
+            polarity=polarity, corner=corner, adapter=adapter, nf=nf, params=params)
         for n in _OPVARS:
             stack[n].append(slc[n])
     data = {n: np.stack(stack[n], axis=0) for n in _OPVARS}   # (Vsb, Vds, Vgs)
@@ -260,14 +270,15 @@ def _noise_grid(polarity: str, vdd: float):
 
 
 def _noise_one(card_path, model_name, W, L, vgs, vds, vb, temp_c=27.0, *,
-               polarity="nmos", corner="nom", adapter=None, nf=1):
-    """One ngspice ``.noise`` at a bias → (S_thermal, S_flicker@1Hz) [A²/Hz].
+               polarity="nmos", corner="nom", adapter=None, nf=1, params=None):
+    """One ngspice ``.noise`` at a bias → (S_thermal, S_flicker@1Hz [A²/Hz], ef).
 
     An ideal drain source holds Vds so the device's drain-noise current flows
     through it; a 1 Ω CCVS mirrors that current to a node whose output-noise ASD
-    equals √S_id. Sweeping 1 Hz→100·Vdd·GHz and least-squares fitting
-    S_id(f)=A+B/f splits white channel noise (A) from the 1/f coefficient (B) —
-    all exact ngspice-C BSIM4 (tnoimod/fnoimod), ~0.2 % fit residual. ``temp_c``
+    equals √S_id. Sweeping 1 Hz→100 GHz and fitting S_id(f)=A+B/f**ef
+    (:func:`fit_drain_noise`) splits white channel noise (A) from the flicker
+    coefficient (B) and slope (ef) — all exact ngspice-C BSIM4 (tnoimod/fnoimod).
+    ``temp_c``
     sets the device temperature (°C)."""
     with tempfile.TemporaryDirectory() as td:
         out_txt = os.path.join(td, "out.txt")
@@ -281,7 +292,8 @@ def _noise_one(card_path, model_name, W, L, vgs, vds, vb, temp_c=27.0, *,
             title = f"* {adapter.name} noise {model_name}"
             preamble = adapter.characterization_preamble(corner, polarity, card_path)
             instance = adapter.characterization_instance(
-                name="xchar", polarity=polarity, width_um=W, length_um=L, nf=nf)
+                name="xchar", polarity=polarity, width_um=W, length_um=L, nf=nf,
+                params=params)
             command_args = adapter.command_args
         deck = (title + "\n" + "\n".join(preamble) + "\n"
                 f".options temp={temp_c:g}\n"
@@ -296,24 +308,55 @@ def _noise_one(card_path, model_name, W, L, vgs, vds, vb, temp_c=27.0, *,
                      extra_args=command_args)
         raw = np.loadtxt(out_txt)
     f, asd = raw[:, 0], raw[:, 1]            # onoise_spectrum is ASD [V/√Hz] = √S_id
-    s_id = asd ** 2
-    A, B = np.linalg.lstsq(np.column_stack([np.ones_like(f), 1.0 / f]), s_id,
-                           rcond=None)[0]
-    return max(float(A), 0.0), max(float(B), 0.0)
+    return fit_drain_noise(f, asd ** 2)
+
+
+_EF_GRID = np.round(np.arange(0.5, 1.5001, 0.005), 6)
+
+
+def fit_drain_noise(f, s_id):
+    """Fit ``S_id(f) = A + B / f**ef`` → ``(A, B, ef)``.
+
+    The fit minimises the RELATIVE error: ``S_id`` spans ~10 decades between 1 Hz
+    and the white floor, so an unweighted fit is decided by the lowest
+    frequencies alone and dumps any 1/f-slope mismatch into ``A`` (TSMC28's
+    ``ef≈0.88`` gave a white floor 10^4-10^5 too high). BSIM4's flicker slope is
+    ``ef``, not exactly 1, so it is fitted too (grid over 0.5..1.5, linear
+    least squares for ``A, B`` at each).
+    """
+    f = np.asarray(f, dtype=float)
+    s_id = np.asarray(s_id, dtype=float)
+    keep = (f > 0) & (s_id > 0) & np.isfinite(s_id)
+    f, s_id = f[keep], s_id[keep]
+    best = None
+    for ef in _EF_GRID:
+        basis = np.column_stack([np.ones_like(f), f ** -ef]) / s_id[:, None]
+        coef, *_ = np.linalg.lstsq(basis, np.ones_like(f), rcond=None)
+        coef = np.maximum(coef, 0.0)
+        resid = float(np.sum((basis @ coef - 1.0) ** 2))
+        if best is None or resid < best[0]:
+            best = (resid, float(coef[0]), float(coef[1]), float(ef))
+    return best[1], best[2], best[3]
+
+
+# v2: relative-error A + B/f**ef fit (the v1 "_noise.npz" fit was unweighted 1/f).
+_NOISE_CACHE_SUFFIX = "_noise_v2.npz"
 
 
 @dataclass(frozen=True)
 class NoiseGrid:
-    """(S_thermal, S_flicker@1Hz) on a coarse (Vsb, Vds, Vgs) grid [A²/Hz]."""
+    """(S_thermal, S_flicker@1Hz) [A²/Hz] and the flicker slope ``ef`` on a coarse
+    (Vsb, Vds, Vgs) grid: S_id(f) = S_thermal + S_flicker@1Hz / f**ef."""
     vgs: np.ndarray
     vds: np.ndarray
     vsb: np.ndarray
     s_thermal: np.ndarray
     s_flicker_1hz: np.ndarray
+    flicker_exponent: np.ndarray
 
 
 def characterize_noise(card_path, model_name, polarity, W, L, corner, vdd=1.0,
-                       temp_c=27.0, *, adapter=None, nf=1) -> NoiseGrid:
+                       temp_c=27.0, *, adapter=None, nf=1, params=None) -> NoiseGrid:
     """Characterise drain-noise (S_thermal, S_flicker@1Hz) over a coarse grid, cached.
 
     Exact ngspice-C BSIM4 noise per bias (:func:`_noise_one`); the grid is coarser
@@ -322,25 +365,37 @@ def characterize_noise(card_path, model_name, polarity, W, L, corner, vdd=1.0,
     vgs, vds, vsb = _noise_grid(polarity, vdd)
     cache_dir = _adapter_cache_dir(adapter)
     os.makedirs(cache_dir, exist_ok=True)
-    suffix = f"_NF{int(nf)}" if adapter is not None else ""
-    cache = os.path.join(
-        cache_dir,
-        _grid_key(model_name, W, L, corner, vgs, vds, vsb, temp_c,
-                  suffix=suffix) + "_noise.npz")
+    suffix = (f"_NF{int(nf)}{adapter.cache_tag}" if adapter is not None
+              else "") + _params_suffix(params)
+    key = _grid_key(model_name, W, L, corner, vgs, vds, vsb, temp_c, suffix=suffix)
+    cache = os.path.join(cache_dir, key + _NOISE_CACHE_SUFFIX)
     if os.path.exists(cache):
         d = np.load(cache)
-        return NoiseGrid(d["vgs"], d["vds"], d["vsb"], d["s_thermal"], d["s_flicker_1hz"])
+        return NoiseGrid(d["vgs"], d["vds"], d["vsb"], d["s_thermal"],
+                         d["s_flicker_1hz"], d["flicker_exponent"])
+    legacy = os.path.join(cache_dir, key + "_noise.npz")
+    if adapter is None and os.path.exists(legacy):
+        # FreePDK45 grids from the old unweighted A+B/f fit. Its cards have
+        # ef=1, where that fit was exact, and these grids are committed for
+        # machines without the cards, so they stay usable with ef=1. Adapter
+        # caches (TSMC28, ...) are not reused: their ef!=1 corrupted the fit.
+        d = np.load(legacy)
+        return NoiseGrid(d["vgs"], d["vds"], d["vsb"], d["s_thermal"],
+                         d["s_flicker_1hz"], np.ones_like(d["s_thermal"]))
     if not os.path.exists(card_path):
         raise RuntimeError(f"FreePDK45 card not found at {card_path}; set PDK_ROOT")
     sh = (len(vsb), len(vds), len(vgs))
     s_th = np.zeros(sh)
     s_fl = np.zeros(sh)
+    s_ef = np.ones(sh)
     for i, sb in enumerate(vsb):
         vb = -sb                                  # bulk = −Vsb (source at 0); sb signed
         for j, vd in enumerate(vds):
             for k, vg in enumerate(vgs):
-                s_th[i, j, k], s_fl[i, j, k] = _noise_one(
+                s_th[i, j, k], s_fl[i, j, k], s_ef[i, j, k] = _noise_one(
                     card_path, model_name, W, L, vg, vd, vb, temp_c,
-                    polarity=polarity, corner=corner, adapter=adapter, nf=nf)
-    np.savez(cache, vgs=vgs, vds=vds, vsb=vsb, s_thermal=s_th, s_flicker_1hz=s_fl)
-    return NoiseGrid(vgs, vds, vsb, s_th, s_fl)
+                    polarity=polarity, corner=corner, adapter=adapter, nf=nf,
+                    params=params)
+    np.savez(cache, vgs=vgs, vds=vds, vsb=vsb, s_thermal=s_th, s_flicker_1hz=s_fl,
+             flicker_exponent=s_ef)
+    return NoiseGrid(vgs, vds, vsb, s_th, s_fl, s_ef)

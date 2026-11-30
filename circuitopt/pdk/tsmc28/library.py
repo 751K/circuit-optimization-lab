@@ -436,6 +436,54 @@ class Tsmc28CoreLibrary:
 
         return self._card_cache.get_or_create(key, build)
 
+    def macro_parameters(
+        self,
+        polarity: str,
+        *,
+        width_um: float,
+        length_um: float,
+        nf: int = 1,
+        corner: str = "tt",
+        temperature_c: float = 27.0,
+        instance: Mapping[str, float | str] | None = None,
+        layout: str = "virtuoso",
+    ) -> dict[str, float]:
+        """Numeric macro parameters an instance line must pass for this layout.
+
+        The ``layout`` values (:func:`virtuoso_lde` for ``"virtuoso"``, none for
+        ``"macro"``) with the binding's ``instance`` overrides on top, each
+        evaluated in the macro's scope (``sapb`` is an expression of the macro's
+        own ``scale``/``spbvar``/``spavar``). This is what lets an external
+        simulator deck (the ngspice oracle) describe the same device the native
+        card does; ``w``/``l``/``nf`` are not included.
+        """
+        layout = normalize_layout(layout)
+        if layout == "macro" and not instance:
+            return {}                  # nothing to pass; no need to read the deck
+        polarity = _normalize_polarity(polarity)
+        corner = _normalize_corner(corner)
+        overrides = normalize_instance_overrides(
+            instance,
+            allowed=self._macro_parameter_names(polarity, corner, temperature_c),
+            error=Tsmc28ModelError,
+            where=_MACRO[polarity])
+        program = self._program(corner, temperature_c)
+        macro_name = _MACRO[polarity]
+        geometry = {"w": width_um * 1e-6, "l": length_um * 1e-6, "nf": int(nf),
+                    "multi": 1, "_delvto": 0.0}
+        try:
+            lde: dict[str, float | str] = {}
+            if layout == "virtuoso":
+                scale = program.instantiate(macro_name, geometry).scope.evaluate("scale")
+                lde = virtuoso_lde(width_um * 1e-6, length_um * 1e-6, int(nf), scale)
+            applied = {**lde, **dict(overrides)}
+            if not applied:
+                return {}
+            scope = program.instantiate(macro_name, {**geometry, **applied}).scope
+            return {name: float(scope.evaluate(name)) for name in applied}
+        except SpiceElaborationError as exc:
+            raise Tsmc28ModelError(str(exc)) from exc
+
     def _macro_parameter_names(self, polarity: str, corner: str,
                                temperature_c: float) -> tuple[str, ...]:
         program = self._program(corner, temperature_c)

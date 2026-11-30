@@ -12,6 +12,9 @@ def _inverter_spec(*, oracle=False):
     if oracle:
         import circuitopt.tsmc28_model  # noqa: F401 - registers oracle adapter
     prefix = "tsmc28hpcp_ngspice" if oracle else "tsmc28hpcp"
+    # The oracle render tests run against a one-line fake deck, which cannot
+    # elaborate the Virtuoso layout values; "macro" layout needs no deck.
+    layout = {"layout": "macro"} if oracle else {}
     return circuit_from_dict({
         "name": "tsmc28_inverter",
         "solved": ["OUT"],
@@ -24,9 +27,9 @@ def _inverter_spec(*, oracle=False):
         ],
         "models": {
             "MN": {"pdk": prefix, "model": "nmos",
-                   "section": "inherit", "bin": "auto"},
+                   "section": "inherit", "bin": "auto", **layout},
             "MP": {"pdk": prefix, "model": "pmos",
-                   "section": "inherit", "bin": "auto", "vb": 0.9},
+                   "section": "inherit", "bin": "auto", "vb": 0.9, **layout},
         },
         "bias": {"VDD": 0.9},
         "outputs": ["OUT"],
@@ -111,8 +114,9 @@ def test_device_multiplicity_renders_m_parameter(tmp_path, monkeypatch):
                 {"name": "MP", "drain": "OUT", "gate": "IN", "source": "VDD",
                  "W": 2.0, "L": 0.03, **({"M": 1} if with_m else {})},
             ],
-            "models": {"MN": {"pdk": "tsmc28hpcp_ngspice", "model": "nmos", "section": "inherit", "bin": "auto"},
-                       "MP": {"pdk": "tsmc28hpcp_ngspice", "model": "pmos", "section": "inherit", "bin": "auto", "vb": 0.9}},
+            # "macro": the fake deck cannot elaborate Virtuoso layout values.
+            "models": {"MN": {"pdk": "tsmc28hpcp_ngspice", "model": "nmos", "section": "inherit", "bin": "auto", "layout": "macro"},
+                       "MP": {"pdk": "tsmc28hpcp_ngspice", "model": "pmos", "section": "inherit", "bin": "auto", "vb": 0.9, "layout": "macro"}},
             "bias": {"VDD": 0.9}, "outputs": ["OUT"],
             "load_caps": [["OUT", "GND", 2e-15]],
             "transient_inputs": {"MN": "vin", "MP": "vin"},

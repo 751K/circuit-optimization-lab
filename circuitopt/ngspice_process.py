@@ -70,6 +70,9 @@ class NgspiceProcessAdapter(ABC):
                 f"mixed {self.name}/other-process ngspice analysis is not supported: "
                 + ", ".join(f"{k}={v}" for k, v in sorted(bad.items())))
 
+    #: Appended to characterisation cache keys; bump when the deck semantics change.
+    cache_tag = ""
+
     @abstractmethod
     def deck_preamble(self, model_types, device_kwargs, device_names) -> tuple[str, list[str]]:
         """Return ``(corner, model-card lines)`` for a complete circuit deck."""
@@ -77,12 +80,24 @@ class NgspiceProcessAdapter(ABC):
     @abstractmethod
     def render_instance(self, *, name: str, d: str, g: str, s: str, b: str,
                         model_type: str, width_um: float, length_um: float,
-                        nf: int, mismatch: float = 0.0, mult: int = 1) -> str:
+                        nf: int, mismatch: float = 0.0, mult: int = 1,
+                        params: Mapping[str, float] | None = None) -> str:
         """Render one four-terminal transistor instance.
 
         ``mult`` is the parallel-instance multiplicity (default 1 -> omitted, so an
         existing deck stays byte-identical); ``mult > 1`` appends ``m=<int>`` to fold
-        that many identical parallel instances into one line."""
+        that many identical parallel instances into one line. ``params`` are extra
+        numeric instance parameters from :meth:`instance_parameters`."""
+
+    def instance_parameters(self, polarity: str, *, width_um: float, length_um: float,
+                            nf: int, device_kwargs: Mapping[str, Any] | None = None,
+                            corner: str | None = None) -> dict[str, float]:
+        """Extra numeric instance parameters a binding implies (layout, overrides).
+
+        Default none. A process whose native model applies layout-dependent
+        parameters returns them here so the ngspice deck describes the same
+        device."""
+        return {}
 
     @abstractmethod
     def characterization_preamble(self, corner: str, polarity: str,
@@ -91,7 +106,8 @@ class NgspiceProcessAdapter(ABC):
 
     @abstractmethod
     def characterization_instance(self, *, name: str, polarity: str,
-                                  width_um: float, length_um: float, nf: int = 1) -> str:
+                                  width_um: float, length_um: float, nf: int = 1,
+                                  params: Mapping[str, float] | None = None) -> str:
         """One-device instance line using nodes ``d g s b``."""
 
     def op_vector(self, instance_name: str, variable: str) -> str:
