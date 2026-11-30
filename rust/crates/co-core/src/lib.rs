@@ -9,6 +9,7 @@ pub mod campaign;
 pub mod error;
 pub mod integrator;
 pub mod lti;
+pub mod ltv_noise;
 pub mod mna;
 pub mod otft;
 pub mod otft_campaign;

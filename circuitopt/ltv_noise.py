@@ -1,0 +1,159 @@
+"""Bias-modulated transient noise along a large-signal trajectory (LTV).
+
+:func:`circuitopt.transient_solver.transient` with ``noise=`` freezes every
+noise PSD at the t0 operating point (ngspice ``trnoise``). Switched circuits --
+a pixel reset, a sampled comparator, a switched-capacitor integrator -- need the
+noise to follow the bias: a switch's channel noise exists only while it is on,
+and the kT/C it leaves behind is frozen when it opens. This module does that as
+a linear time-varying small-signal problem, the same first-order approximation
+Spectre's transient noise and pnoise make:
+
+1. run the noiseless transient (any backend);
+2. linearize at every time point: ``G_k``, ``C_k`` and the noise sources' white
+   PSD ``S_w`` and flicker coefficient ``K`` (``S = K/f``) --
+   ``device.evaluate_batch(vs, vd, vg, noise_frequency=f)`` gives every device's
+   four-terminal G/C/noise along the trajectory in batched compiled calls;
+3. hand the stacks to :class:`LtvNoise`, which runs everything else in Rust
+   (``circuitopt_core.ltv_*``): per-step LU of ``C_k/h + G_k`` (backward Euler),
+   exact covariance propagation, exact per-step probe variances, and parallel
+   Monte Carlo.
+
+Flicker noise is a sum of Ornstein-Uhlenbeck processes (``per_decade`` time
+constants per decade between ``tau_min`` and ``tau_max``) scaled by
+``sqrt(K_k)``; it is 1/f between ``1/(2 pi tau_max)`` and ``1/(2 pi tau_min)``.
+
+Conventions: ``S_w`` is one-sided (A^2/Hz); a backward-Euler step of length
+``h`` draws variance ``S_w/(2h)``. Node voltages are the noise ``dv`` on the
+rows of ``G``/``C``; a source column of ``B`` is the current it injects (+1 into
+a node, -1 out of one).
+"""
+from __future__ import annotations
+
+from typing import Iterable, Mapping, Sequence
+
+import numpy as np
+
+
+def flicker_taus(tau_min: float = 1e-8, tau_max: float = 1.0,
+                 per_decade: int = 3) -> tuple[np.ndarray, float]:
+    """OU time constants for the 1/f synthesis and their ln-spacing ``dln``."""
+    n = int(round(np.log10(tau_max / tau_min) * per_decade)) + 1
+    taus = np.geomspace(tau_min, tau_max, n)
+    return taus, float(np.log(taus[1] / taus[0]))
+
+
+def _core():
+    import circuitopt_core
+
+    return circuitopt_core
+
+
+def _f64(x, ndim):
+    a = np.ascontiguousarray(x, dtype=float)
+    if a.ndim != ndim:
+        raise ValueError(f"expected a {ndim}-D array, got shape {a.shape}")
+    return a
+
+
+class LtvNoise:
+    """An LTV noise system: ``t`` (steps), ``G``/``C`` (steps x n x n), white
+    sources ``B`` (n x ns) with PSDs ``Sw`` (ns x steps), and optional flicker
+    sources ``Bf`` (n x nf) with coefficients ``K`` (nf x steps).
+
+    ``labels`` names the n rows so probes can be given as ``{node: weight}``.
+    Arrays are kept as C-contiguous float64 and passed to Rust without copies.
+    """
+
+    def __init__(self, t, G, C, B, Sw, *, Bf=None, K=None, labels: Sequence[str] | None = None,
+                 tau_min: float = 1e-8, tau_max: float = 1.0, per_decade: int = 3):
+        self.t = _f64(t, 1)
+        self.G = _f64(G, 3)
+        self.C = _f64(C, 3)
+        steps, n, _ = self.G.shape
+        self.B = _f64(np.reshape(B, (n, -1)), 2)
+        self.Sw = _f64(np.reshape(Sw, (self.B.shape[1], steps)), 2)
+        if Bf is None or K is None or np.size(K) == 0:
+            self.Bf, self.K = np.zeros((n, 0)), np.zeros((0, steps))
+        else:
+            self.Bf = _f64(np.reshape(Bf, (n, -1)), 2)
+            self.K = _f64(np.reshape(K, (self.Bf.shape[1], steps)), 2)
+        self.taus, self.dln = flicker_taus(tau_min, tau_max, per_decade)
+        self.labels = list(labels) if labels is not None else [str(i) for i in range(n)]
+        self.idx = {name: i for i, name in enumerate(self.labels)}
+        self.n, self.steps = n, steps
+
+    # -- helpers --------------------------------------------------------------
+    def _system(self):
+        return (self.t, self.G, self.C, self.B, self.Sw, self.Bf, self.K, self.taus, self.dln)
+
+    def step_index(self, time: float) -> int:
+        """Nearest time-grid index to ``time``."""
+        return int(np.argmin(np.abs(self.t - float(time))))
+
+    def probe_vector(self, probe) -> np.ndarray:
+        """``{node: weight}``, a node name, or an n-vector -> n-vector."""
+        if isinstance(probe, str):
+            probe = {probe: 1.0}
+        if isinstance(probe, Mapping):
+            e = np.zeros(self.n)
+            for node, w in probe.items():
+                e[self.idx[node]] += float(w)
+            return e
+        e = np.asarray(probe, dtype=float)
+        if e.shape != (self.n,):
+            raise ValueError(f"probe vector must have length {self.n}")
+        return e
+
+    def _coef(self, functionals: Sequence[Iterable[tuple[float, float]]]) -> np.ndarray:
+        coef = np.zeros((self.steps, len(functionals)))
+        for a, terms in enumerate(functionals):
+            for time, c in terms:
+                coef[self.step_index(time), a] += float(c)
+        return coef
+
+    # -- analyses ---------------------------------------------------------------
+    def functional_cov(self, functionals, probe, *, white: bool = True,
+                       flicker: bool = True) -> np.ndarray:
+        """Exact covariance of ``F_a = sum_i c_i * probe . dv(t_i)``.
+
+        ``functionals`` is a list of ``[(t_i, c_i), ...]``; a CDS difference is
+        ``[(t_rst, -1), (t_sig, +1)]``. Times snap to the nearest grid point.
+        """
+        return _core().ltv_functional_cov(
+            *self._system(), self._coef(functionals), self.probe_vector(probe),
+            white=white, flicker=flicker)
+
+    def variance(self, terms, probe, *, white: bool = True, flicker: bool = True) -> float:
+        """Variance of one functional (see :meth:`functional_cov`)."""
+        return float(self.functional_cov([terms], probe, white=white, flicker=flicker)[0, 0])
+
+    def components(self, terms, probe) -> tuple[float, float]:
+        """``(white, flicker)`` variance of one functional; they add."""
+        vw = self.variance(terms, probe, flicker=False)
+        vf = self.variance(terms, probe, white=False) if self.K.shape[0] else 0.0
+        return vw, vf
+
+    def probe_variance(self, probes, *, white: bool = True, flicker: bool = True) -> np.ndarray:
+        """Exact variance of each probe at every step: ``(steps, len(probes))``."""
+        rows = np.array([self.probe_vector(p) for p in probes]).reshape(-1, self.n)
+        return _core().ltv_probe_variance(*self._system(), np.ascontiguousarray(rows),
+                                          white=white, flicker=flicker)
+
+    def monte_carlo(self, sample_times: Mapping[str, float], probes, *, n_mc: int = 1000,
+                    seed: int = 1, white: bool = True, flicker: bool = True) -> dict:
+        """Sampled noise: ``{probe_key: {sample_name: (n_mc,) array}}``.
+
+        ``probes`` is a list of node names or a ``{key: {node: weight}}`` map.
+        Streams are seeded per chunk, so results depend only on ``seed``/``n_mc``.
+        """
+        if isinstance(probes, Mapping):
+            keys, rows = list(probes), [self.probe_vector(p) for p in probes.values()]
+        else:
+            keys, rows = list(probes), [self.probe_vector(p) for p in probes]
+        names = list(sample_times)
+        steps = [self.step_index(sample_times[k]) for k in names]
+        out = _core().ltv_monte_carlo(
+            *self._system(), steps, np.ascontiguousarray(np.array(rows).reshape(-1, self.n)),
+            int(n_mc), int(seed), white=white, flicker=flicker)
+        return {key: {name: out[i, p].copy() for i, name in enumerate(names)}
+                for p, key in enumerate(keys)}

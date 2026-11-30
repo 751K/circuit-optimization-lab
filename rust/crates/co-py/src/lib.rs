@@ -23,6 +23,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::missing_safety_doc)]
 
+mod ltv_noise;
 mod sar_campaign;
 mod silicon_campaign;
 
@@ -75,10 +76,14 @@ const OK: c_int = 0;
 /// is caught at the FFI boundary.
 const E_PANIC: c_int = 1;
 
-fn core_error(error: co_core::CoreError) -> PyErr {
+pub(crate) fn core_error(error: co_core::CoreError) -> PyErr {
     match error {
-        co_core::CoreError::Singular { .. } => PyRuntimeError::new_err(error.to_string()),
-        co_core::CoreError::InvalidTopology { .. } | co_core::CoreError::InvalidInput { .. } => {
+        co_core::CoreError::Singular { .. } | co_core::CoreError::LtvSingular(_) => {
+            PyRuntimeError::new_err(error.to_string())
+        }
+        co_core::CoreError::InvalidTopology { .. }
+        | co_core::CoreError::InvalidInput { .. }
+        | co_core::CoreError::LtvInput(_) => {
             PyValueError::new_err(error.to_string())
         }
     }
@@ -4101,6 +4106,9 @@ impl PyCompiledCampaign {
 fn circuitopt_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(engine_info, m)?)?;
+    m.add_function(wrap_pyfunction!(ltv_noise::ltv_functional_cov, m)?)?;
+    m.add_function(wrap_pyfunction!(ltv_noise::ltv_probe_variance, m)?)?;
+    m.add_function(wrap_pyfunction!(ltv_noise::ltv_monte_carlo, m)?)?;
     m.add_function(wrap_pyfunction!(integration_rows, m)?)?;
     m.add_function(wrap_pyfunction!(bsim4_eval_vp_address, m)?)?;
     m.add_class::<SerialDeviceEval>()?;
