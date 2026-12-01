@@ -1,6 +1,4 @@
 import math
-from contextlib import contextmanager
-from contextvars import ContextVar
 import numpy as np
 from scipy.optimize import fsolve
 
@@ -9,30 +7,9 @@ from . import diagnostics
 
 
 # The OTFT scalar device equations live in the compiled rust core
-# (``circuitopt_core.OtftModel``). Two bit-distinct modes exist: the production
-# path (``reference=False``, frozen against the golden corpus) and the
-# root-selection recovery oracle (``reference=True``) — the exact equations the
-# retired Python ``_impl`` kernels used to provide (libm-pow ``Vt`` square, the
-# finite-difference Jacobian Newton, and the finite-difference terminal
-# derivatives). ``otft_reference_mode`` selects the oracle through the
-# thread-local flag below; see ``docs/rust_core_rewrite_plan.md`` §4-D4.
-_OTFT_REFERENCE_ACTIVE = ContextVar("otft_reference_active", default=False)
+# (``circuitopt_core.OtftModel``, the condensed device used by DC/AC/noise) and,
+# for the transient engine, ``co_core::otft_va`` (the Verilog-A branch form).
 
-
-@contextmanager
-def otft_reference_mode():
-    """Temporarily select the compiled OTFT reference oracle for root recovery.
-
-    Inside the context, :meth:`PMOS_TFT._get_rust_model` returns
-    ``OtftModel(..., reference=True)`` — the compiled reproduction of the former
-    Python ``_impl`` scalar equations — so bifurcation-edge OTFT screens keep the
-    calibrated root choice under the rust engine.
-    """
-    token = _OTFT_REFERENCE_ACTIVE.set(True)
-    try:
-        yield
-    finally:
-        _OTFT_REFERENCE_ACTIVE.reset(token)
 
 class PMOS_TFT(TransistorModel):
     """
@@ -44,6 +21,10 @@ class PMOS_TFT(TransistorModel):
     Implements :class:`~device_model.TransistorModel` — the abstract interface
     consumed by all solvers in the stack.
     """
+
+    # Transient family: the shared native engine evaluates the Verilog-A
+    # branch equations directly (``co_core::otft_va``), internal nodes and all.
+    TRANSIENT_BACKEND = "otft_va"
 
     # Process/polarity identity — this model is the AT4000TG PMOS device
     # (``pmos_TFT`` in PDK/veriloga.va).  Carried for registry/introspection so
@@ -99,7 +80,6 @@ class PMOS_TFT(TransistorModel):
         self._op_cache = None     # last converged (Vs1, Vd1)
         self._op_key = None       # (Vs, Vd, Vg) it was solved at
         self._rust_model = None       # production OtftModel (reference=False)
-        self._rust_model_ref = None   # recovery oracle OtftModel (reference=True)
 
         self._precompute_constants()
 
@@ -365,22 +345,10 @@ class PMOS_TFT(TransistorModel):
             gate_leak_g=1.0 / self.R_cap2,
         )
 
-    def _get_rust_model(self):
-        """Return the compiled OTFT scalar model for the active mode.
-
-        Production (``reference=False``) unless ``otft_reference_mode`` is
-        active on this thread, in which case the reference recovery oracle
-        (``reference=True``) is returned. Both are cached per instance. ``rust``
-        is the sole engine in v2.0.0, so this always returns a model.
-        """
-        reference = _OTFT_REFERENCE_ACTIVE.get()
-        cached = self._rust_model_ref if reference else self._rust_model
-        if cached is not None:
-            return cached
-        import circuitopt_core
-
+    def otft_param_vector(self):
+        """The 16-scalar compiled-model parameter vector (``otft::Params``)."""
         params = self.get_otft_params()
-        values = [
+        return [
             params.Vfb, params.Vss, params.Lc, params.lambda_,
             params.contact_scale, params.channel_exponent,
             params.current_scale, params.inv_Rleak, params.two_over_pi,
@@ -388,12 +356,21 @@ class PMOS_TFT(TransistorModel):
             params.cap_cgs3_base, params.cap_cgd3_base, params.k1,
             params.gate_leak_g,
         ]
-        model = circuitopt_core.OtftModel(values, reference=reference)
-        if reference:
-            self._rust_model_ref = model
-        else:
-            self._rust_model = model
-        return model
+
+    def otft_noise_constants(self):
+        """``(temperature, CI, w, l)`` the Verilog-A noise statements read."""
+        return (float(self.temperature), float(self.CI), float(self.w),
+                float(self.l))
+
+    def _get_rust_model(self):
+        """Return the compiled OTFT scalar model (cached per instance)."""
+        if self._rust_model is not None:
+            return self._rust_model
+        import circuitopt_core
+
+        self._rust_model = circuitopt_core.OtftModel(
+            [float(x) for x in self.otft_param_vector()])
+        return self._rust_model
 
     def get_ss_params(self, Vs, Vd, Vg):
         """Terminal small-signal parameters at the given bias.

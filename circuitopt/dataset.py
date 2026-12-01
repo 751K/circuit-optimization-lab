@@ -281,8 +281,7 @@ def _run_transient_features(base_spec, binding, periodic, sizes, bias, corner_sh
     corner_kw = {} if corner_shift is None else {"corner": corner_shift}
     tr = transient(sizes, bias, ctx["tgrid"], binding=binding,
                    inputs=ctx["inputs"], node_inputs=ctx["node_inputs"],
-                   current_inputs=ctx["current_inputs"],
-                   signed_devices=ctx["signed_devices"], **corner_kw)
+                   current_inputs=ctx["current_inputs"], **corner_kw)
     return _transient_features(tr)
 
 
@@ -484,8 +483,17 @@ def _campaign_dataset_metrics(row, binding, sizes, topo, bias):
     if len(dc_op) != len(topo.solved):
         raise ValueError("compiled campaign returned an incomplete DC operating point")
     devices = binding.build(sizes)
-    power_uW = float(
-        source_power(topo, bias, dc_op, devices, {})["total_w"] * 1e6)
+    # A device without its own terminal currents (the Verilog-A OTFT) takes
+    # the campaign's, evaluated by the engine at its operating point with the
+    # internal nodes and gate leakage included -- the same rule as ac_solve.
+    currents = row.get("terminal_currents")
+    terminal_currents = (
+        {name: values for (name, *_), values in zip(topo.devices, currents)
+         if not getattr(devices[name], "HAS_TERMINAL_LINEARIZATION", False)}
+        if currents is not None and len(currents) == len(topo.devices) else None)
+    power_uW = float(source_power(
+        topo, bias, dc_op, devices, {},
+        terminal_currents=terminal_currents)["total_w"] * 1e6)
     return {
         "gain_dB": float(row["gain_dB"]),
         "gain_peak_dB": float(row["gain_peak_dB"]),

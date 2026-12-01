@@ -115,7 +115,7 @@ def test_fixed_grid_wrapper_returns_native_integration_coefficients(monkeypatch)
         "build_bsim4_problem",
         lambda *_args, **_kwargs: FakeProblem(),
     )
-    wrapper = SimpleNamespace(lease_native_solver_handle=FakeLease)
+    wrapper = SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=FakeLease)
     plan = SimpleNamespace(devices=[SimpleNamespace(name="M1")])
 
     result = rust_transient.solve_bsim4_rust(
@@ -173,7 +173,7 @@ def test_adaptive_wrapper_passes_final_load_tolerance(monkeypatch):
         "build_bsim4_problem",
         lambda *_args, **_kwargs: FakeProblem(),
     )
-    wrapper = SimpleNamespace(lease_native_solver_handle=FakeLease)
+    wrapper = SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=FakeLease)
     plan = SimpleNamespace(devices=[SimpleNamespace(name="M1")])
     config = SimpleNamespace(
         reltol=1e-4,
@@ -217,12 +217,12 @@ def test_wrapper_releases_partial_handle_batch_if_leasing_fails():
         def close():
             closed.append(True)
 
-    good = SimpleNamespace(lease_native_solver_handle=Lease)
+    good = SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=Lease)
 
     def fail():
         raise RuntimeError("lease failed")
 
-    bad = SimpleNamespace(lease_native_solver_handle=fail)
+    bad = SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=fail)
     plan = SimpleNamespace(
         devices=[
             SimpleNamespace(name="M1"),
@@ -266,7 +266,8 @@ def test_fast_dc_tries_valid_guesses_and_releases_handles(monkeypatch):
         def solve_dc(initial, inputs, **kwargs):
             calls.append(np.asarray(initial).copy())
             assert inputs.size == 0
-            assert kwargs["voltage_tolerance"] == 1e-10
+            # Convergence is the engine's own reltol/vabstol/iabstol test.
+            assert not {"voltage_tolerance", "reltol", "vabstol", "iabstol"} & kwargs.keys()
             if initial[0] == 0.0:
                 return False, initial, 2, 1e-3
             return True, np.asarray(initial) + 0.25, 3, 1e-12
@@ -281,7 +282,7 @@ def test_fast_dc_tries_valid_guesses_and_releases_handles(monkeypatch):
         n_aug=2,
     )
     devices = {
-        "M1": SimpleNamespace(lease_native_solver_handle=Lease),
+        "M1": SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=Lease),
     }
 
     result = rust_transient.solve_bsim4_dc_rust(
@@ -297,38 +298,6 @@ def test_fast_dc_tries_valid_guesses_and_releases_handles(monkeypatch):
     np.testing.assert_array_equal(result, [1.25, 2.25])
     assert len(calls) == 2
     assert closed == [True]
-
-
-def test_fast_dc_rejects_converged_result_with_loose_residual(monkeypatch):
-    from circuitopt.compact_models.bsim4 import rust_transient
-
-    class Lease:
-        device = SimpleNamespace(pointer=1)
-
-        @staticmethod
-        def close():
-            pass
-
-    class FakeProblem:
-        @staticmethod
-        def solve_dc(initial, _inputs, **_kwargs):
-            return True, initial, 1, 1e-6
-
-    monkeypatch.setattr(
-        rust_transient,
-        "build_bsim4_problem",
-        lambda *_args, **_kwargs: FakeProblem(),
-    )
-    plan = SimpleNamespace(
-        devices=[SimpleNamespace(name="M1")],
-        n_aug=1,
-    )
-    devices = {
-        "M1": SimpleNamespace(lease_native_solver_handle=Lease),
-    }
-
-    assert rust_transient.solve_bsim4_dc_rust(
-        plan, devices, [[0.5]], dc_tolerance=1e-10) is None
 
 
 @pytest.mark.parametrize("value", [-1.0, 1.1e-12, np.inf, np.nan])

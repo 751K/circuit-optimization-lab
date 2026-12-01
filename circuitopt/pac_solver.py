@@ -18,9 +18,9 @@ from .ac_mna import branch_incidence
 from .ac_solver import bw_from_gain, ac_solve
 from .device_factory import (
     apply_silicon_corner,
-    build_devices,
     resolve_binding,
 )
+from .run_contract import SimulationInvalid
 from .topology import Topology
 from .transient_solver import transient
 from . import diagnostics
@@ -234,35 +234,6 @@ def _freeze_kwargs(kwargs):
     return tuple((str(k), repr(v)) for k, v in sorted((kwargs or {}).items()))
 
 
-def _charge_linearized_caps(pss_result):
-    """True when the PSS trajectory came from charge/Q-style transient stamping."""
-    mode_id = pss_result.get("transient_cap_mode_id")
-    if mode_id is not None:
-        return int(mode_id) == 0
-    mode = str(pss_result.get("transient_cap_mode", "charge")).lower()
-    return mode in {"charge", "q", "qstamp", "q-stamp"}
-
-
-def _conversion_charge_caps(pss_result, internal_gate_states):
-    """Cap operator for the PAC/PNoise *conversion* (separate from the orbit's).
-
-    Cadence's PAC/PNoise linearizes the device's NON-conservative Verilog-A
-    operator ``I = C(V)*ddt(V)`` -- including the multi-variable
-    ``Cgss(Vs,Vg,Vd)`` cross-coupling (``dC/dVd*dVd``-type terms) -- NOT the
-    transient Q-stamp companion used to *integrate* the PSS orbit.  When
-    PMOS_TFT gate1 caps are present, fold the conversion with that operator
-    (``charge_caps=False``), mirroring :mod:`circuitopt.pnoise_solver` which already
-    does this for noise.  Verified on Cadence's own slow chopper orbit: the
-    ``C(V)*ddt(V)`` fold gives +0.05% vs the charge/Q collapse's -2.41% (the
-    collapse's wrong cross-coupling was the slow-corner -1.9% PAC residual).
-    Circuits without those caps keep the orbit's compiled charge fold --
-    for linear caps the row/col folds are identical anyway.
-    """
-    if internal_gate_states:
-        return False
-    return _charge_linearized_caps(pss_result)
-
-
 def _is_constant_wave(values, tol=1e-12):
     arr = np.asarray(values, float)
     if arr.size == 0:
@@ -280,43 +251,6 @@ def _drive_norm(input_drives, ac_drives):
     return float(max(abs(v) for v in vals) or 1.0)
 
 
-def _periodic_wave_derivatives(waves, period):
-    """Central periodic time derivative for uniformly sampled wave dictionaries."""
-    if not waves:
-        return {}
-    period = float(period)
-    first = next(iter(waves.values()))
-    n = len(first)
-    if n < 2 or period <= 0.0:
-        return {key: np.zeros_like(np.asarray(val, float)) for key, val in waves.items()}
-    dt = period / float(n)
-    return {
-        key: (np.roll(np.asarray(val, float), -1) -
-              np.roll(np.asarray(val, float), 1)) / (2.0 * dt)
-        for key, val in waves.items()
-    }
-
-
-def _has_gate1_dynamics(dev):
-    return (
-        hasattr(dev, "R_cap") and hasattr(dev, "R_cap2") and
-        callable(getattr(dev, "_gate1_dc", None)) and
-        float(getattr(dev, "R_cap", 0.0)) > 0.0 and
-        float(getattr(dev, "R_cap2", 0.0)) > 0.0
-    )
-
-
-def _resolve_gate1_instances(all_sizes, all_nf, corner, topo,
-                             model_types=None, device_kwargs=None):
-    dev_inst = build_devices(all_sizes, nf=all_nf, corner=corner, topo=topo,
-                             model_types=model_types, device_kwargs=device_kwargs)
-    internal_gate_states = any(
-        _has_gate1_dynamics(dev_inst.get(name))
-        for name, *_ in topo.devices
-    )
-    return internal_gate_states, dev_inst
-
-
 def _pac_hb_blocks(Gf, Cf, K, N, n, fundamental, *, charge_caps=False):
     """Dense HB conversion blocks (same compiled kernel as pnoise)."""
     from ._rust_periodic import hb_blocks
@@ -324,196 +258,123 @@ def _pac_hb_blocks(Gf, Cf, K, N, n, fundamental, *, charge_caps=False):
     return hb_blocks(Gf, Cf, K, fundamental, charge_caps)
 
 
-def _stamp_arrays(terms):
-    kind = np.empty(len(terms), dtype=np.int64)
-    ref = np.empty(len(terms), dtype=np.int64)
-    for pos, term in enumerate(terms):
-        kind[pos] = int(term[0])
-        ref[pos] = int(term[1])
-    return kind, ref
+def _engine_orbit_linearization(all_sizes, all_nf, tbias, pss_result, N, *,
+                                input_drive=None, noise=False):
+    """The engine's own small-signal record of the PSS orbit on ``N`` uniform
+    samples per period.
 
+    One period is re-run from the PSS ``x0`` on the orbit's own grid merged
+    with the uniform one (so every clock breakpoint the orbit resolved is kept)
+    with ``linearize`` on, and the record is read at the uniform samples. The
+    state is the circuit's nodes followed by every device's internal unknowns
+    (a Verilog-A OTFT's ``d1 s1 gate1`` and its ``ddt`` variables); branch
+    currents are left to the callers' bordered systems. Because a device's
+    ``C(V)*ddt(V)`` reaches the matrices through its explicit ``ddt``
+    unknowns, ``C`` is the derivative of the integrated charge and the
+    conversion is the charge (``d/dt(C x)``) form for every device family.
 
-def _otft_param_vector(params):
-    return [
-        params.Vfb, params.Vss, params.Lc, params.lambda_,
-        params.contact_scale, params.channel_exponent, params.current_scale,
-        params.inv_Rleak, params.two_over_pi, params.cap_cgs1,
-        params.cap_cgd1, params.cap_half_wl_ci, params.cap_cgs3_base,
-        params.cap_cgd3_base, params.k1, params.gate_leak_g,
-    ]
-
-
-def _fill_dense_linearization_batched(dense_g, dense_c, dense_info, dev_inst,
-                                      n_samples, orbit_value):
-    """Fill the orbit G/C tensors one sample per compiled-backend call.
-
-    Returns ``False`` when the device set cannot be batched (OTFT, a backend
-    without the batch entry point) or the batch fails, leaving ``dense_g`` and
-    ``dense_c`` for the caller's scalar loop to fill instead. Partial writes are
-    harmless here: the scalar loop assigns every ``[sample, position]`` slot.
+    Returns ``(Gt, Ct, gdrive, cdrive, n_internal, noise)``: ``(N, s, s)``
+    matrices, the ``(N, s)`` input couplings already weighted by
+    ``input_drive`` ``{waveform key: amplitude}``, and with ``noise`` the
+    per-device drain-source noise ``{"devices", "white",
+    "flicker_amplitude"}`` (the white PSD and the square root of the 1 Hz
+    flicker PSD, each cell-averaged; ``(devices, N)`` arrays), ``None``
+    otherwise.
     """
-    from ._device_batch import open_orbit_batch
-
-    batch = open_orbit_batch(
-        (dev for dev, *_rest in dense_info), n_samples=n_samples)
-    if batch is None:
-        return False
-    count = len(dense_info)
-    width = batch.samples_per_call
-    vs = np.empty((width, count))
-    vd = np.empty((width, count))
-    vg = np.empty((width, count))
-    try:
-        with batch:
-            for start in range(0, n_samples, width):
-                block = min(width, n_samples - start)
-                for offset in range(block):
-                    sample = start + offset
-                    for position, (_dev, d, g, s) in enumerate(dense_info):
-                        vs[offset, position] = orbit_value(s, sample)
-                        vd[offset, position] = orbit_value(d, sample)
-                        vg[offset, position] = orbit_value(g, sample)
-                _i, conductance, _q, capacitance = batch.evaluate(
-                    vs[:block], vd[:block], vg[:block])
-                dense_g[start:start + block] = conductance.reshape(
-                    block, count, 4, 4)
-                dense_c[start:start + block] = capacitance.reshape(
-                    block, count, 4, 4)
-    except Exception as exc:
-        # Re-run through the scalar adapter: it reports the offending device by
-        # name, which a batch status index cannot.
-        diagnostics.note(
-            "pac.dense_linearization_batch_fallback", exc,
-            detail="periodic orbit linearization batch failed; "
-                   "re-evaluating device by device",
-        )
-        return False
-    return True
-
-
-def _rust_pac_linearization(
-        all_sizes, all_nf, corner, topo, tbias, t_uniform, node_wave,
-        input_wave, node_inputs, drive_list, *, charge_caps,
-        internal_gate_states, dev_inst=None):
-    """Compile the periodic topology once and linearize the orbit in Rust."""
-    if (getattr(topo, "vccs", ()) or getattr(topo, "vcvs", ()) or
-            getattr(topo, "cccs", ()) or getattr(topo, "ccvs", ())):
-        raise NotImplementedError(
-            "Rust PAC orbit linearization does not yet support controlled sources")
-
-    N = len(t_uniform)
+    topo = pss_result["topology"]
     n = topo.n
-    idx = topo.idx
-    rails = topo.rail_values(tbias)
-    if dev_inst is None:
-        dev_inst = build_devices(all_sizes, nf=all_nf, corner=corner, topo=topo)
-    input_keys = tuple(input_wave)
-    input_index = {key: i for i, key in enumerate(input_keys)}
-    drive_index = {node: i for i, node in enumerate(drive_list)}
-    if any(key not in input_index for key in node_inputs.values()):
-        raise ValueError("periodic input wave is missing a topology input")
+    t_orbit = np.asarray(pss_result["t"], float)
+    period = float(pss_result.get("period", t_orbit[-1] - t_orbit[0]))
+    t0 = float(t_orbit[0])
+    h = period / N
+    # The record is the PSS orbit itself: the period is re-run from x0 on the
+    # orbit's own grid (a different grid would move a C(V)*ddt(V) circuit's
+    # orbit, whose edge charge depends on the steps taken).
+    grid = t_orbit[t_orbit <= t0 + period]
+    if grid[-1] < t0 + period:
+        grid = np.append(grid, t0 + period)
+    inputs = {
+        key: np.interp(grid, t_orbit, np.asarray(val, float))
+        for key, val in pss_result.get("inputs", {}).items()
+    }
+    keys = [key for key in (input_drive or {}) if key in inputs]
+    request = {"noise_frequency": 1.0 if noise else None}
+    if keys:
+        request["inputs"] = keys
+    tr = transient(
+        all_sizes, tbias, grid, topo=topo, nf=all_nf,
+        corner=pss_result.get("corner"),
+        model_types=pss_result.get("model_types"),
+        device_kwargs=pss_result.get("device_kwargs"),
+        V0=np.asarray(pss_result["x0"], float), inputs=inputs,
+        node_inputs=pss_result.get("node_inputs"),
+        current_inputs=pss_result.get("current_inputs"),
+        max_step=pss_result.get("transient_max_step"),
+        integration_method=pss_result.get("integration_method", "gear2"),
+        linearize=request,
+    )
+    if int(tr.get("nfail", 0)):
+        raise SimulationInvalid(
+            "not_converged", "periodic orbit re-run for the small-signal "
+            "record did not converge", analysis="pac")
+    lin = tr["linearization"]
+    tau = np.asarray(lin["t"], float)
+    # Sample m is the average of the record over its cell
+    # [t_m - h/2, t_m + h/2]: a device's ddt unknowns spike on a clock edge,
+    # which a point sample would alias. The record is piecewise linear between
+    # its samples, so each cell integral is exact; cell 0 wraps through the
+    # period end.
+    edges = t0 + (np.arange(1, N + 1) - 0.5) * h
+    j = np.clip(np.searchsorted(tau, edges, side="right") - 1, 0, len(tau) - 2)
+    span = tau[j + 1] - tau[j]
+    theta = (edges - tau[j]) / span
 
-    def value_term(node):
-        if node in idx:
-            return (0, idx[node], 0.0)
-        if node in node_inputs:
-            return (1, input_index[node_inputs[node]], 0.0)
-        return (2, 0, float(rails[node]))
+    def cell_average(values):
+        # Integrate the change from the first sample, so an entry that is
+        # constant over the period averages to exactly itself.
+        base = np.asarray(values, float)[0]
+        return base + _cell_integral(np.asarray(values, float) - base)
 
-    def stamp_term(node):
-        if node in idx:
-            return (0, idx[node])
-        if node in drive_index:
-            return (1, drive_index[node])
-        return (2, 0)
+    def _cell_integral(values):
+        shape = (-1,) + (1,) * (values.ndim - 1)
+        cum = np.concatenate([
+            np.zeros((1,) + values.shape[1:]),
+            np.cumsum(0.5 * (values[1:] + values[:-1])
+                      * np.diff(tau).reshape(shape), axis=0)])
+        th = theta.reshape(shape)
+        inside = values[j] + th * (values[j + 1] - values[j])
+        at_edges = cum[j] + 0.5 * (edges - tau[j]).reshape(shape) * (values[j] + inside)
+        start = np.concatenate([at_edges[-1:] - cum[-1], at_edges[:-1]])
+        return (at_edges - start) / h
 
-    def orbit_value(node, sample):
-        if node in idx:
-            return float(node_wave[node][sample])
-        if node in node_inputs:
-            return float(input_wave[node_inputs[node]][sample])
-        return float(rails[node])
+    def dense_average(packed, rows_out, cols_out):
+        avg = cell_average(packed.values)
+        out = np.zeros((N, packed.rows * packed.cols))
+        out[:, packed.index] = avg
+        return out.reshape(N, packed.rows, packed.cols)[:, :rows_out, :cols_out]
 
-    gate1_names = [
-        name for name, *_ in topo.devices
-        if internal_gate_states and _has_gate1_dynamics(dev_inst.get(name))
-    ]
-    otft_names = [
-        name for name, *_ in topo.devices
-        if not getattr(dev_inst.get(name), "HAS_TERMINAL_LINEARIZATION", False)
-    ]
-    if not charge_caps and any(name not in gate1_names for name in otft_names):
-        raise NotImplementedError(
-            "non-conservative Rust PAC requires retained gate1 states")
-    gate1_index = {name: n + pos for pos, name in enumerate(gate1_names)}
-    devices = []
-    dense_devices = []
-    dense_info = []
-    for name, d, g, s in topo.devices:
-        dev = dev_inst[name]
-        if getattr(dev, "HAS_TERMINAL_LINEARIZATION", False):
-            dense_devices.append([
-                stamp_term(d), stamp_term(g), stamp_term(s), (2, 0)])
-            dense_info.append((dev, d, g, s))
-            continue
-        gate1 = None
-        if name in gate1_index:
-            gate1 = (gate1_index[name], float(dev.R_cap), float(dev.R_cap2))
-        devices.append((
-            value_term(d), value_term(g), value_term(s),
-            stamp_term(d), stamp_term(g), stamp_term(s),
-            _otft_param_vector(dev.get_otft_params()), gate1,
-        ))
-    resistors = [
-        (stamp_term(a), stamp_term(b), 1.0 / float(R))
-        for _name, a, b, R in topo.resistors
-    ]
-    capacitors = [
-        (stamp_term(a), stamp_term(b), float(value))
-        for a, b, value in topo.cap_list()
-    ]
-    import circuitopt_core
-
-    problem = circuitopt_core.PeriodicLinearizationProblem({
-        "node_count": n,
-        "state_count": n + len(gate1_names),
-        "input_count": len(input_keys),
-        "drive_count": len(drive_list),
-        "devices": devices,
-        "dense_devices": dense_devices,
-        "resistors": resistors,
-        "capacitors": capacitors,
-        "gmin": 1e-12,
-        "fd_step": 1e-4,
-    })
-    node_wave_arr = np.ascontiguousarray(np.vstack([
-        np.asarray(node_wave[node], float) for node in topo.solved]).T)
-    input_wave_arr = np.ascontiguousarray(
-        np.vstack([np.asarray(input_wave[key], float) for key in input_keys])
-        if input_keys else np.empty((0, N), dtype=float))
-    period = float(t_uniform[1] - t_uniform[0]) * float(N) if N > 1 else 0.0
-    node_dot = _periodic_wave_derivatives(node_wave, period)
-    input_dot = _periodic_wave_derivatives(input_wave, period)
-    node_dot_arr = np.ascontiguousarray(np.vstack([
-        np.asarray(node_dot[node], float) for node in topo.solved]).T)
-    input_dot_arr = np.ascontiguousarray(
-        np.vstack([np.asarray(input_dot[key], float) for key in input_keys])
-        if input_keys else np.empty((0, N), dtype=float))
-    dense_g = np.empty((N, len(dense_info), 4, 4), dtype=float)
-    dense_c = np.empty_like(dense_g)
-    if not _fill_dense_linearization_batched(
-            dense_g, dense_c, dense_info, dev_inst, N, orbit_value):
-        for sample in range(N):
-            for position, (dev, d, g, s) in enumerate(dense_info):
-                G4, C4 = dev.get_terminal_linearization(
-                    orbit_value(s, sample), orbit_value(d, sample),
-                    orbit_value(g, sample))
-                dense_g[sample, position] = np.asarray(G4, dtype=float)
-                dense_c[sample, position] = np.asarray(C4, dtype=float)
-    Gt, Ct, Gin, Cin = problem.linearize(
-        node_wave_arr, input_wave_arr, node_dot_arr, input_dot_arr,
-        dense_g, dense_c)
-    return Gt, Ct, Gin, Cin, len(gate1_names)
+    size = lin["G"].rows
+    n_internal = size - topo.n_aug
+    s_count = n + n_internal
+    Gt = dense_average(lin["G"], s_count, s_count)
+    Ct = dense_average(lin["C"], s_count, s_count)
+    gdrive = np.zeros((N, s_count), dtype=complex)
+    cdrive = np.zeros((N, s_count), dtype=complex)
+    if keys:
+        amps = np.array([complex(input_drive[key]) for key in keys])
+        gdrive = dense_average(lin["inputs"]["G"], s_count, len(keys)) @ amps
+        cdrive = dense_average(lin["inputs"]["C"], s_count, len(keys)) @ amps
+    device_noise = None
+    if noise:
+        # White noise folds through its power, flicker through its modulation
+        # amplitude sqrt(PSD): each is averaged in the quantity it folds in.
+        flicker = np.maximum(np.asarray(lin["noise"]["flicker"], float), 0.0)
+        device_noise = {
+            "devices": list(lin["devices"]),
+            "white": cell_average(lin["noise"]["white"]).T,
+            "flicker_amplitude": cell_average(np.sqrt(flicker)).T,
+        }
+    return Gt, Ct, gdrive, cdrive, int(n_internal), device_noise
 
 
 def _try_lti_ac_fast_path(sizes, bias, freqs, pss_result, input_drive, nf,
@@ -704,33 +565,14 @@ def _analytic_adjoint_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
             drive_branches.append((k, complex(input_drive[val])))
     if not drive_nodes and not drive_branches:
         return None
-    drive_list = list(drive_nodes)
-    drive_amps = np.array([drive_nodes[node] for node in drive_list], dtype=complex)
-
-    t_uniform = np.linspace(0.0, period, N, endpoint=False)
-    node_wave = {
-        node: np.interp(t_uniform, t_orbit,
-                        np.asarray(pss_result["nodes"][node], float), period=period)
-        for node in topo.solved
-    }
-    input_wave = {
-        key: np.interp(t_uniform, t_orbit, np.asarray(val, float), period=period)
-        for key, val in pss_result.get("inputs", {}).items()
-    }
 
     cache_store = pss_result.setdefault("_pac_analytic_cache", {}) if cache else {}
-    internal_gate_states, lin_dev_inst = _resolve_gate1_instances(
-        all_sizes, all_nf, corner, topo,
-        model_types=model_types, device_kwargs=device_kwargs)
-    charge_caps = _conversion_charge_caps(pss_result, internal_gate_states)
+    charge_caps = True
     lin_key = (
-        "pac_analytic_lin_gate1_v1", tuple(topo.solved), tuple(topo.devices),
+        "pac_analytic_engine_v1", tuple(topo.solved), tuple(topo.devices),
         tuple(topo.resistors), tuple(topo.cap_list()), float(period), int(N),
         _freeze_sizes(all_sizes), _freeze_nf(all_nf), _freeze_kwargs(corner or {}),
-        "charge_caps" if charge_caps else "cvddt_caps",
-        bool(internal_gate_states),
-        tuple(sorted(drive_list)),
-        _freeze_complex_map(dict(zip(drive_list, drive_amps))),
+        _freeze_complex_map(dict(input_drive)),
     )
     lin_cache_hit = bool(cache and lin_key in cache_store)
     t_linear0 = time.perf_counter()
@@ -738,23 +580,13 @@ def _analytic_adjoint_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         lin = cache_store[lin_key]
         Gf, Cf, Ginf, Cinf = lin["Gf"], lin["Cf"], lin["Ginf"], lin["Cinf"]
         n_state = int(lin.get("n_state", Gf.shape[1]))
-        n_gate1 = int(lin.get("n_gate1", max(0, n_state - n)))
+        n_internal = int(lin.get("n_internal", max(0, n_state - n)))
     else:
-        Gt, Ct, Gin, Cin, n_gate1 = _rust_pac_linearization(
-            all_sizes, all_nf, corner, topo, tbias, t_uniform,
-            node_wave, input_wave, node_inputs, drive_list,
-            charge_caps=charge_caps,
-            internal_gate_states=internal_gate_states,
-            dev_inst=lin_dev_inst,
-        )
+        # A drive on a true-MNA source only reaches its branch row, which is
+        # bordered below, so the node block's couplings are complete as is.
+        Gt, Ct, gdrive, cdrive, n_internal, _ = _engine_orbit_linearization(
+            all_sizes, all_nf, tbias, pss_result, N, input_drive=input_drive)
         n_state = Gt.shape[1]
-        if len(drive_list):
-            damp = np.asarray(drive_amps, complex)
-            gdrive = np.tensordot(Gin, damp, axes=([2], [0]))
-            cdrive = np.tensordot(Cin, damp, axes=([2], [0]))
-        else:
-            gdrive = np.zeros((N, n_state), dtype=complex)
-            cdrive = np.zeros((N, n_state), dtype=complex)
         Gf = np.fft.fft(Gt, axis=0) / N
         Cf = np.fft.fft(Ct, axis=0) / N
         Ginf = np.fft.fft(gdrive, axis=0) / N
@@ -766,7 +598,7 @@ def _analytic_adjoint_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
                 "Ginf": Ginf,
                 "Cinf": Cinf,
                 "n_state": int(n_state),
-                "n_gate1": int(n_gate1),
+                "n_internal": int(n_internal),
             }
     linearization_time_s = time.perf_counter() - t_linear0
 
@@ -865,7 +697,7 @@ def _analytic_adjoint_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         "pac_condition_computed": bool(compute_condition),
         "pac_hb_size": int(nb * n_state),
         "pac_state_size": int(n_state),
-        "pac_internal_gate1_states": int(n_gate1),
+        "pac_device_internal_states": int(n_internal),
         "pac_rust_linearization_used": True,
         "pac_rust_hb_used": True,
         "pac_linearization_time_s": float(linearization_time_s),
@@ -926,53 +758,24 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         for vs in topo.vsources)
     if has_vsource_drive or getattr(topo, "n_branches", 0) or not drive_nodes:
         return None
-    drive_list = list(drive_nodes)
-    drive_amps = np.array([drive_nodes[node] for node in drive_list], dtype=complex)
-
-    t_uniform = np.linspace(0.0, period, N, endpoint=False)
-    node_wave = {
-        node: np.interp(t_uniform, t_orbit,
-                        np.asarray(pss_result["nodes"][node], float), period=period)
-        for node in topo.solved}
-    input_wave = {
-        key: np.interp(t_uniform, t_orbit, np.asarray(val, float), period=period)
-        for key, val in pss_result.get("inputs", {}).items()}
 
     cache_store = pss_result.setdefault("_pac_td_cache", {}) if cache else {}
-    internal_gate_states, lin_dev_inst = _resolve_gate1_instances(
-        all_sizes, all_nf, corner, topo,
-        model_types=model_types, device_kwargs=device_kwargs)
-    charge_caps = _conversion_charge_caps(pss_result, internal_gate_states)
     lin_key = (
-        "pac_td_lin_gate1_v1", tuple(topo.solved), tuple(topo.devices),
+        "pac_td_engine_v1", tuple(topo.solved), tuple(topo.devices),
         tuple(topo.resistors), tuple(topo.cap_list()), float(period), int(N),
         _freeze_sizes(all_sizes), _freeze_nf(all_nf), _freeze_kwargs(corner or {}),
-        "charge_caps" if charge_caps else "cvddt_caps",
-        bool(internal_gate_states),
-        tuple(sorted(drive_list)),
-        _freeze_complex_map(dict(zip(drive_list, drive_amps))))
+        _freeze_complex_map(dict(input_drive)))
     if cache and lin_key in cache_store:
         lin = cache_store[lin_key]
         Gt, Ct, Gin, Cin = lin["Gt"], lin["Ct"], lin["Gin"], lin["Cin"]
-        n_gate1 = int(lin.get("n_gate1", max(0, Gt.shape[1] - n)))
+        n_internal = int(lin.get("n_internal", max(0, Gt.shape[1] - n)))
     else:
-        Gt, Ct, Gin, Cin, n_gate1 = _rust_pac_linearization(
-            all_sizes, all_nf, corner, topo, tbias, t_uniform,
-            node_wave, input_wave, node_inputs, drive_list,
-            charge_caps=charge_caps,
-            internal_gate_states=internal_gate_states,
-            dev_inst=lin_dev_inst,
-        )
-        if len(drive_list):
-            Gin = np.tensordot(Gin, drive_amps, axes=([2], [0]))
-            Cin = np.tensordot(Cin, drive_amps, axes=([2], [0]))
-        else:
-            Gin = np.zeros((N, Gt.shape[1]), dtype=complex)
-            Cin = np.zeros((N, Gt.shape[1]), dtype=complex)
+        Gt, Ct, Gin, Cin, n_internal, _ = _engine_orbit_linearization(
+            all_sizes, all_nf, tbias, pss_result, N, input_drive=input_drive)
         if cache:
             cache_store[lin_key] = {
                 "Gt": Gt, "Ct": Ct, "Gin": Gin, "Cin": Cin,
-                "n_gate1": int(n_gate1),
+                "n_internal": int(n_internal),
             }
 
     n_state = Gt.shape[1]
@@ -1141,7 +944,7 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         "pac_td_boundary_mode": td_boundary_mode,
         "pac_td_chunk_steps": int(td_chunk_steps),
         "pac_state_size": int(n_state),
-        "pac_internal_gate1_states": int(n_gate1),
+        "pac_device_internal_states": int(n_internal),
         "nfail": np.zeros(len(freqs), dtype=int),
         "method": "pss_time_domain",
     }
@@ -1160,7 +963,7 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
               corner: str | Mapping[str, Any] | None = None,
               fd_state_step: float = 1e-4, fd_input_step: float = 1e-4,
               transient_kwargs: Mapping[str, Any] | None = None,
-              pacmag: float = 1.0, rail_margin: float | None = None,
+              pacmag: float = 1.0,
               cache_linearization: bool = True,
               cache_forcing: bool = True, compute_condition: Any = None,
               lti_fast_path: bool = True,
@@ -1227,7 +1030,6 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
     current_inputs = pss_result.get(
         "current_inputs", pss_result.get("charge_injection_sources", ())
     )
-    signed_devices = pss_result.get("signed_devices", ())
     all_sizes, all_nf = _merge_sizes_and_nf(sizes, nf, pss_result)
 
     solved = list(topo.solved)
@@ -1280,14 +1082,8 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         device_kwargs=device_kwargs,
         V0=x0,
         max_step=pss_result.get("transient_max_step"),
-        flat_max_step=pss_result.get("transient_flat_max_step"),
-        max_retry_subdivisions=0,
         newton_maxit=60,
         newton_step_limit=2.0,
-        fallback_least_squares=False,
-        signed_devices=signed_devices,
-        rail_margin=pss_result.get("rail_margin", 2.0)
-        if rail_margin is None else rail_margin,
     )
     common_tr.update(transient_kwargs)
     cache_key_base = (
@@ -1300,17 +1096,10 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         _freeze_kwargs(transient_kwargs),
         repr(node_inputs),
         repr(current_inputs),
-        repr(tuple(signed_devices or ())),
         repr(common_tr.get("max_step")),
-        repr(common_tr.get("flat_max_step")),
-        repr(common_tr.get("max_retry_subdivisions")),
         repr(common_tr.get("newton_maxit")),
         repr(common_tr.get("newton_step_limit")),
         repr(common_tr.get("newton_vtol")),
-        repr(common_tr.get("fallback_full_jacobian")),
-        repr(common_tr.get("fallback_least_squares")),
-        repr(common_tr.get("fallback_tol")),
-        repr(common_tr.get("rail_margin")),
     )
     pac_cache = pss_result.setdefault("_pac_cache", {}) if (
         cache_linearization or cache_forcing

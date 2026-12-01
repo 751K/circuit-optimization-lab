@@ -89,7 +89,7 @@ def plot_chopper(f_chop: float = 225.0, input_diff: float = 1e-3,
         tstab_periods=int(s.get("tstab_periods", 2)), n_points=int(s.get("n_points", 321)),
         max_shooting_iters=int(s.get("max_shooting_iters", 5)),
         integration_method=s.get("integration_method", "gear2"),
-        analytic_jacobian=True, fallback_least_squares=False, corner=md.get("corner", "typical"),
+        analytic_jacobian=True, corner=md.get("corner", "typical"),
         adaptive_config=resolve_adaptive_config(s))
 
     nodes = pss["nodes"]

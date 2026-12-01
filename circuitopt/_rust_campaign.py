@@ -268,6 +268,7 @@ class AfeOtftCampaign:
                 -1 if dp.di is None else int(dp.di),
                 -1 if dp.si is None else int(dp.si),
                 _ac_term(acd), _ac_term(acg), _ac_term(acs),
+                -1 if dp.gi is None else int(dp.gi),
             ))
 
         ac_caps = [(_ac_term(a), _ac_term(b), float(v))
@@ -293,7 +294,6 @@ class AfeOtftCampaign:
             "freqs": self.freqs,
             "band": [self.band[0], self.band[1]],
             "gmin": 1e-12,
-            "dc_tol": float(getattr(topo, "dc_tol", None) or 1e-10),
             "dc_guesses": [[float(v) for v in g] for g in topo.dc_guess_vectors(bias)],
             "latch_nodes": latch_nodes,
         }
@@ -412,7 +412,6 @@ class BsimCampaign:
 
         from ._rust_transient import passive_problem_spec
         from .device_factory import build_devices
-        from .dc_solver import DC_FALLBACK_TOL
 
         topo = spec.topology
         bias = dict(spec.bias)
@@ -484,7 +483,6 @@ class BsimCampaign:
                 _macro_layout(dev),
             ))
 
-        dc_tol = float(getattr(topo, "dc_tol", None) or DC_FALLBACK_TOL)
         rail_span = max((abs(float(v)) for v in bias.values()), default=1.0)
         outs = topo.outputs
         latch_nodes = ((int(self.plan.idx[outs[0]]), int(self.plan.idx[outs[1]]))
@@ -493,7 +491,7 @@ class BsimCampaign:
         template = {
             "pdk": self.pdk,
             "root": silicon_pdk_root(self.pdk),
-            "circuit": circuitopt_core.OtftTransientProblem(
+            "circuit": circuitopt_core.CircuitProblem(
                 passive_problem_spec(
                     self.plan,
                     term_record=lambda node, token: _candidate_dc_term(
@@ -531,7 +529,6 @@ class BsimCampaign:
             "dc_guesses": [[float(v) for v in g]
                            for g in topo.dc_guess_vectors(bias)],
             "dc_options": [float(getattr(topo, "dc_max_iterations", None) or 100),
-                           min(dc_tol, 1e-10),
                            max(0.25, rail_span / 4.0), 1e-12],
             "latch_nodes": latch_nodes,
         }

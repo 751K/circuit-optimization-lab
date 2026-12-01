@@ -21,16 +21,6 @@ pub(crate) fn core_error(error: co_core::CoreError) -> PyErr {
 }
 
 pub(crate) type TermRecord = (i64, usize, f64);
-pub(crate) type DeviceRecord = (
-    TermRecord,
-    TermRecord,
-    TermRecord,
-    i64,
-    i64,
-    i64,
-    bool,
-    Vec<f64>,
-);
 pub(crate) type ResistorRecord = (TermRecord, TermRecord, i64, i64, f64);
 pub(crate) type CapacitorRecord = (TermRecord, TermRecord, i64, i64, f64);
 pub(crate) type CurrentSourceRecord = (i64, i64, f64);
@@ -141,6 +131,17 @@ pub(crate) fn complex_rows_into_array3<'py>(
     let array = Array3::from_shape_vec((height, width, 2), values)
         .map_err(|error| PyRuntimeError::new_err(format!("invalid {name} shape: {error}")))?;
     Ok(array.into_pyarray(py))
+}
+
+/// A campaign spec's optional `"dc_tolerances": [reltol, vabstol, iabstol]`,
+/// Spectre's defaults when absent (see `co_core::bsim_transient::DcOptions`).
+pub(crate) fn dc_tolerances(spec: &Bound<'_, PyDict>) -> PyResult<[f64; 3]> {
+    use co_core::bsim_transient::DcOptions;
+    Ok(optional_field(spec, "dc_tolerances")?.unwrap_or([
+        DcOptions::SPECTRE_RELTOL,
+        DcOptions::SPECTRE_VABSTOL,
+        DcOptions::SPECTRE_IABSTOL,
+    ]))
 }
 
 pub(crate) fn optional_field<'py, T>(spec: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<T>>

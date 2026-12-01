@@ -156,8 +156,6 @@ def _run_local_chopper(sizes, bias, nf, corner, metadata, want):
     adaptive_kwargs = {"adaptive_config": resolve_adaptive_config(s)}
     if "adaptive" in s:
         adaptive_kwargs["adaptive"] = bool(s["adaptive"])
-    if "cap_mode" in s:
-        adaptive_kwargs["cap_mode"] = s["cap_mode"]
     pss = pmos_chopper_pss(
         sizes, bias, f_chop,
         switch_size=tuple(c.get("switch_size", (5000, 30))),
@@ -171,7 +169,7 @@ def _run_local_chopper(sizes, bias, nf, corner, metadata, want):
         max_shooting_iters=int(s.get("max_shooting_iters", 5)),
         integration_method=s.get("integration_method", "gear2"),
         analytic_jacobian=bool(s.get("analytic_jacobian", False)),
-        fallback_least_squares=False, corner=corner, **adaptive_kwargs)
+        corner=corner, **adaptive_kwargs)
     out = {}
     pac = (pmos_chopper_pac(sizes, bias, np.array([0.05, 200.0]), f_chop,
                             pss_result=pss, nf=nf, corner=corner)
@@ -292,7 +290,6 @@ def _run_local_sc_lpf(metadata, want):
         max_stabilization_periods=int(s.get("max_stabilization_periods", 200)),
         adaptive=adaptive,
         adaptive_config=resolve_adaptive_config(s),
-        cap_mode=s.get("cap_mode"),
         **pss_grid_kwargs)
     out = {}
     if {"pac", "pnoise"} & set(want):

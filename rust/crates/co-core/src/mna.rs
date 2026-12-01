@@ -44,6 +44,12 @@ pub struct DenseSystem {
     /// Dense storage. Empty when the system is in sparse mode.
     pub jacobian: Vec<f64>,
     sparse: Option<crate::sparse::SparseJacobian>,
+    /// Per row, the largest single contribution added through
+    /// [`DenseSystem::add_residual`] / [`DenseSystem::note_row_scale`] since
+    /// the last clear: the reference a relative residual tolerance scales
+    /// with. Empty (and never touched) unless [`DenseSystem::track_row_scale`]
+    /// turned it on.
+    pub row_scale: Vec<f64>,
 }
 
 impl DenseSystem {
@@ -54,6 +60,7 @@ impl DenseSystem {
             residual: vec![0.0; size],
             jacobian: vec![0.0; size * size],
             sparse: None,
+            row_scale: Vec::new(),
         }
     }
 
@@ -72,6 +79,7 @@ impl DenseSystem {
             residual: vec![0.0; size],
             jacobian: Vec::new(),
             sparse: Some(crate::sparse::SparseJacobian::new(size)),
+            row_scale: Vec::new(),
         }
     }
 
@@ -81,6 +89,28 @@ impl DenseSystem {
 
     pub fn is_sparse(&self) -> bool {
         self.sparse.is_some()
+    }
+
+    /// Record, per row, the largest single residual contribution (see
+    /// [`DenseSystem::row_scale`]).
+    pub fn track_row_scale(&mut self) {
+        self.row_scale = vec![0.0; self.size];
+    }
+
+    /// Add one contribution to a residual row.
+    #[inline]
+    pub fn add_residual(&mut self, row: usize, value: f64) {
+        self.residual[row] += value;
+        self.note_row_scale(row, value.abs());
+    }
+
+    /// Widen a row's scale without touching its residual, for a row whose
+    /// contributions are added as one combined value.
+    #[inline]
+    pub fn note_row_scale(&mut self, row: usize, magnitude: f64) {
+        if let Some(scale) = self.row_scale.get_mut(row) {
+            *scale = scale.max(magnitude);
+        }
     }
 
     #[inline]
@@ -98,6 +128,7 @@ impl DenseSystem {
     /// `jacobian` field is empty by design.
     pub fn clear(&mut self) {
         self.residual.fill(0.0);
+        self.row_scale.fill(0.0);
         match &mut self.sparse {
             Some(sparse) => sparse.clear(),
             None => self.jacobian.fill(0.0),

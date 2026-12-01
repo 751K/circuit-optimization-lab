@@ -117,7 +117,7 @@ def plot_pac(case: str = "chopper_design3_typical", f_chop: float | None = None,
         tstab_periods=int(s.get("tstab_periods", 2)), n_points=int(s.get("n_points", 321)),
         max_shooting_iters=int(s.get("max_shooting_iters", 5)),
         integration_method=s.get("integration_method", "gear2"),
-        analytic_jacobian=True, fallback_least_squares=False, corner=corner,
+        analytic_jacobian=True, corner=corner,
         adaptive_config=resolve_adaptive_config(s))
 
     freqs = np.logspace(np.log10(fmin), np.log10(fmax), npts)

@@ -201,10 +201,8 @@ def _merge_periodic(base, override):
             merged[key] = inner
     if "current_inputs" in override:
         merged["current_inputs"] = list(override["current_inputs"] or [])
-    if "signed_devices" in override:
-        merged["signed_devices"] = list(override["signed_devices"] or [])
     for key, value in override.items():
-        if key not in {"inputs", "node_inputs", "current_inputs", "signed_devices"}:
+        if key not in {"inputs", "node_inputs", "current_inputs"}:
             merged[key] = value
     return merged
 
@@ -300,7 +298,6 @@ def build_periodic_context(spec, periodic_cfg, *, tgrid=None):
         "inputs": inputs,
         "node_inputs": {str(k): str(v) for k, v in periodic.get("node_inputs", {}).items()},
         "current_inputs": tuple(current_inputs),
-        "signed_devices": tuple(str(x) for x in periodic.get("signed_devices", ()) or ()),
     }
 
 
@@ -401,7 +398,7 @@ def _run_pss(spec, binding, pss_cfg, periodic):
         spec.sizes, spec.bias, context["period"], binding=binding,
         tgrid=context["tgrid"], inputs=context["inputs"],
         node_inputs=context["node_inputs"], current_inputs=context["current_inputs"],
-        signed_devices=context["signed_devices"], **kwargs,
+        **kwargs,
     )
 
 
@@ -431,18 +428,14 @@ def _run_transient(spec, binding, cfg):
         return transient(
             spec.sizes, spec.bias, tgrid, binding=binding,
             inputs=context["inputs"], node_inputs=context["node_inputs"],
-            current_inputs=context["current_inputs"],
-            signed_devices=context["signed_devices"], **kwargs,
+            current_inputs=context["current_inputs"], **kwargs,
         )
     tgrid = _time_grid(cfg.get("tgrid", cfg), default_stop=cfg.get("tstop", cfg.get("duration")),
                        default_points=int(cfg.get("n_points", 101)))
     kwargs = _pack_adaptive_config(solver_kwargs("transient", cfg))
     if "corner" in kwargs:
         kwargs["corner"] = _corner_from_cfg(cfg)
-    return transient(
-        spec.sizes, spec.bias, tgrid, binding=binding,
-        signed_devices=tuple(cfg.get("signed_devices", ()) or ()), **kwargs,
-    )
+    return transient(spec.sizes, spec.bias, tgrid, binding=binding, **kwargs)
 
 
 def run_analysis_suite(spec_or_path: CircuitSpec | str | Path,

@@ -263,7 +263,7 @@ co-core     Term{kind:0, reference:7} / Term{kind:2, value:0.0}</code></pre>
 <tr><th>分析</th><th>Python 求解器</th><th>桥</th><th>Rust 对象</th><th>算法</th></tr>
 <tr><td>直流<br><span style="color:var(--muted);font-size:12.5px">无独立入口，是所有分析的前置</span></td>
     <td><code>dc_solver.py</code> 及各求解器内联</td><td><code>_rust_transient</code></td>
-    <td><code>Bsim4TransientProblem.solve_dc()</code></td>
+    <td><code>DeviceTransientProblem.solve_dc()</code></td>
     <td>阻尼 Newton 加步长限制</td></tr>
 <tr><td>交流</td><td><code>ac_solver.py</code></td><td><code>_rust_lti</code></td>
     <td><code>LtiProblem.solve()</code></td>
@@ -273,17 +273,17 @@ co-core     Term{kind:0, reference:7} / Term{kind:2, value:0.0}</code></pre>
     <td>伴随法求各噪声源到输出的传递函数，按功率谱密度累加</td></tr>
 <tr><td>瞬态（硅工艺）</td><td><code>compact_models/bsim4/transient.py</code></td>
     <td><code>bsim4/rust_transient.py</code></td>
-    <td><code>Bsim4TransientProblem</code></td>
+    <td><code>DeviceTransientProblem.bsim4</code></td>
     <td>固定网格后向欧拉或变步长 BDF2，每步 Newton，端电荷守恒</td></tr>
-<tr><td>瞬态（OTFT）</td><td><code>transient_solver.py</code></td><td><code>_rust_transient</code></td>
-    <td><code>OtftTransientProblem</code></td>
-    <td>同上，器件方程走 <code>co_core::otft</code></td></tr>
+<tr><td>瞬态（OTFT）</td><td><code>transient_solver.py</code></td><td><code>bsim4/rust_transient.py</code></td>
+    <td><code>DeviceTransientProblem.otft</code></td>
+    <td>同一引擎，器件按 Verilog-A 原样（<code>co_core::otft_va</code>），内部节点由电路 Newton 求解</td></tr>
 <tr><td>周期稳态</td><td><code>pss_solver.py</code></td><td>复用瞬态路径</td>
     <td>反复调用瞬态求解</td>
-    <td>打靶法，求解 <code>Φ_T(x₀) − x₀ = 0</code>，有限差分打靶 Jacobian</td></tr>
+    <td>打靶法，求解 <code>Φ_T(x₀) − x₀ = 0</code>；打靶 Jacobian 由瞬态引擎逐点线性化精确传播（失败时回退有限差分）</td></tr>
 <tr><td>周期交流</td><td><code>pac_solver.py</code></td><td><code>_rust_periodic</code></td>
-    <td><code>PeriodicLinearizationProblem</code></td>
-    <td>沿 PSS 轨道线性化，谐波平衡装配后复数求解</td></tr>
+    <td><code>DeviceTransientProblem</code>（<code>linearize</code>）+ <code>periodic_hb_blocks</code></td>
+    <td>沿 PSS 轨道重跑一周期取引擎线性化记录（单元平均），谐波平衡或时域 Floquet 求解</td></tr>
 <tr><td>周期噪声</td><td><code>pnoise_solver.py</code></td><td><code>_rust_periodic</code></td>
     <td><code>periodic_fold_psd</code></td>
     <td>循环平稳噪声，边带折叠回基带</td></tr>
@@ -305,7 +305,7 @@ co-core     Term{kind:0, reference:7} / Term{kind:2, value:0.0}</code></pre>
 
 <p>全项目只有一处语言边界，由 <code>rust/crates/co-py</code> 提供（PyO3，abi3-py310），编译产物是扩展模块 <code>circuitopt_core</code>。导出内容分三类。</p>
 
-<p><b>问题对象</b>：<code>LtiProblem</code>、<code>Bsim4TransientProblem</code>、<code>OtftTransientProblem</code>、<code>PeriodicLinearizationProblem</code>、<code>CompiledCampaign</code>、<code>PreparedCampaign</code>、<code>CompiledSarConversion</code>。均为构造一次、多次求解。</p>
+<p><b>问题对象</b>：<code>LtiProblem</code>、<code>DeviceTransientProblem</code>、<code>CircuitProblem</code>、<code>CompiledCampaign</code>、<code>PreparedCampaign</code>、<code>CompiledSarConversion</code>。均为构造一次、多次求解。</p>
 
 <p><b>器件与工艺</b>：<code>Bsim4Device</code>（另附一套 C ABI 供 <code>native.py</code> 的 ctypes 路径使用）、<code>OtftModel</code>、<code>CompiledPdk</code>，以及 <code>spice_*</code> 系列解析函数。</p>
 
@@ -470,7 +470,7 @@ adc.py                            由码流计算 INL / DNL / SNDR / ENOB</code>
             │        ├─ build_devices(...)            §7
             │        ├─ solve_bsim4_dc_rust()         求瞬态起点，见下
             │        └─ solve_bsim4_rust()
-            │           └─ Bsim4TransientProblem.solve_adaptive_gear2()
+            │           └─ DeviceTransientProblem.solve_adaptive_gear2()
             │              └─ py.detach()  ── 释放 GIL ──
             │                 co_core::bsim_transient
             │                 ├─ stimulus  断点识别与插值

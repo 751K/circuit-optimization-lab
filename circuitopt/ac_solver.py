@@ -59,6 +59,41 @@ def bw_from_gain(freqs, gains):
     return bw
 
 
+def _source_stepping_solve(sizes, bias, freqs, *, topo, record_node_voltages=False,
+                           first=0.1, min_step=1.0 / 1024.0, **binding):
+    """DC by source stepping, the continuation Spectre falls back on.
+
+    Every bias source is scaled by ``lam`` and ``lam`` walks from ``first`` to 1,
+    each point seeded with the previous operating point; a failed point halves
+    the step, a converged one doubles it (up to 0.25). Returns the full
+    :func:`ac_solve` result at the real bias, or ``None`` if the walk stalls.
+    """
+    def solve(lam, seed, analysis_freqs):
+        scaled = {name: float(value) * lam for name, value in bias.items()}
+        try:
+            return ac_solve(sizes, scaled, analysis_freqs, x0_guess=seed, topo=topo,
+                            record_node_voltages=record_node_voltages,
+                            _source_stepping=False, **binding)
+        except SimulationInvalid:
+            return None
+
+    lam, step, seed = 0.0, float(first), None
+    probe = np.asarray([1.0])
+    while lam < 1.0:
+        target = min(1.0, lam + step)
+        result = solve(target, seed, freqs if target == 1.0 else probe)
+        if result is None:
+            step *= 0.5
+            if step < min_step:
+                return None
+            continue
+        if target == 1.0:
+            return result
+        lam, seed = target, dict(result["dc_op"])
+        step = min(2.0 * step, 0.25)
+    return None
+
+
 def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float],
              freqs: np.ndarray, corner: str | Mapping[str, Any] | None = None,
              x0_guess: Any = None, topo: Any = None,
@@ -67,7 +102,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
              device_kwargs: Mapping[str, Mapping[str, Any]] | None = None, *,
              binding: CircuitBinding | None = None,
              record_node_voltages: bool = False,
-             _rust_reference_retry: bool = False) -> dict | None:
+             _source_stepping: bool = True) -> dict | None:
     """
     Full small-signal AC analysis — topology supplied by `topo` (default AFE_TOPO).
 
@@ -110,37 +145,21 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     _dev_inst = build_devices(sizes, nf=nf, corner=corner, topo=topo,
                               model_types=model_types, device_kwargs=device_kwargs)
 
-    def retry_with_reference_device():
-        is_otft = any(getattr(dev, "PDK", None) == "at4000tg"
-                      for dev in _dev_inst.values())
-        if _rust_reference_retry or not is_otft:
-            return None
-        from .pmos_tft_model import otft_reference_mode
-
-        with otft_reference_mode():
-            result = ac_solve(
-                sizes,
-                bias,
-                freqs,
-                corner=corner,
-                x0_guess=x0_guess,
-                topo=topo,
-                nf=nf,
-                    model_types=model_types,
-                    device_kwargs=device_kwargs,
-                    record_node_voltages=record_node_voltages,
-                    _rust_reference_retry=True,
-            )
-        if result is not None:
-            result["solver_fallback"] = "otft_reference"
-        return result
-
     def require_retry_result():
-        result = retry_with_reference_device()
+        result = None
+        # An explicit caller seed probes one basin on purpose (latch_screen);
+        # its failure is the answer, so continuation must not walk it back to
+        # the power-up root.
+        if _source_stepping and not caller_seeded:
+            result = _source_stepping_solve(
+                sizes, bias, freqs, corner=corner, topo=topo, nf=nf,
+                model_types=model_types, device_kwargs=device_kwargs,
+                record_node_voltages=record_node_voltages)
         if result is None:
             raise SimulationInvalid(
                 "not_converged", "DC operating-point solve did not converge",
                 analysis="ac")
+        result["solver_fallback"] = "source_stepping"
         return result
 
     def Id(name, Vs, Vd, Vg):
@@ -197,6 +216,14 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
 
         rust_dc_problem = build_bsim4_problem(
             plan, _dev_inst, native_batch_handles)
+    elif _dev_inst and all(
+            getattr(dev, "TRANSIENT_BACKEND", None) == "otft_va"
+            for dev in _dev_inst.values()):
+        # Verilog-A OTFTs: DC and the small-signal system come from the same
+        # engine problem as the transient (internal nodes included).
+        from .compact_models.bsim4.rust_transient import build_device_problem
+
+        rust_dc_problem = build_device_problem(plan, _dev_inst, None)
 
     # ── 1. DC solve (residuals built from the topology) ──
     residuals = lambda x: plan.dc_residuals(
@@ -246,28 +273,50 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
         getattr(dev, "HAS_TERMINAL_LINEARIZATION", False)
         for dev in _dev_inst.values()
     )
-    if native_terminal_dc:
+    rail_span = max((abs(float(value)) for value in bias.values()
+                     if isinstance(value, (int, float))), default=1.0)
+
+    def engine_dc(guess):
+        """The engine's DC root from ``guess`` under its own (Spectre
+        reltol/vabstol/iabstol) convergence test, or ``None``."""
+        converged, candidate, _, _ = rust_dc_problem.solve_dc(
+            np.ascontiguousarray(guess, dtype=float),
+            np.empty(0, dtype=float),
+            max_iterations=dc_max_iterations,
+            step_limit=max(0.25, rail_span / 4.0),
+            gmin=gmin,
+        )
+        if converged:
+            return np.asarray(candidate, dtype=float)
+        return None
+
+    def take_engine_root(sol):
+        nonlocal nv, engine_nv, engine_state
+        engine_state = np.asarray(sol, dtype=float)
+        nv = engine_nv = topo.node_vals(sol)
+        if topo.n_branches:
+            for name, index in topo.vsource_index.items():
+                branch_currents[name] = float(sol[index])
+
+    engine_nv = None
+    engine_state = None
+    # Devices with their own terminal currents (BSIM4) search the basin on the
+    # engine directly. The others keep the calibrated basin search below (its
+    # seeds and guards pick Spectre's branch of a multistable circuit) and the
+    # engine then takes the root inside the basin it found.
+    if rust_dc_problem is not None and native_terminal_dc:
         if not guesses:
             guesses.extend(topo.dc_guess_vectors(bias))
-        sol = None
-        if rust_dc_problem is not None:
-            rail_span = max((abs(float(value)) for value in bias.values()), default=1.0)
-            for guess in guesses:
-                converged, candidate, _, _ = rust_dc_problem.solve_dc(
-                    np.ascontiguousarray(guess, dtype=float),
-                    np.empty(0, dtype=float),
-                    max_iterations=dc_max_iterations,
-                    voltage_tolerance=min(float(dc_tol), 1e-10),
-                    step_limit=max(0.25, rail_span / 4.0),
-                    gmin=gmin,
-                )
-                candidate = np.asarray(candidate, dtype=float)
-                if converged and dc_residual_ok(residuals, candidate, tol=dc_tol):
-                    sol = candidate
-                    break
-        if sol is None:
-            sol = bounded_least_squares_dc(
-                residuals, guesses, topo, bias, tol=dc_tol)
+        for guess in guesses:
+            sol = engine_dc(guess)
+            if sol is not None:
+                take_engine_root(sol)
+                break
+    if native_terminal_dc and nv is None:
+        if not guesses:
+            guesses.extend(topo.dc_guess_vectors(bias))
+        sol = bounded_least_squares_dc(
+            residuals, guesses, topo, bias, tol=dc_tol)
         if sol is not None:
             nv = topo.node_vals(sol)
             if topo.n_branches:
@@ -408,6 +457,14 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
         if symv is not None:
             nv = symv                             # physical symmetric branch (Spectre-matching)
 
+    if rust_dc_problem is not None and nv is not engine_nv:
+        # The seeding chain or a guard above found the basin on its own
+        # residual; the operating point is the engine's root in that basin.
+        sol = engine_dc(topo.guess_vector(nv))
+        if sol is None:
+            return require_retry_result()
+        take_engine_root(sol)
+
     bpts = plan.bias_points(nv)                   # per-device (Vs, Vd, Vg)
 
     # ── 2. Small-signal params at the true per-device DC op ──
@@ -441,11 +498,22 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     ac_res = plan.ac_resistors(ac_drives)
     out_weights = plan.output_weights
 
-    from ._rust_lti import build_lti_problem, complex_array
+    from ._rust_lti import build_lti_problem, complex_array, engine_small_signal
 
+    # Devices without their own terminal linearization (the Verilog-A OTFT)
+    # are linearized by the engine at the solved state, internal unknowns
+    # included, so AC sees the same device equations as DC and transient.
+    engine = None
+    if rust_dc_problem is not None and not native_terminal_dc:
+        try:
+            engine = engine_small_signal(rust_dc_problem, plan, engine_state)
+        except Exception as exc:
+            reraise_invalid(exc)
+            raise ModelEvaluationError(
+                "circuit", "small-signal evaluation", exc) from exc
     lti_problem = build_lti_problem(
         plan, devs, _dev_inst, bpts, ss, ac_caps, ac_res,
-        plan.ac_vccs(ac_drives), ac_drives)
+        plan.ac_vccs(ac_drives), ac_drives, engine=engine)
     # ascontiguousarray, not asarray: the Rust binding demands a contiguous
     # float64 buffer, and asarray leaves an already-float64 strided view strided
     # (a column of a 2-D table -- e.g. ngspice's `raw[:, 0]` frequency column --
@@ -469,7 +537,9 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     from .dc_measurements import operating_regions, source_power
 
     source_power_result = source_power(
-        topo, bias, nv, _dev_inst, branch_currents)
+        topo, bias, nv, _dev_inst, branch_currents,
+        terminal_currents=(engine.terminal_currents()
+                           if engine is not None else None))
     region_result = operating_regions(topo, bias, nv, _dev_inst)
     result = _AcResult({
         "Av_dc_dB": Av_dc_dB,
@@ -511,6 +581,18 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     for group in (plan.vsources, plan.vcvs, plan.ccvs):
         for item in group:
             labels[item.bi] = f"I({getattr(item, 'name', item.bi)})"
+    if engine is not None and engine.internal:
+        from .compact_models.bsim4.rust_transient import OTFT_INTERNAL_NODES
+
+        for name, k in engine.index.items():
+            for j, node in enumerate(OTFT_INTERNAL_NODES[:engine.internal]):
+                labels[plan.n_aug + engine.internal * k + j] = f"{name}:{node}"
+    result._engine_small_signal = engine
+    # Channel noise of engine-linearized devices, (white, flicker at 1 Hz),
+    # read by noise_analysis at this same operating point.
+    result._device_noise = (
+        {name: tuple(engine.noise[k]) for name, k in engine.index.items()}
+        if engine is not None and engine.noise is not None else {})
     result._lti = {
         "problem": lti_problem,
         "output": {plan.idx[node]: float(w) for node, w in out_weights.items()},

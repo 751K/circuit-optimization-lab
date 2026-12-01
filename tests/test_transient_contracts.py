@@ -23,8 +23,6 @@ PUBLIC_RESULT_KEYS = {
     "nsubsteps",
     "rust_grid_solver",
     "rust_adaptive_solver",
-    "transient_cap_mode",
-    "transient_cap_mode_id",
     "transient_profile",
 }
 

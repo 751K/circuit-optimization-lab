@@ -208,8 +208,15 @@ def test_mismatch_mc_latch_rates():
                         n=40, seed=0, freqs=FREQS)
     robust = mismatch_mc(ROBUST["sizes"], ROBUST["bias"], nf=ROBUST["nf"], base="slow",
                          n=40, seed=0, freqs=FREQS)
-    assert drawn["summary"]["latch_rate"] > 0.0      # drawn latches under mismatch
-    assert robust["summary"]["latch_rate"] == 0.0    # robust does not
+    # Neither latches on the Verilog-A device. The condensed model, which
+    # dropped the R_cap2 gate leakage, found "latched" roots for the drawn
+    # design with a feedback node 18-22 V below ground; with the leakage path
+    # that equilibrium does not exist, and every in-rail seed returns to the
+    # balanced root. The drawn design is still the more mismatch-sensitive.
+    assert drawn["summary"]["latch_rate"] == 0.0
+    assert robust["summary"]["latch_rate"] == 0.0
+    assert (np.median(drawn["arrays"]["latch_dV"])
+            > np.median(robust["arrays"]["latch_dV"]))
     assert robust["summary"]["gain_peak_dB"]["p5"] > 24.0
     assert drawn["summary"]["noise_evaluated"] <= (
         drawn["summary"]["n"] - drawn["summary"]["latched"])

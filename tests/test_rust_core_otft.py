@@ -1,12 +1,8 @@
 """Device-level tests for the compiled AT4000TG OTFT kernels.
 
-History: R3 established these as rust-vs-numba `_impl` parity tests. The Python
-`_impl` kernels were removed in v2.0.0 (R7); their equations live on as the
-compiled reference oracle (``OtftModel(..., reference=True)``). The tests now
-pin (a) batch-vs-scalar marshalling consistency, (b) exact residual identities
-at returned Newton roots, (c) analytic-vs-finite-difference derivative
-agreement, and (d) production-vs-reference-oracle agreement through the public
-model API — with the golden corpus as the frozen numerical oracle.
+They pin (a) batch-vs-scalar marshalling consistency, (b) exact residual
+identities at returned Newton roots and (c) analytic-vs-finite-difference
+derivative agreement, with the golden corpus as the frozen numerical oracle.
 """
 from __future__ import annotations
 
@@ -15,7 +11,7 @@ from dataclasses import astuple
 import numpy as np
 import pytest
 
-from circuitopt.pmos_tft_model import PMOS_TFT, otft_reference_mode
+from circuitopt.pmos_tft_model import PMOS_TFT
 
 try:
     import circuitopt_core
@@ -147,34 +143,6 @@ def test_rust_otft_batch_requires_zero_copy_compatible_inputs():
 
     with pytest.raises(ValueError, match="C-contiguous"):
         circuitopt_core.otft_device_batch(_params(device), points)
-
-
-@requires_rust_otft
-def test_public_otft_scalar_methods_agree_with_reference_oracle():
-    """The public model API under ``otft_reference_mode`` (the root-selection
-    recovery oracle, formerly the Python ``_impl`` path) agrees with the
-    production path at a healthy operating point — same tolerances the retired
-    engine A/B used."""
-    reference = PMOS_TFT(W=5000, L=30)
-    with otft_reference_mode():
-        assert reference._get_rust_model() is reference._rust_model_ref
-        ref_id = reference.get_Idc(40.0, 0.0, 20.0)
-        ref_caps = reference.get_capacitances(40.0, 0.0, 20.0)
-        ref_ss = reference.get_ss_params(40.0, 0.0, 20.0)
-
-    device = PMOS_TFT(W=5000, L=30)
-    got_id = device.get_Idc(40.0, 0.0, 20.0)
-    got_caps = device.get_capacitances(40.0, 0.0, 20.0)
-    got_ss = device.get_ss_params(40.0, 0.0, 20.0)
-
-    assert type(device._get_rust_model()).__name__ == "OtftModel"
-    assert device._get_rust_model() is device._rust_model
-    np.testing.assert_allclose(got_id, ref_id, rtol=1e-12, atol=1e-24)
-    np.testing.assert_allclose(got_caps, ref_caps, rtol=1e-12, atol=1e-24)
-    for name in ("Cgs", "Cgd", "Ich"):
-        np.testing.assert_allclose(got_ss[name], ref_ss[name], rtol=1e-12, atol=1e-24)
-    for name in ("gm", "gds"):
-        np.testing.assert_allclose(got_ss[name], ref_ss[name], rtol=2e-8, atol=1e-24)
 
 
 @requires_rust_otft

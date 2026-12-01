@@ -98,14 +98,16 @@ def test_vsource_transient_constant_divider():
 
 def test_vsource_transient_timevarying_rc_step():
     # value="vsrc" -> time-varying EMF from the input waveform. RC lowpass step response:
-    # MID(t) = E*(1 - exp(-t/RC)), RC = 1 ms (DC op starts at 0 since waveform EMF=0 in DC).
+    # MID(t) = E*(1 - exp(-t/RC)), RC = 1 ms, from a zero start state.
     topo = Topology(solved=["IN", "MID"], devices=[], rails={"GND": 0.0}, outputs=("MID",),
                     resistors=[("R1", "IN", "MID", 1e3)], load_caps=[("MID", "GND", 1e-6)],
                     vsources=[("V1", "IN", "GND", "vsrc")])
     N = 2001
     t = np.linspace(0, 5e-3, N)
+    # The DC point is solved at the source's t0 value (as Spectre does), so
+    # the step response starts from an explicit zero state.
     tr = transient({}, {}, t, topo=topo, inputs={"vsrc": np.ones(N)},
-                   integration_method="be")
+                   V0=np.zeros(3), integration_method="be")
     assert tr["nfail"] == 0
     assert tr["rust_grid_solver"] is True
     expected = 1.0 - np.exp(-t / 1e-3)
@@ -212,7 +214,7 @@ def test_vsource_pac_matches_rc_transfer():
     expected = np.abs(1.0 / (1.0 + 2j * np.pi * freqs * R * C))
     for lti in (True, False):
         pac = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
-                        lti_fast_path=lti, transient_kwargs={"max_retry_subdivisions": 0})
+                        lti_fast_path=lti)
         np.testing.assert_allclose(np.abs(pac["response"]), expected, rtol=1e-5)
 
 
@@ -250,9 +252,13 @@ def test_sc_lpf_pss_converges_to_physical_orbit():
     t = np.linspace(0.0, L.PERIOD, n_points + 1)[:-1]
     inputs = L.build_inputs(t)
     # A generous tstab used to drift into the runaway; it must not anymore.
+    # The switch caps are the Verilog-A C(V)*ddt(V) form, which is not charge
+    # conserving: the 2 us clock edges must be resolved (as Spectre's
+    # breakpoints do), or each edge pumps charge into VOUT.
     pss = pss_solve(sizes, {}, L.PERIOD, topo=topo, n_points=n_points, inputs=inputs,
                     tstab_periods=60, residual_tol=2e-2, max_shooting_iters=20,
-                    min_damping=1.0 / 256.0, integration_method="be")
+                    min_damping=1.0 / 256.0, integration_method="be",
+                    max_step=L.EDGE_TIME / 4)
     assert not pss["diverged"], f"PSS reported a runaway orbit: {pss['pss_status']}"
     vout = float(np.mean(pss["nodes"]["VOUT"]))
     assert 19.0 < vout < 21.0, f"VOUT settled to {vout:.2f} V, not the physical ~20 V"

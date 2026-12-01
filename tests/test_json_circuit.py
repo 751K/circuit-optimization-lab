@@ -269,7 +269,6 @@ def test_dispatch_forwards_adaptive_pss_options(monkeypatch):
                 "adaptive_max_steps": 1234,
                 "adaptive_h0": 1e-6,
                 "adaptive_freeze_factor": 5.0,
-                "cap_mode": "average",
                 "max_shooting_iters": 0,
             }
         },
@@ -285,7 +284,7 @@ def test_dispatch_forwards_adaptive_pss_options(monkeypatch):
     assert seen["adaptive_config"].max_steps == 1234
     assert seen["adaptive_config"].h0 == 1e-6
     assert seen["adaptive_config"].freeze_factor == 5.0
-    assert seen["cap_mode"] == "average"
+    assert "cap_mode" not in seen
 
 
 def test_dispatch_forwards_pss_registry_options_and_top_level_grid(monkeypatch):
@@ -446,10 +445,8 @@ def test_known_keys_cover_dispatch_and_solver_options():
     # ac/noise carry no solver registry -> their legal keys are the dispatch set.
     assert known_keys("ac") == frozenset({"freqs", "corner"})
     assert known_keys("noise") == frozenset({"freqs", "corner", "band"})
-    # transient's registry keys plus the dispatch-only signed_devices.
     tr = known_keys("transient")
-    assert {"tgrid", "duration", "tstop", "n_points", "corner",
-            "signed_devices"} <= tr
+    assert {"tgrid", "duration", "tstop", "n_points", "corner"} <= tr
     # pnoise: every consumed key lives in the registry (no dispatch extras).
     pn = known_keys("pnoise")
     assert {"freqs", "input_drive", "pss", "corner", "band",
@@ -519,37 +516,18 @@ def test_explicit_dc_seed_is_never_rescued_by_the_declared_guesses():
                  nf=spec.nf, x0_guess=failing_seed)
 
 
-def test_retired_option_spelling_still_configures_the_be_rerun():
-    # `gear2_be_fallback` named two different things at once: the whole-run
-    # rerun on backward Euler, and the per-sample order drop a gear2 solve
-    # already does when a step more than doubles. The option is now
-    # `be_rerun_on_step_failures`; decks written against the old spelling must
-    # keep working rather than silently reverting to the default.
-    from circuitopt.analysis_options import solver_kwargs, validate_analysis_cfg
-
-    validate_analysis_cfg("transient", {"gear2_be_fallback": False})  # no raise
-    retired = solver_kwargs("transient", {"gear2_be_fallback": False})
-    assert retired == {"be_rerun_on_step_failures": False}
-
-    current = solver_kwargs("transient", {"be_rerun_on_step_failures": False})
-    assert current == retired
-
-    # The canonical spelling wins when a deck carries both, so a half-migrated
-    # deck cannot keep running on the value it meant to replace.
-    both = solver_kwargs("transient", {
-        "be_rerun_on_step_failures": True, "gear2_be_fallback": False})
-    assert both == {"be_rerun_on_step_failures": True}
-
-    # An unrelated typo is still rejected.
-    with pytest.raises(ValueError):
-        validate_analysis_cfg("transient", {"gear2_be_fallbak": False})
-
-
-def test_transient_accepts_the_retired_python_keyword():
+def test_retired_transient_knobs_are_rejected():
+    # The condensed-OTFT driver's knobs went with it; a deck that still sets
+    # one must fail loudly rather than run as if it had taken effect.
     import inspect
 
+    from circuitopt.analysis_options import validate_analysis_cfg
     from circuitopt.transient_solver import transient
 
-    signature = inspect.signature(transient)
-    assert "be_rerun_on_step_failures" in signature.parameters
-    assert signature.parameters["gear2_be_fallback"].default is None
+    retired = ("flat_max_step", "max_retry_subdivisions", "fallback_full_jacobian",
+               "fallback_least_squares", "fallback_tol", "edge_mask", "rail_margin",
+               "signed_devices", "be_rerun_on_step_failures", "gear2_be_fallback")
+    for key in retired:
+        with pytest.raises(ValueError):
+            validate_analysis_cfg("transient", {key: 0})
+    assert not set(retired) & set(inspect.signature(transient).parameters)

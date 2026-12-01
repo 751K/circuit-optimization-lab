@@ -562,8 +562,7 @@ tran = transient(sizes, bias, t, topo=topology,
             "rise": 20e-6, "fall": 20e-6}
   },
   "node_inputs": {"VIN": "vin", "CLK": "clk"},
-  "current_inputs": [{"p": "VDD", "q": "OUT", "input": "iqinj"}],
-  "signed_devices": ["SW1", "SW2"]
+  "current_inputs": [{"p": "VDD", "q": "OUT", "input": "iqinj"}]
 }
 ```
 
@@ -697,7 +696,6 @@ dispatch 随后转发下列选项。pulse/square 周期输入会在自适应运�
 | `adaptive_iabstol` | 见 `adaptive_config.py` | 电流绝对误差容差。 |
 | `adaptive_max_steps` | 见 `adaptive_config.py` | 步数上限。 |
 | `adaptive_h0` | — | 初始步长。 |
-| `cap_mode` | `"charge"` | 电容算子。只接受 `"charge"`（id 0）与 `"average"`（id 1）及其文档别名。 |
 
 #### 原生 BSIM 瞬态
 

@@ -107,6 +107,8 @@ def native_terminal_sinks(plan, devices, topo, bias, node_inputs=None):
     taps = []
 
     def bulk_rail(dev):
+        if getattr(dev, "vb", None) is None:  # three-terminal family (OTFT)
+            return None
         matches = [name for name in rails
                    if np.isclose(rail_values[name], dev.vb, rtol=0.0, atol=1e-15)]
         return matches[0] if matches else None
@@ -348,6 +350,11 @@ def assemble_native_bsim4_result(
             "adaptive_iabstol": float(adaptive_config.iabstol),
             "adaptive_accepted_steps": int(native_profile["accepted_steps"]),
             "adaptive_rejected_steps": int(native_profile["rejected_steps"]),
+            # The waveforms as sampled at the accepted times.
+            "inputs": {
+                key: np.asarray(input_matrix[pos], dtype=float).copy()
+                for pos, key in enumerate(plan.input_keys)
+            },
         })
     if profile:
         solver_steps = (
@@ -414,12 +421,22 @@ def _linearization_payload(plan, times, linearization, request, coefficients):
         values, index, rows, cols = linearization[key]
         return PackedMatrices(values, index, rows, cols)
 
+    from .rust_transient import OTFT_INTERNAL_NODES
+
+    G = packed("G")
+    size = G.rows
+    # Device-internal unknowns (Verilog-A OTFT) sit between the nodes and the
+    # branch currents of the solved system.
+    extra = size - plan.n_aug
     labels = {i: node for node, i in plan.idx.items()}
     for group in (plan.vsources, plan.vcvs, plan.ccvs):
         for item in group:
-            labels[item.bi] = f"I({getattr(item, 'name', item.bi)})"
-    G = packed("G")
-    size = G.rows
+            labels[item.bi + extra] = f"I({getattr(item, 'name', item.bi)})"
+    if extra:
+        per_device = len(OTFT_INTERNAL_NODES)
+        for k, item in enumerate(plan.devices):
+            for j, name in enumerate(OTFT_INTERNAL_NODES):
+                labels[plan.n + per_device * k + j] = f"{item.name}:{name}"
     out = {
         "t": np.asarray(times, dtype=float),
         "G": G,
@@ -570,21 +587,14 @@ def transient_native_bsim4(
         model_types=model_types,
         device_kwargs=device_kwargs,
     )
-    unsupported = [
-        name for name, dev in devices.items()
-        if getattr(dev, "TRANSIENT_BACKEND", None) != "bsim4_native"
-    ]
-    if unsupported:
-        raise NotImplementedError(
-            "native BSIM4 transient requires every transistor to use the native "
-            f"backend; unsupported devices: {', '.join(sorted(unsupported))}")
+    from .rust_transient import device_family
+
+    device_family(plan, devices)
 
     n_aug = plan.n_aug
     if V0 is None:
-        from ...dc_solver import DC_FALLBACK_TOL
         from .rust_transient import solve_bsim4_dc_rust
 
-        dc_tolerance = getattr(topo, "dc_tol", None) or DC_FALLBACK_TOL
         rail_span = max(
             (abs(float(value)) for value in bias.values()),
             default=1.0,
@@ -607,7 +617,6 @@ def transient_native_bsim4(
                                  key: float(inputs[key][0]) for key in input_keys}),
             devices,
             topo.dc_guess_vectors(bias),
-            dc_tolerance=dc_tolerance,
             step_limit=max(0.25, rail_span / 4.0),
             inputs=input_matrix[:, 0] if input_keys else None,
         )

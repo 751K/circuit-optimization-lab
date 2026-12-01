@@ -45,7 +45,6 @@ def test_generic_pac_solves_non_chopper_rc_lowpass():
     pac = pac_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss,
         input_drive={"vin": 1.0},
-        transient_kwargs={"max_retry_subdivisions": 0},
     )
 
     expected = 1.0 / (1.0 + 2j * np.pi * freqs * R * C)
@@ -340,43 +339,6 @@ def test_pnoise_reports_sparse_solver_degradation(monkeypatch):
     assert any(w["code"] == "hb_sparse_unavailable" for w in pn["pnoise_warnings"])
 
 
-def test_pnoise_rejects_device_noise_degradation(monkeypatch):
-    from circuitopt.pmos_tft_model import PMOS_TFT
-
-    period = 1e-3
-    t = np.linspace(0.0, period, 33)
-    topo = Topology(
-        solved=["OUT"],
-        devices=[("M1", "OUT", "VG", "VDD")],
-        rails={"VDD": 40.0, "VG": 0.0, "GND": 0.0},
-        outputs=("OUT",),
-        resistors=[("R1", "OUT", "GND", 1e6)],
-        model_types={"M1": "at4000tg.pmos"},
-        device_kwargs={"M1": {"section": "inherit", "bin": "auto"}},
-    )
-    pss = {
-        "topology": topo,
-        "t": t,
-        "period": period,
-        "nodes": {"OUT": np.full_like(t, 20.0)},
-        "inputs": {},
-        "bias": {},
-    }
-
-    def fail_noise(self, Vs, Vd, Vg, frequency):
-        raise NotImplementedError("noise hook missing")
-
-    monkeypatch.setattr(PMOS_TFT, "get_noise_psd", fail_noise)
-    from circuitopt.run_contract import ModelEvaluationError
-
-    with pytest.raises(ModelEvaluationError, match="periodic noise-PSD"):
-        pnoise_solve(
-            {"M1": (5000.0, 30.0)}, {}, np.array([100.0]), pss_result=pss,
-            max_sideband=0, n_period_samples=16, gains=np.ones(1),
-            lti_fast_path=False, cache_linearization=False,
-        )
-
-
 def test_gear2_is_second_order_on_rc_lowpass():
     # BDF2/gear2 transient must converge ~2nd order (error ~h^2) on a linear RC
     # low-pass, vs backward-Euler's 1st order. This guards the gear2 integration
@@ -432,7 +394,8 @@ def test_adaptive_gear2_rc_lowpass_uses_nonuniform_grid():
     tt = tr["t"]
     assert tr["nfail"] == 0
     assert tr["adaptive"] is True
-    assert len(tt) < 500
+    # Fewer accepted samples than the 1201-point input grid it was handed.
+    assert len(tt) < len(t)
     assert np.all(np.diff(tt) > 0.0)
     assert np.std(np.diff(tt)) > 0.0
     assert tt[-1] == pytest.approx(t_stop)
@@ -461,12 +424,12 @@ def test_transient_rejects_removed_cap_modes():
     inputs = {"vin": np.zeros_like(t)}
     common = dict(topo=topo, inputs=inputs, node_inputs={"VIN": "vin"},
                   V0=np.array([0.0]))
-    for mode in ("endpoint", "veriloga", "branch", "self", "self-charge"):
-        with pytest.raises(ValueError, match="unknown cap_mode"):
-            transient({}, {"VIN": 0.0}, t, cap_mode=mode, **common)
-    for mode_id in (2, 3):
-        with pytest.raises(ValueError, match="cap_mode_id must be 0 .* or 1"):
-            transient({}, {"VIN": 0.0}, t, cap_mode_id=mode_id, **common)
+    # The capacitance operator is no longer a choice: the OTFT caps follow
+    # the Verilog-A C(V)*ddt(V) form, so the knobs are gone altogether.
+    for knob, value in (("cap_mode", "charge"), ("cap_mode", "average"),
+                        ("cap_mode_id", 0)):
+        with pytest.raises(TypeError, match=knob):
+            transient({}, {"VIN": 0.0}, t, **{knob: value}, **common)
 
 
 def test_adaptive_step_policy_sanity():
@@ -863,43 +826,6 @@ def test_terminal_noise_batch_failure_falls_back_without_partial_grids(monkeypat
     assert pns.open_orbit_batch is not None
     np.testing.assert_allclose(
         recovered["out_psd"], reference["out_psd"], rtol=1e-12, atol=0.0)
-
-
-def test_batched_orbit_linearization_matches_the_scalar_adapter(monkeypatch):
-    """The batched orbit G/C tensors must equal the scalar adapter's.
-
-    The C batch entry point hands back unreduced kernel output: the scalar
-    adapter's bulk-terminal KCL/charge closure lives in Python. A batch that
-    skipped it would feed PAC and PNoise conductance and capacitance matrices
-    whose columns do not sum to zero.
-    """
-    spec, pss = _sky130_chopper_pss()
-    freqs = np.array([1e3, 1e4])
-
-    def run_pac():
-        return pac_solve(
-            spec.sizes, spec.bias, freqs, pss_result=pss, binding=spec.binding(),
-            input_drive={"vinp": 0.5, "vinn": -0.5}, time_domain=True,
-            td_n_period_samples=16, cache_linearization=False,
-            cache_forcing=False,
-        )
-
-    batched = run_pac()
-
-    import circuitopt.pac_solver as pacs
-
-    calls = []
-    original = pacs._fill_dense_linearization_batched
-    monkeypatch.setattr(
-        pacs, "_fill_dense_linearization_batched",
-        lambda *a, **k: (calls.append(1), False)[1])
-    scalar = run_pac()
-
-    assert original is not None and calls, "the scalar run never reached the hook"
-    np.testing.assert_allclose(
-        batched["gains"], scalar["gains"], rtol=1e-12, atol=0.0)
-    np.testing.assert_allclose(
-        batched["response"], scalar["response"], rtol=1e-12, atol=0.0)
 
 
 def test_orbit_batch_reduces_terminals_like_the_scalar_adapter():

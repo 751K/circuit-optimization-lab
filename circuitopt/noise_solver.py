@@ -219,6 +219,7 @@ def _collect_sources(ctx, sizes, freqs):
     model_types, device_kwargs = ctx["model_types"], ctx["device_kwargs"]
     terms = {name: (d, g, s) for name, d, g, s in devs}
     native = _native_terminal_noise(dev_inst, bpts, freqs)
+    engine_noise = getattr(ctx["ac"], "_device_noise", None) or {}
     sources = []
     for device_index, name in enumerate(bpts):
         dev = dev_inst[name]
@@ -240,12 +241,18 @@ def _collect_sources(ctx, sizes, freqs):
                 name, "terminal", ports, np.asarray(total)[sel],
                 {key: np.asarray(m)[sel] for key, m in components.items()}))
             continue
-        W, L = sizes[name]
-        Vs, Vd, Vg = bpts[name]
-        S, S_th, S_fl1 = device_psd(
-            W, L, Vs, Vd, Vg, freqs, corner=dev_corner(corner, name),
-            nf=dev_nf(nf, name), model_type=(model_types or {}).get(name),
-            device_kwargs=(device_kwargs or {}).get(name), dev_inst=dev)
+        if name in engine_noise:
+            # The device's own noise statements at the engine's operating
+            # point (internal nodes included).
+            S_th, S_fl1 = engine_noise[name]
+            S = S_th + S_fl1 / freqs
+        else:
+            W, L = sizes[name]
+            Vs, Vd, Vg = bpts[name]
+            S, S_th, S_fl1 = device_psd(
+                W, L, Vs, Vd, Vg, freqs, corner=dev_corner(corner, name),
+                nf=dev_nf(nf, name), model_type=(model_types or {}).get(name),
+                device_kwargs=(device_kwargs or {}).get(name), dev_inst=dev)
         sources.append(NoiseSource(
             name, "channel", ((_node_name(plan, d), _node_name(plan, s)),),
             np.asarray(S, dtype=complex).reshape(-1, 1, 1),
@@ -311,11 +318,18 @@ def noise_analysis(sizes: Mapping[str, tuple[float, float]],
     # ── 2/3. transimpedance from every node to the output, then z S z^H ──
     from ._rust_lti import build_lti_problem, complex_array
 
+    engine = getattr(ac, "_engine_small_signal", None)
     lti_problem = build_lti_problem(
         plan, ctx["devs"], ctx["dev_inst"], ctx["bpts"], ac["ss"],
-        plan.ac_capacitors(), plan.ac_resistors(), plan.ac_vccs())
+        plan.ac_capacitors(), plan.ac_resistors(), plan.ac_vccs(),
+        engine=engine)
+    sense = np.asarray(plan.output_sense(dtype=float), dtype=float)
+    if engine is not None and engine.internal:
+        # Device internal unknowns follow the circuit's; none is an output.
+        sense = np.concatenate(
+            [sense, np.zeros(engine.internal * len(engine.index))])
     tvec = complex_array(lti_problem.solve_transpose(
-        np.ascontiguousarray(freqs, dtype=float), plan.output_sense(dtype=float)))
+        np.ascontiguousarray(freqs, dtype=float), np.ascontiguousarray(sense)))
 
     def port_gain(ports):
         z = np.zeros((len(freqs), len(ports)), dtype=complex)

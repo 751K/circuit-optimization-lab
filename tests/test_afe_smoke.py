@@ -62,32 +62,21 @@ def test_afe_dc_bounded_fallback_recovers_extreme_nominal_point():
     ac = ac_solve(sizes, bias, freqs)
 
     # The RESULT is the platform-independent contract: this extreme nominal point
-    # resolves to a bounded, finite DC operating point -- whether the production main
-    # path found it directly (e.g. glibc, where the whole libm trajectory converges) or
-    # the reference-oracle fallback recovered it (e.g. macOS, where the main path fails
-    # and the 1-ULP libm-``pow`` Vt square tips onto the convergent branch).
+    # resolves to a bounded, finite DC operating point -- whether the main Newton
+    # found it directly or the source-stepping continuation (what Spectre falls
+    # back on) walked the bias up to it.
     assert ac is not None
     assert np.isfinite(ac["gains"]).all()
     assert all(-0.5 <= ac["dc_op"][node] <= 40.5
                for node in ["VOP", "VON", "VFBP", "VFBN", "NET20", "NET2"])
 
-    from circuitopt._engine import current_engine
-    if current_engine() == "rust":
-        # Whether the reference-oracle fallback was NEEDED is platform-dependent: it
-        # fires only where the production main path fails. Probe this platform's main
-        # path directly (retry disabled) and require the recovery flag iff it failed.
-        try:
-            main_path = ac_solve(
-                sizes, bias, freqs, _rust_reference_retry=True)
-        except Exception as exc:
-            from circuitopt.run_contract import SimulationInvalid
+    # Whether the continuation was NEEDED is platform-dependent (libm): probe the
+    # main path alone and require the fallback flag iff it failed.
+    from circuitopt.run_contract import SimulationInvalid
 
-            assert isinstance(exc, SimulationInvalid)
-            main_path = None
-        fired = ac.get("solver_fallback") == "otft_reference"
-        if main_path is None:
-            assert fired is True        # main path failed here -> the oracle recovered it
-        else:
-            assert fired is False       # main path converged here -> no fallback needed
-            assert all(-0.5 <= main_path["dc_op"][node] <= 40.5
-                       for node in ["VOP", "VON", "VFBP", "VFBN", "NET20", "NET2"])
+    try:
+        main_path = ac_solve(sizes, bias, freqs, _source_stepping=False)
+    except SimulationInvalid:
+        main_path = None
+    fired = ac.get("solver_fallback") == "source_stepping"
+    assert fired is (main_path is None)

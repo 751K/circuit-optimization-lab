@@ -1,4 +1,5 @@
-//! Transient bindings: BDF rows and the OTFT / BSIM4 transient problems.
+//! Transient bindings: BDF rows, the circuit problem, and the device-family
+//! transient problem every family shares.
 
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -10,7 +11,6 @@ use crate::convert::CapacitorRecord;
 use crate::convert::CccsRecord;
 use crate::convert::CcvsRecord;
 use crate::convert::CurrentSourceRecord;
-use crate::convert::DeviceRecord;
 use crate::convert::DynamicSourceRecord;
 use crate::convert::ResistorRecord;
 use crate::convert::TermRecord;
@@ -25,7 +25,7 @@ use crate::convert::term;
 use crate::devices::otft_params;
 use crate::recording;
 use co_bsim4::CoBsim4;
-use co_core::{bsim_transient, integrator, mna, transient};
+use co_core::{bsim_transient, integrator, mna, otft, otft_va, transient};
 
 /// Per-sample BDF derivative rows for a fixed time grid.
 ///
@@ -70,9 +70,12 @@ pub(crate) fn integration_rows<'py>(
     )
 }
 
-/// Immutable OTFT transient topology. Runtime caches are per solve call.
+/// An immutable circuit: linear elements, sources and controlled sources as
+/// compiled MNA records. Transistors are added by `DeviceTransientProblem`
+/// (transient / DC) or by the campaign templates; the `devices` records here
+/// are the condensed-OTFT records the compiled campaigns still read.
 #[pyclass(frozen)]
-pub(crate) struct OtftTransientProblem {
+pub(crate) struct CircuitProblem {
     pub(crate) problem: transient::Problem,
 }
 
@@ -85,11 +88,11 @@ pub(crate) struct RustBsimEvaluator {
 
 const _: () = {
     assert!(
-        std::mem::size_of::<bsim_transient::Evaluation>()
+        std::mem::size_of::<bsim_transient::Evaluation<4>>()
             == std::mem::size_of::<co_bsim4::EvalBatchResult>()
     );
     assert!(
-        std::mem::align_of::<bsim_transient::Evaluation>()
+        std::mem::align_of::<bsim_transient::Evaluation<4>>()
             == std::mem::align_of::<co_bsim4::EvalBatchResult>()
     );
 };
@@ -138,7 +141,7 @@ impl RustBsimEvaluator {
     }
 }
 
-impl bsim_transient::Evaluator for RustBsimEvaluator {
+impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
     fn noise_ds(
         &mut self,
         index: usize,
@@ -167,35 +170,27 @@ impl bsim_transient::Evaluator for RustBsimEvaluator {
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation> {
+    ) -> Option<bsim_transient::Evaluation<4>> {
         let handle = self.workspace.handle(index)? as *mut CoBsim4;
-        let mut currents = [0.0; 4];
-        let mut conductance = [0.0; 16];
-        let mut charges = [0.0; 4];
-        let mut capacitance = [0.0; 16];
+        let mut evaluation = bsim_transient::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp_transient(
                 handle,
                 terminals.as_ptr(),
-                currents.as_mut_ptr(),
-                conductance.as_mut_ptr(),
-                charges.as_mut_ptr(),
-                capacitance.as_mut_ptr(),
+                evaluation.currents.as_mut_ptr(),
+                evaluation.conductance.as_flattened_mut().as_mut_ptr(),
+                evaluation.charges.as_mut_ptr(),
+                evaluation.capacitance.as_flattened_mut().as_mut_ptr(),
             )
         };
-        (status == OK).then_some(bsim_transient::Evaluation {
-            currents,
-            conductance,
-            charges,
-            capacitance,
-        })
+        (status == OK).then_some(evaluation)
     }
 
     fn evaluate_batch(
         &mut self,
         indices: &[usize],
         terminals: &[[f64; 4]],
-        evaluations: &mut [bsim_transient::Evaluation],
+        evaluations: &mut [bsim_transient::Evaluation<4>],
     ) -> bsim_transient::BatchStatus {
         let count = indices.len();
         if count != terminals.len()
@@ -248,43 +243,96 @@ impl bsim_transient::Evaluator for RustBsimEvaluator {
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation> {
+    ) -> Option<bsim_transient::Evaluation<4>> {
         let handle = self.workspace.handle(index)? as *mut CoBsim4;
-        let mut currents = [0.0; 4];
-        let mut conductance = [0.0; 16];
-        let mut charges = [0.0; 4];
-        let mut capacitance = [0.0; 16];
+        let mut evaluation = bsim_transient::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp_dc_transient(
                 handle,
                 terminals.as_ptr(),
-                currents.as_mut_ptr(),
-                conductance.as_mut_ptr(),
-                charges.as_mut_ptr(),
-                capacitance.as_mut_ptr(),
+                evaluation.currents.as_mut_ptr(),
+                evaluation.conductance.as_flattened_mut().as_mut_ptr(),
+                evaluation.charges.as_mut_ptr(),
+                evaluation.capacitance.as_flattened_mut().as_mut_ptr(),
                 co_bsim4::full_eval_forced(),
             )
         };
-        (status == OK).then_some(bsim_transient::Evaluation {
-            currents,
-            conductance,
-            charges,
-            capacitance,
-        })
+        (status == OK).then_some(evaluation)
     }
 }
 
-/// Non-owning circuit/grid solver for Rust-backed BSIM4 handles.
-#[pyclass(frozen)]
-pub(crate) struct Bsim4TransientProblem {
-    circuit: transient::Problem,
-    devices: Vec<bsim_transient::Device>,
-    handles: Vec<usize>,
+/// One device family's devices and model data, all solved by the shared
+/// `bsim_transient` engine through that family's `Evaluator`.
+#[derive(Clone)]
+enum Family {
+    /// Four-terminal native BSIM4 devices on caller-owned handles.
+    Bsim4 {
+        devices: Vec<bsim_transient::Device<4>>,
+        handles: Vec<usize>,
+    },
+    /// Verilog-A OTFTs (`co_core::otft_va`): three terminals, three internal
+    /// nodes and two `ddt` unknowns per device.
+    Otft {
+        devices: Vec<bsim_transient::Device<{ otft_va::NODES }>>,
+        params: Vec<otft::Params>,
+        /// Empty, or one entry per device when channel noise is requested.
+        noise: Vec<otft_va::NoiseConstants>,
+    },
 }
 
-/// The fixed-grid BSIM4 solve result handed to Python (see `solve_fixed_grid`):
+/// Unknowns each OTFT adds to the circuit (`d1 s1 gate1 xs xd`).
+const OTFT_INTERNAL: usize = otft_va::NODES - 3;
+
+/// Run `$body` with `$devices` / `$evaluator` bound to the family's devices and
+/// evaluator. The body is compiled once per family, so the engine is
+/// monomorphised per device type with no dispatch in its loops.
+macro_rules! with_family {
+    ($family:expr, $tolerances:expr, |$devices:ident, $evaluator:ident| $body:expr) => {
+        match $family {
+            Family::Bsim4 {
+                devices: $devices,
+                handles,
+            } => {
+                let (final_load, bypass) = $tolerances;
+                // The constructor rejects null handles; Python owns them
+                // through the solve.
+                let mut $evaluator = unsafe {
+                    RustBsimEvaluator::new_with_transient_tolerances(handles, final_load, bypass)
+                };
+                $body
+            }
+            Family::Otft {
+                devices: $devices,
+                params,
+                noise,
+            } => {
+                let mut $evaluator = otft_va::OtftEvaluator {
+                    params: &params,
+                    noise: &noise,
+                };
+                $body
+            }
+        }
+    };
+}
+
+/// A circuit and its devices for the shared transient / DC engine.
+///
+/// Python sees the circuit's own unknowns (`outer_size`: nodes then branch
+/// currents). Device-internal unknowns live between the nodes and the branch
+/// currents of the solved system; states are expanded on the way in and
+/// compressed on the way out, so they never cross the boundary.
+#[pyclass(frozen)]
+pub(crate) struct DeviceTransientProblem {
+    circuit: transient::Problem,
+    family: Family,
+    outer_nodes: usize,
+    outer_size: usize,
+}
+
+/// The fixed-grid solve result handed to Python (see `solve_fixed_grid`):
 /// `(completed, states, failures, first_failure, newton_iterations,
-/// bsim_evaluations, bsim_batches, gear2_predictor_steps, failed_steps,
+/// device_evaluations, device_batches, gear2_predictor_steps, failed_steps,
 /// recording)` with `recording` the `record=` result dict (`recording.rs`).
 type FixedGridTuple<'py> = (
     bool,
@@ -299,59 +347,192 @@ type FixedGridTuple<'py> = (
     Bound<'py, PyDict>,
 );
 
-impl Bsim4TransientProblem {
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn run_fixed_grid<'py>(
-        &self,
-        py: Python<'py>,
-        initial: PyReadonlyArray1<'py, f64>,
-        times: PyReadonlyArray1<'py, f64>,
-        inputs: PyReadonlyArray2<'py, f64>,
-        integration_method: &str,
-        max_iterations: usize,
-        voltage_tolerance: f64,
-        step_limit: f64,
-        gmin: f64,
-        final_load_tolerance: f64,
-        model_bypass_tolerance: f64,
-        profile: bool,
-        record: Option<&Bound<'py, PyDict>>,
-    ) -> PyResult<FixedGridTuple<'py>> {
-        let gear2 = match integration_method {
-            "be" => false,
-            "gear2" | "bdf2" => true,
-            other => {
+fn parse_gear2(integration_method: &str) -> PyResult<bool> {
+    match integration_method {
+        "be" => Ok(false),
+        "gear2" | "bdf2" => Ok(true),
+        other => Err(PyValueError::new_err(format!(
+            "unknown integration method {other:?}"
+        ))),
+    }
+}
+
+fn parse_devices<const N: usize>(
+    records: Vec<(Vec<TermRecord>, Vec<i64>)>,
+    family: &str,
+) -> PyResult<Vec<bsim_transient::Device<N>>> {
+    records
+        .into_iter()
+        .enumerate()
+        .map(|(index, (terms, rows))| {
+            if terms.len() != N || rows.len() != N {
                 return Err(PyValueError::new_err(format!(
-                    "unknown BSIM4 integration method {other:?}"
+                    "each {family} device needs {N} terms and rows"
                 )));
             }
-        };
-        let initial = initial
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
-        let times = times
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
-        let input_view = inputs.as_array();
-        let input_shape = input_view.dim();
-        if !input_view.is_standard_layout() {
-            return Err(PyValueError::new_err(
-                "inputs must be a C-contiguous float64 array",
-            ));
+            let mut device = bsim_transient::Device {
+                terms: [term((2, 0, 0.0)); N],
+                rows: [None; N],
+                evaluator_index: index,
+            };
+            for k in 0..N {
+                device.terms[k] = term(terms[k]);
+                device.rows[k] = optional_index(rows[k])?;
+            }
+            Ok(device)
+        })
+        .collect()
+}
+
+fn devices_valid<const N: usize>(
+    circuit: &transient::Problem,
+    devices: &[bsim_transient::Device<N>],
+) -> bool {
+    devices.iter().all(|device| {
+        device
+            .terms
+            .iter()
+            .all(|value| value.is_valid(circuit.node_count, true))
+            && device
+                .rows
+                .iter()
+                .flatten()
+                .all(|index| *index < circuit.node_count)
+    })
+}
+
+/// Evaluate every device once at `state` and append its `G`/`C` rows (and
+/// channel noise) in slot order; `Some(position)` names a device that failed.
+#[allow(clippy::too_many_arguments)]
+fn small_signal_rows<const N: usize, E: bsim_transient::Evaluator<N>>(
+    devices: &[bsim_transient::Device<N>],
+    evaluator: &mut E,
+    state: &[f64],
+    inputs: &[f64],
+    noise_frequency: Option<f64>,
+    g: &mut Vec<f64>,
+    c: &mut Vec<f64>,
+    currents: &mut Vec<f64>,
+    mut noise: Option<&mut Vec<f64>>,
+) -> Option<usize> {
+    for (position, device) in devices.iter().enumerate() {
+        let mut values = [0.0; N];
+        for (slot, term) in device.terms.iter().enumerate() {
+            match term.resolve(state, inputs) {
+                Some(value) => values[slot] = value,
+                None => return Some(position),
+            }
         }
-        let inputs = inputs
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("inputs must be a C-contiguous float64 array"))?;
-        let waveforms = transient::Waveforms::new(inputs, input_shape.0, input_shape.1)
-            .ok_or_else(|| PyValueError::new_err("invalid inputs shape"))?;
-        bsim_transient::validate_fixed_grid_input(
-            &self.circuit,
-            &self.devices,
-            initial,
-            times,
-            waveforms,
-        )
-        .map_err(core_error)?;
+        let evaluation = match evaluator.evaluate(device.evaluator_index, values) {
+            Some(evaluation) => evaluation,
+            None => return Some(position),
+        };
+        for row in 0..N {
+            g.extend_from_slice(&evaluation.conductance[row]);
+            c.extend_from_slice(&evaluation.capacitance[row]);
+        }
+        currents.extend_from_slice(&evaluation.currents);
+        if let (Some(out), Some(f)) = (noise.as_deref_mut(), noise_frequency) {
+            match evaluator.noise_ds(device.evaluator_index, values, f) {
+                Some(pair) => out.extend_from_slice(&pair),
+                None => return Some(position),
+            }
+        }
+    }
+    None
+}
+
+impl DeviceTransientProblem {
+    fn record_nodes(&self) -> usize {
+        match self.family {
+            Family::Bsim4 { .. } => 4,
+            Family::Otft { .. } => otft_va::NODES,
+        }
+    }
+
+    fn device_count(&self) -> usize {
+        match &self.family {
+            Family::Bsim4 { devices, .. } => devices.len(),
+            Family::Otft { devices, .. } => devices.len(),
+        }
+    }
+
+    /// A circuit-sized state with every internal unknown filled in: seeded
+    /// from the terminals (OTFT `d1 = d`, `s1 = s`, `gate1 = gate`, `ddt`
+    /// unknowns zero), then solved at DC with the terminals held, so a solve
+    /// starts from a consistent device state.
+    fn expand(&self, outer: &[f64], inputs: &[f64]) -> PyResult<Vec<f64>> {
+        if outer.len() != self.outer_size {
+            return Err(PyValueError::new_err(format!(
+                "state has {} entries, expected {}",
+                outer.len(),
+                self.outer_size
+            )));
+        }
+        let extra = self.circuit.size - self.outer_size;
+        let mut state = Vec::with_capacity(self.circuit.size);
+        state.extend_from_slice(&outer[..self.outer_nodes]);
+        state.resize(self.outer_nodes + extra, 0.0);
+        state.extend_from_slice(&outer[self.outer_nodes..]);
+        if let Family::Otft { devices, .. } = &self.family {
+            for device in devices {
+                for (internal, terminal) in [
+                    (otft_va::D1, otft_va::D),
+                    (otft_va::S1, otft_va::S),
+                    (otft_va::G1, otft_va::G),
+                ] {
+                    if let (Some(row), Some(value)) = (
+                        device.rows[internal],
+                        device.terms[terminal].resolve(&state, inputs),
+                    ) {
+                        state[row] = value;
+                    }
+                }
+            }
+        }
+        if extra > 0 {
+            let mut settled = state.clone();
+            let internal = self.outer_nodes..self.outer_nodes + extra;
+            let ok = with_family!(self.family.clone(), (0.0, 0.0), |devices, evaluator| {
+                bsim_transient::settle_internal_unknowns(
+                    &devices,
+                    &mut evaluator,
+                    &mut settled,
+                    inputs,
+                    internal,
+                    bsim_transient::SettleOptions::default(),
+                )
+            });
+            // A block that does not settle keeps its seed; the circuit Newton
+            // owns convergence from there.
+            if ok {
+                state = settled;
+            }
+        }
+        Ok(state)
+    }
+
+    /// The circuit's own unknowns of a solved state.
+    fn compress(&self, state: &[f64]) -> Vec<f64> {
+        let extra = self.circuit.size - self.outer_size;
+        let mut outer = Vec::with_capacity(self.outer_size);
+        outer.extend_from_slice(&state[..self.outer_nodes]);
+        outer.extend_from_slice(&state[self.outer_nodes + extra..]);
+        outer
+    }
+
+    fn compress_rows(&self, states: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+        if self.circuit.size == self.outer_size {
+            return states;
+        }
+        states.iter().map(|state| self.compress(state)).collect()
+    }
+
+    fn check_tolerances(
+        final_load_tolerance: f64,
+        model_bypass_tolerance: f64,
+        voltage_tolerance: f64,
+    ) -> PyResult<()> {
         if !final_load_tolerance.is_finite() || !(0.0..=1.0e-12).contains(&final_load_tolerance) {
             return Err(PyValueError::new_err(
                 "final_load_tolerance must be finite and within [0, 1e-12] V",
@@ -365,63 +546,17 @@ impl Bsim4TransientProblem {
                  [0, voltage_tolerance] V",
             ));
         }
-        let circuit = self.circuit.clone();
-        let devices = self.devices.clone();
-        let handles = self.handles.clone();
-        let width = circuit.size;
-        let sample_count = times.len();
-        let spec = recording::checked_record_spec(record, devices.len(), input_shape.0)?;
-        let result = py.detach(move || {
-            // Bsim4TransientProblem validates that every handle is non-zero;
-            // Python owns them through this solve.
-            let mut evaluator = unsafe {
-                RustBsimEvaluator::new_with_transient_tolerances(
-                    handles,
-                    final_load_tolerance,
-                    model_bypass_tolerance,
-                )
-            };
-            let options = bsim_transient::Options {
-                gear2,
-                max_iterations,
-                voltage_tolerance,
-                step_limit,
-                gmin,
-                profile,
-            };
-            bsim_transient::solve_fixed_grid_recording(
-                &circuit,
-                &devices,
-                &mut evaluator,
-                initial,
-                times,
-                waveforms,
-                options,
-                &spec,
-            )
-        });
-        let (result, recording) = result;
-        let states = rows_into_array2(py, result.states, width, "BSIM4 transient states")?;
-        Ok((
-            result.completed,
-            states,
-            result.failures,
-            result.first_failure.map_or(-1, |value| value as i64),
-            result.profile.newton_iterations,
-            result.profile.bsim_evaluations,
-            result.profile.bsim_batches,
-            result.profile.gear2_predictor_steps,
-            result.profile.failed_steps,
-            recording::recording_dict(py, recording, sample_count)?,
-        ))
+        Ok(())
     }
 }
 
 #[pymethods]
-impl Bsim4TransientProblem {
-    #[new]
-    fn new(
-        circuit: PyRef<'_, OtftTransientProblem>,
+impl DeviceTransientProblem {
+    /// Native BSIM4 devices: `devices` are `(terms[4], rows[4])` in
+    /// `(d, g, s, b)` order, one non-null handle each.
+    #[staticmethod]
+    fn bsim4(
+        circuit: PyRef<'_, CircuitProblem>,
         devices: Vec<(Vec<TermRecord>, Vec<i64>)>,
         handles: Vec<usize>,
     ) -> PyResult<Self> {
@@ -430,59 +565,127 @@ impl Bsim4TransientProblem {
                 "BSIM4 devices and handle arrays must have equal length",
             ));
         }
-        let devices = devices
-            .into_iter()
-            .enumerate()
-            .map(|(index, (terms, rows))| {
-                if terms.len() != 4 || rows.len() != 4 {
-                    return Err(PyValueError::new_err(
-                        "each BSIM4 transient device needs four terms and rows",
-                    ));
-                }
-                Ok(bsim_transient::Device {
-                    terms: [
-                        term(terms[0]),
-                        term(terms[1]),
-                        term(terms[2]),
-                        term(terms[3]),
-                    ],
-                    rows: [
-                        optional_index(rows[0])?,
-                        optional_index(rows[1])?,
-                        optional_index(rows[2])?,
-                        optional_index(rows[3])?,
-                    ],
-                    evaluator_index: index,
-                })
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        let mut circuit = circuit.problem.clone();
-        circuit.devices.clear();
-        let valid_devices = devices.iter().all(|device| {
-            device
-                .terms
-                .iter()
-                .all(|value| value.is_valid(circuit.node_count, true))
-                && device
-                    .rows
-                    .iter()
-                    .flatten()
-                    .all(|index| *index < circuit.node_count)
-        });
-        if !circuit.validate() || !valid_devices || handles.contains(&0) {
+        let devices = parse_devices::<4>(devices, "BSIM4")?;
+        let circuit = circuit.problem.clone();
+        if !circuit.validate() || !devices_valid(&circuit, &devices) || handles.contains(&0) {
             return Err(PyValueError::new_err(
                 "invalid BSIM4 transient topology or null handle",
             ));
         }
         Ok(Self {
+            outer_nodes: circuit.node_count,
+            outer_size: circuit.size,
             circuit,
-            devices,
-            handles,
+            family: Family::Bsim4 { devices, handles },
         })
     }
 
+    /// Verilog-A OTFTs: `devices` are `(terms[3], rows[3])` in `(d, g, s)`
+    /// order and `params` the 16-scalar parameter vector of each. `noise`,
+    /// when given, is `(temperature K, CI, w m, l m)` per device for the
+    /// channel-noise sources. The internal unknowns are allocated here.
+    #[staticmethod]
+    #[pyo3(signature = (circuit, devices, params, noise=None))]
+    fn otft(
+        circuit: PyRef<'_, CircuitProblem>,
+        devices: Vec<(Vec<TermRecord>, Vec<i64>)>,
+        params: Vec<Vec<f64>>,
+        noise: Option<Vec<(f64, f64, f64, f64)>>,
+    ) -> PyResult<Self> {
+        if devices.len() != params.len() {
+            return Err(PyValueError::new_err(
+                "OTFT devices and parameter arrays must have equal length",
+            ));
+        }
+        let noise: Vec<otft_va::NoiseConstants> = noise
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(temperature, ci, w_m, l_m)| otft_va::NoiseConstants {
+                temperature,
+                ci,
+                w_m,
+                l_m,
+            })
+            .collect();
+        if !noise.is_empty() && noise.len() != devices.len() {
+            return Err(PyValueError::new_err(
+                "OTFT noise constants must be empty or one per device",
+            ));
+        }
+        let outer = circuit.problem.clone();
+        let terminals = parse_devices::<3>(devices, "OTFT")?;
+        if !outer.validate() || !devices_valid(&outer, &terminals) {
+            return Err(PyValueError::new_err("invalid OTFT transient topology"));
+        }
+        let params = params
+            .into_iter()
+            .map(otft_params)
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut circuit = outer.with_internal_unknowns(OTFT_INTERNAL * terminals.len());
+        // Every internal unknown is algebraic (no charge of its own: d1/s1/gate1
+        // are resistive nodes, xs/xd implicit ddt variables), so the step
+        // controller budgets the circuit's nodes, as with a condensed device.
+        circuit.lte_excluded =
+            (outer.node_count..outer.node_count + OTFT_INTERNAL * terminals.len()).collect();
+        let shifted = |value: mna::Term| {
+            if value.kind == 0 && value.reference >= outer.node_count {
+                mna::Term {
+                    reference: value.reference + (circuit.size - outer.size),
+                    ..value
+                }
+            } else {
+                value
+            }
+        };
+        let devices = terminals
+            .iter()
+            .enumerate()
+            .map(|(k, terminal)| {
+                let base = outer.node_count + OTFT_INTERNAL * k;
+                let mut device = bsim_transient::Device {
+                    terms: [mna::Term {
+                        kind: 0,
+                        reference: 0,
+                        value: 0.0,
+                    }; otft_va::NODES],
+                    rows: [None; otft_va::NODES],
+                    evaluator_index: k,
+                };
+                for slot in 0..3 {
+                    device.terms[slot] = shifted(terminal.terms[slot]);
+                    device.rows[slot] = terminal.rows[slot];
+                }
+                for (offset, slot) in (3..otft_va::NODES).enumerate() {
+                    device.terms[slot].reference = base + offset;
+                    device.rows[slot] = Some(base + offset);
+                }
+                device
+            })
+            .collect();
+        Ok(Self {
+            outer_nodes: outer.node_count,
+            outer_size: outer.size,
+            circuit,
+            family: Family::Otft {
+                devices,
+                params,
+                noise,
+            },
+        })
+    }
+
+    /// `(outer unknowns, solved unknowns)`; they differ by the devices'
+    /// internal unknowns.
+    #[getter]
+    fn sizes(&self) -> (usize, usize) {
+        (self.outer_size, self.circuit.size)
+    }
+
     #[pyo3(signature = (
-        initial, inputs, max_iterations=80, voltage_tolerance=1e-10,
+        initial, inputs, max_iterations=80,
+        reltol=bsim_transient::DcOptions::SPECTRE_RELTOL,
+        vabstol=bsim_transient::DcOptions::SPECTRE_VABSTOL,
+        iabstol=bsim_transient::DcOptions::SPECTRE_IABSTOL,
         step_limit=0.25, gmin=1e-12
     ))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -492,7 +695,9 @@ impl Bsim4TransientProblem {
         initial: PyReadonlyArray1<'py, f64>,
         inputs: PyReadonlyArray1<'py, f64>,
         max_iterations: usize,
-        voltage_tolerance: f64,
+        reltol: f64,
+        vabstol: f64,
+        iabstol: f64,
         step_limit: f64,
         gmin: f64,
     ) -> PyResult<(bool, Bound<'py, PyArray1<f64>>, usize, f64)> {
@@ -502,37 +707,110 @@ impl Bsim4TransientProblem {
         let inputs = inputs
             .as_slice()
             .map_err(|_| PyValueError::new_err("inputs must be a contiguous float64 array"))?;
+        let initial = self.expand(initial, inputs)?;
         let circuit = self.circuit.clone();
-        let devices = self.devices.clone();
-        let handles = self.handles.clone();
+        let family = self.family.clone();
         let result = py.detach(move || {
-            // Bsim4TransientProblem validates that every handle is non-zero;
-            // Python owns them through this solve.
-            let mut evaluator = unsafe { RustBsimEvaluator::new(handles) };
-            bsim_transient::solve_dc(
-                &circuit,
-                &devices,
-                &mut evaluator,
-                initial,
-                inputs,
-                bsim_transient::DcOptions {
-                    max_iterations,
-                    voltage_tolerance,
-                    step_limit,
-                    gmin,
-                },
-            )
+            with_family!(family, (0.0, 0.0), |devices, evaluator| {
+                bsim_transient::solve_dc(
+                    &circuit,
+                    &devices,
+                    &mut evaluator,
+                    &initial,
+                    inputs,
+                    bsim_transient::DcOptions {
+                        max_iterations,
+                        reltol,
+                        vabstol,
+                        iabstol,
+                        step_limit,
+                        gmin,
+                    },
+                )
+            })
         });
         Ok((
             result.converged,
-            result.state.into_pyarray(py),
+            self.compress(&result.state).into_pyarray(py),
             result.iterations,
             result.residual_inf,
         ))
     }
 
+    /// Every device's small-signal matrices at a solved DC `state` (the
+    /// circuit's own unknowns): internal unknowns are settled with the
+    /// terminals held, then each device is evaluated once. Returns
+    /// `(slots, G, C, currents, noise)`: `G`/`C` are `(devices, slots, slots)`
+    /// flattened in the device's slot order (terminals first, then its
+    /// internal unknowns), `currents` `(devices, slots)` the DC current
+    /// leaving each slot's node into the device, and `noise`, when
+    /// `noise_frequency` is given, `(devices, 2)` drain-source
+    /// `[white, flicker]` at that frequency.
+    #[pyo3(signature = (state, inputs, noise_frequency=None))]
+    #[allow(clippy::type_complexity)]
+    fn device_small_signal<'py>(
+        &self,
+        py: Python<'py>,
+        state: PyReadonlyArray1<'py, f64>,
+        inputs: PyReadonlyArray1<'py, f64>,
+        noise_frequency: Option<f64>,
+    ) -> PyResult<(
+        usize,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Option<Bound<'py, PyArray1<f64>>>,
+    )> {
+        let state = state
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("state must be a contiguous float64 array"))?;
+        let inputs = inputs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("inputs must be a contiguous float64 array"))?;
+        if let Some(f) = noise_frequency
+            && !(f.is_finite() && f > 0.0)
+        {
+            return Err(PyValueError::new_err(
+                "noise_frequency must be positive and finite",
+            ));
+        }
+        let full = self.expand(state, inputs)?;
+        let slots = self.record_nodes();
+        let count = self.device_count();
+        let mut g = Vec::with_capacity(count * slots * slots);
+        let mut c = Vec::with_capacity(count * slots * slots);
+        let mut currents = Vec::with_capacity(count * slots);
+        let mut noise = noise_frequency.map(|_| Vec::with_capacity(2 * count));
+        let failed = with_family!(self.family.clone(), (0.0, 0.0), |devices, evaluator| {
+            small_signal_rows(
+                &devices,
+                &mut evaluator,
+                &full,
+                inputs,
+                noise_frequency,
+                &mut g,
+                &mut c,
+                &mut currents,
+                noise.as_mut(),
+            )
+        });
+        if let Some(position) = failed {
+            return Err(PyValueError::new_err(format!(
+                "device {position}: small-signal evaluation failed"
+            )));
+        }
+        Ok((
+            slots,
+            g.into_pyarray(py),
+            c.into_pyarray(py),
+            currents.into_pyarray(py),
+            noise.map(|n| n.into_pyarray(py)),
+        ))
+    }
+
     /// Fixed-grid solve; `record=` asks for per-sample recorders (see
-    /// `recording.rs`), returned as the last tuple entry.
+    /// `recording.rs`), returned as the last tuple entry. Recorders see the
+    /// solved system, internal unknowns included.
     #[pyo3(signature = (
         initial, times, inputs, integration_method="be", max_iterations=40,
         voltage_tolerance=1e-8, step_limit=0.25, gmin=1e-12,
@@ -556,21 +834,90 @@ impl Bsim4TransientProblem {
         profile: bool,
         record: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<FixedGridTuple<'py>> {
-        self.run_fixed_grid(
-            py,
-            initial,
-            times,
-            inputs,
-            integration_method,
+        let gear2 = parse_gear2(integration_method)?;
+        let initial = initial
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
+        let times = times
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
+        let input_view = inputs.as_array();
+        let input_shape = input_view.dim();
+        if !input_view.is_standard_layout() {
+            return Err(PyValueError::new_err(
+                "inputs must be a C-contiguous float64 array",
+            ));
+        }
+        let inputs = inputs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("inputs must be a C-contiguous float64 array"))?;
+        let waveforms = transient::Waveforms::new(inputs, input_shape.0, input_shape.1)
+            .ok_or_else(|| PyValueError::new_err("invalid inputs shape"))?;
+        let first_inputs: Vec<f64> = waveforms.sample(0).unwrap_or_default();
+        let initial = self.expand(initial, &first_inputs)?;
+        Self::check_tolerances(
+            final_load_tolerance,
+            model_bypass_tolerance,
+            voltage_tolerance,
+        )?;
+        let circuit = self.circuit.clone();
+        let family = self.family.clone();
+        let sample_count = times.len();
+        let spec = recording::checked_record_spec(
+            record,
+            self.device_count(),
+            self.record_nodes(),
+            input_shape.0,
+        )?;
+        let options = bsim_transient::Options {
+            gear2,
             max_iterations,
             voltage_tolerance,
             step_limit,
             gmin,
-            final_load_tolerance,
-            model_bypass_tolerance,
             profile,
-            record,
-        )
+        };
+        let (result, recording) = py
+            .detach(move || {
+                with_family!(
+                    family,
+                    (final_load_tolerance, model_bypass_tolerance),
+                    |devices, evaluator| {
+                        bsim_transient::validate_fixed_grid_input(
+                            &circuit, &devices, &initial, times, waveforms,
+                        )?;
+                        Ok(bsim_transient::solve_fixed_grid_recording(
+                            &circuit,
+                            &devices,
+                            &mut evaluator,
+                            &initial,
+                            times,
+                            waveforms,
+                            options,
+                            &spec,
+                        ))
+                    }
+                )
+            })
+            .map_err(core_error)?;
+        let states = rows_into_array2(
+            py,
+            self.compress_rows(result.states),
+            self.outer_size,
+            "transient states",
+        )?;
+        Ok((
+            result.completed,
+            states,
+            result.failures,
+            result.first_failure.map_or(-1, |value| value as i64),
+            result.profile.newton_iterations,
+            result.profile.bsim_evaluations,
+            result.profile.bsim_batches,
+            result.profile.gear2_predictor_steps,
+            result.profile.failed_steps,
+            recording::recording_dict(py, recording, sample_count)?,
+        ))
     }
 
     #[pyo3(signature = (times, integration_method="be"))]
@@ -580,15 +927,7 @@ impl Bsim4TransientProblem {
         times: PyReadonlyArray1<'py, f64>,
         integration_method: &str,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let gear2 = match integration_method {
-            "be" => false,
-            "gear2" | "bdf2" => true,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown BSIM4 integration method {other:?}"
-                )));
-            }
-        };
+        let gear2 = parse_gear2(integration_method)?;
         let times = times
             .as_slice()
             .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
@@ -605,7 +944,7 @@ impl Bsim4TransientProblem {
                 .map(|values| values.to_vec())
                 .collect(),
             3,
-            "BSIM4 fixed-grid coefficients",
+            "fixed-grid coefficients",
         )
     }
 
@@ -678,27 +1017,13 @@ impl Bsim4TransientProblem {
             .map_err(|_| PyValueError::new_err("inputs must be a C-contiguous float64 array"))?;
         let waveforms = transient::Waveforms::new(inputs, input_shape.0, input_shape.1)
             .ok_or_else(|| PyValueError::new_err("invalid inputs shape"))?;
-        bsim_transient::validate_fixed_grid_input(
-            &self.circuit,
-            &self.devices,
-            initial,
-            times,
-            waveforms,
-        )
-        .map_err(core_error)?;
-        if !final_load_tolerance.is_finite() || !(0.0..=1.0e-12).contains(&final_load_tolerance) {
-            return Err(PyValueError::new_err(
-                "final_load_tolerance must be finite and within [0, 1e-12] V",
-            ));
-        }
-        if !model_bypass_tolerance.is_finite()
-            || !(0.0..=voltage_tolerance).contains(&model_bypass_tolerance)
-        {
-            return Err(PyValueError::new_err(
-                "model_bypass_tolerance must be finite and within \
-                 [0, voltage_tolerance] V",
-            ));
-        }
+        let first_inputs: Vec<f64> = waveforms.sample(0).unwrap_or_default();
+        let initial = self.expand(initial, &first_inputs)?;
+        Self::check_tolerances(
+            final_load_tolerance,
+            model_bypass_tolerance,
+            voltage_tolerance,
+        )?;
         // 1.0 would let Newton stop exactly at the error the step controller
         // is about to measure, leaving no margin between the two.
         if !newton_error_fraction.is_finite() || !(0.0..=1.0).contains(&newton_error_fraction) {
@@ -707,52 +1032,62 @@ impl Bsim4TransientProblem {
             ));
         }
         let circuit = self.circuit.clone();
-        let devices = self.devices.clone();
-        let handles = self.handles.clone();
-        let width = circuit.size;
+        let family = self.family.clone();
         let input_count = input_shape.0;
-        let spec = recording::checked_record_spec(record, devices.len(), input_count)?;
-        let (result, recording) = py.detach(move || {
-            // Bsim4TransientProblem validates that every handle is non-zero;
-            // Python owns them through this solve.
-            let mut evaluator = unsafe {
-                RustBsimEvaluator::new_with_transient_tolerances(
-                    handles,
-                    final_load_tolerance,
-                    model_bypass_tolerance,
+        let spec = recording::checked_record_spec(
+            record,
+            self.device_count(),
+            self.record_nodes(),
+            input_count,
+        )?;
+        let options = bsim_transient::AdaptiveOptions {
+            newton: bsim_transient::Options {
+                gear2: true,
+                max_iterations,
+                voltage_tolerance,
+                step_limit,
+                gmin,
+                profile,
+            },
+            max_step,
+            reltol,
+            voltage_abstol,
+            current_abstol,
+            max_steps,
+            initial_step,
+            newton_error_fraction,
+        };
+        let (result, recording) = py
+            .detach(move || {
+                with_family!(
+                    family,
+                    (final_load_tolerance, model_bypass_tolerance),
+                    |devices, evaluator| {
+                        bsim_transient::validate_fixed_grid_input(
+                            &circuit, &devices, &initial, times, waveforms,
+                        )?;
+                        Ok(bsim_transient::solve_adaptive_gear2_recording(
+                            &circuit,
+                            &devices,
+                            &mut evaluator,
+                            &initial,
+                            times,
+                            waveforms,
+                            options,
+                            &spec,
+                        ))
+                    }
                 )
-            };
-            bsim_transient::solve_adaptive_gear2_recording(
-                &circuit,
-                &devices,
-                &mut evaluator,
-                initial,
-                times,
-                waveforms,
-                bsim_transient::AdaptiveOptions {
-                    newton: bsim_transient::Options {
-                        gear2: true,
-                        max_iterations,
-                        voltage_tolerance,
-                        step_limit,
-                        gmin,
-                        profile,
-                    },
-                    max_step,
-                    reltol,
-                    voltage_abstol,
-                    current_abstol,
-                    max_steps,
-                    initial_step,
-                    newton_error_fraction,
-                },
-                &spec,
-            )
-        });
+            })
+            .map_err(core_error)?;
         let sample_count = result.times.len();
-        let states = rows_into_array2(py, result.states, width, "BSIM4 adaptive states")?;
-        let accepted_inputs =
-            rows_into_array2(py, result.inputs, input_count, "BSIM4 adaptive inputs")?;
+        let states = rows_into_array2(
+            py,
+            self.compress_rows(result.states),
+            self.outer_size,
+            "adaptive states",
+        )?;
+        let accepted_inputs = rows_into_array2(py, result.inputs, input_count, "adaptive inputs")?;
         let coefficients = rows_into_array2(
             py,
             result
@@ -761,7 +1096,7 @@ impl Bsim4TransientProblem {
                 .map(|values| values.to_vec())
                 .collect(),
             3,
-            "BSIM4 adaptive coefficients",
+            "adaptive coefficients",
         )?;
         Ok((
             result.completed,
@@ -788,10 +1123,9 @@ impl Bsim4TransientProblem {
 }
 
 #[pymethods]
-impl OtftTransientProblem {
+impl CircuitProblem {
     #[new]
     fn new(spec: &Bound<'_, PyDict>) -> PyResult<Self> {
-        let devices: Vec<DeviceRecord> = required(spec, "devices")?;
         let resistors: Vec<ResistorRecord> = required(spec, "resistors")?;
         let capacitors: Vec<CapacitorRecord> = required(spec, "capacitors")?;
         let current_sources: Vec<CurrentSourceRecord> = required(spec, "current_sources")?;
@@ -802,23 +1136,9 @@ impl OtftTransientProblem {
         let cccs: Vec<CccsRecord> = required(spec, "cccs")?;
         let ccvs: Vec<CcvsRecord> = required(spec, "ccvs")?;
         let problem = transient::Problem {
+            lte_excluded: Vec::new(),
             node_count: required(spec, "node_count")?,
             size: required(spec, "size")?,
-            devices: devices
-                .into_iter()
-                .map(|record| {
-                    Ok(transient::Device {
-                        drain: term(record.0),
-                        gate: term(record.1),
-                        source: term(record.2),
-                        di: optional_index(record.3)?,
-                        gi: optional_index(record.4)?,
-                        si: optional_index(record.5)?,
-                        use_abs: record.6,
-                        params: otft_params(record.7)?,
-                    })
-                })
-                .collect::<PyResult<_>>()?,
             resistors: resistors
                 .into_iter()
                 .map(|record| {
@@ -936,443 +1256,5 @@ impl OtftTransientProblem {
         };
         problem.try_validate().map_err(core_error)?;
         Ok(Self { problem })
-    }
-
-    #[pyo3(signature = (
-        state, previous_state, input_now, input_previous, h,
-        cap_mode=0, bdf=(1.0, -1.0, 0.0), previous2_state=None,
-        input_previous2=None, gmin=1e-12, hh=1e-3
-    ))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn stamp(
-        &self,
-        py: Python<'_>,
-        state: Vec<f64>,
-        previous_state: Vec<f64>,
-        input_now: Vec<f64>,
-        input_previous: Vec<f64>,
-        h: f64,
-        cap_mode: i64,
-        bdf: (f64, f64, f64),
-        previous2_state: Option<Vec<f64>>,
-        input_previous2: Option<Vec<f64>>,
-        gmin: f64,
-        hh: f64,
-    ) -> PyResult<(
-        bool,
-        Vec<f64>,
-        Vec<Vec<f64>>,
-        Vec<(bool, f64, f64)>,
-        (usize, usize, usize, usize, usize),
-    )> {
-        if state.len() != self.problem.size
-            || previous_state.len() != self.problem.size
-            || previous2_state
-                .as_ref()
-                .is_some_and(|value| value.len() != self.problem.size)
-            || !h.is_finite()
-            || h <= 0.0
-        {
-            return Err(PyValueError::new_err(
-                "transient stamp state lengths must match topology and h must be positive",
-            ));
-        }
-        let problem = self.problem.clone();
-        Ok(py.detach(move || {
-            let mut caches = vec![transient::DeviceCache::default(); problem.devices.len()];
-            let mut history = transient::HistoryTerms::new(&problem);
-            let history_ok = transient::fill_history_terms(
-                &problem,
-                &mut caches,
-                &previous_state,
-                &input_previous,
-                cap_mode,
-                &mut history,
-            );
-            let mut history2 = transient::HistoryTerms::new(&problem);
-            let history2_ok = match previous2_state {
-                Some(previous2) => {
-                    let mut cache2 = vec![transient::DeviceCache::default(); problem.devices.len()];
-                    transient::fill_history_terms(
-                        &problem,
-                        &mut cache2,
-                        &previous2,
-                        input_previous2.as_deref().unwrap_or(&input_previous),
-                        cap_mode,
-                        &mut history2,
-                    )
-                }
-                None => {
-                    history2.clone_from(&history);
-                    true
-                }
-            };
-            let mut system = mna::DenseSystem::new(problem.size);
-            let mut stats = transient::DeviceSolveStats::default();
-            let ok = history_ok
-                && history2_ok
-                && transient::stamp_system(
-                    &problem,
-                    &mut caches,
-                    &state,
-                    &input_now,
-                    &history,
-                    &history2,
-                    transient::StampOptions {
-                        h,
-                        gmin,
-                        hh,
-                        cap_mode,
-                        derivative_row: [bdf.0, bdf.1, bdf.2],
-                    },
-                    &mut system,
-                    &mut stats,
-                );
-            let matrix = system
-                .jacobian
-                .chunks(problem.size)
-                .map(<[f64]>::to_vec)
-                .collect();
-            let caches = caches
-                .into_iter()
-                .map(|cache| (cache.valid, cache.vs1, cache.vd1))
-                .collect();
-            (
-                ok,
-                system.residual,
-                matrix,
-                caches,
-                (
-                    stats.solves,
-                    stats.attempts,
-                    stats.iterations,
-                    stats.fd_fallbacks,
-                    stats.terminal_fd_fallbacks,
-                ),
-            )
-        }))
-    }
-
-    #[pyo3(signature = (
-        seed, previous_state, input_now, input_previous, h,
-        previous2_state=None, input_previous2=None, h_previous=0.0,
-        max_iterations=30, step_limit=5.0, voltage_tolerance=1e-8,
-        fallback_accept=false, fallback_tolerance=1e-9,
-        clip_lo=f64::INFINITY, clip_hi=f64::NEG_INFINITY,
-        gmin=1e-12, hh=1e-3, cap_mode=0
-    ))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn newton_step(
-        &self,
-        py: Python<'_>,
-        seed: Vec<f64>,
-        previous_state: Vec<f64>,
-        input_now: Vec<f64>,
-        input_previous: Vec<f64>,
-        h: f64,
-        previous2_state: Option<Vec<f64>>,
-        input_previous2: Option<Vec<f64>>,
-        h_previous: f64,
-        max_iterations: usize,
-        step_limit: f64,
-        voltage_tolerance: f64,
-        fallback_accept: bool,
-        fallback_tolerance: f64,
-        clip_lo: f64,
-        clip_hi: f64,
-        gmin: f64,
-        hh: f64,
-        cap_mode: i64,
-    ) -> PyResult<(
-        Vec<f64>,
-        usize,
-        bool,
-        bool,
-        f64,
-        f64,
-        (usize, usize, usize, usize, usize),
-    )> {
-        if seed.len() != self.problem.size
-            || previous_state.len() != self.problem.size
-            || previous2_state
-                .as_ref()
-                .is_some_and(|value| value.len() != self.problem.size)
-            || !h.is_finite()
-            || h <= 0.0
-        {
-            return Err(PyValueError::new_err(
-                "transient Newton state lengths must match topology and h must be positive",
-            ));
-        }
-        let problem = self.problem.clone();
-        Ok(py.detach(move || {
-            let previous2 = previous2_state.unwrap_or_else(|| previous_state.clone());
-            let input2 = input_previous2.unwrap_or_else(|| input_previous.clone());
-            let mut caches = vec![transient::DeviceCache::default(); problem.devices.len()];
-            let mut state = vec![0.0; problem.size];
-            let mut system = mna::DenseSystem::new(problem.size);
-            let mut stats = transient::DeviceSolveStats::default();
-            let result = transient::newton_step(
-                &problem,
-                &mut caches,
-                &seed,
-                &previous_state,
-                &input_now,
-                &input_previous,
-                h,
-                &previous2,
-                &input2,
-                h_previous,
-                transient::NewtonOptions {
-                    max_iterations,
-                    step_limit,
-                    voltage_tolerance,
-                    fallback_accept,
-                    fallback_tolerance,
-                    clip_lo,
-                    clip_hi,
-                    gmin,
-                    hh,
-                    cap_mode,
-                },
-                &mut state,
-                &mut system,
-                &mut stats,
-            );
-            (
-                state,
-                result.iterations,
-                result.converged,
-                result.usable,
-                result.residual_inf,
-                result.step_inf,
-                (
-                    stats.solves,
-                    stats.attempts,
-                    stats.iterations,
-                    stats.fd_fallbacks,
-                    stats.terminal_fd_fallbacks,
-                ),
-            )
-        }))
-    }
-
-    #[pyo3(signature = (
-        initial, times, inputs, edge_mask=Vec::new(), integration_method="be",
-        max_step=-1.0, flat_max_step=-1.0, max_retry_subdivisions=0,
-        max_iterations=30, step_limit=5.0, voltage_tolerance=1e-8,
-        fallback_accept=false, fallback_tolerance=1e-9,
-        clip_lo=f64::INFINITY, clip_hi=f64::NEG_INFINITY,
-        gmin=1e-12, hh=1e-3, cap_mode=0, profile=false
-    ))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn solve_fixed_grid<'py>(
-        &self,
-        py: Python<'py>,
-        initial: PyReadonlyArray1<'py, f64>,
-        times: PyReadonlyArray1<'py, f64>,
-        inputs: PyReadonlyArray2<'py, f64>,
-        edge_mask: Vec<bool>,
-        integration_method: &str,
-        max_step: f64,
-        flat_max_step: f64,
-        max_retry_subdivisions: usize,
-        max_iterations: usize,
-        step_limit: f64,
-        voltage_tolerance: f64,
-        fallback_accept: bool,
-        fallback_tolerance: f64,
-        clip_lo: f64,
-        clip_hi: f64,
-        gmin: f64,
-        hh: f64,
-        cap_mode: i64,
-        profile: bool,
-    ) -> PyResult<(
-        bool,
-        Bound<'py, PyArray2<f64>>,
-        usize,
-        i64,
-        Vec<usize>,
-        Bound<'py, PyArray1<f64>>,
-    )> {
-        let gear2 = match integration_method {
-            "be" => false,
-            "gear2" => true,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown Rust integration method {other:?}"
-                )));
-            }
-        };
-        let initial = initial
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
-        let times = times
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
-        let input_view = inputs.as_array();
-        let input_shape = input_view.dim();
-        if !input_view.is_standard_layout() {
-            return Err(PyValueError::new_err(
-                "inputs must be a C-contiguous float64 array",
-            ));
-        }
-        let inputs = inputs
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("inputs must be a C-contiguous float64 array"))?;
-        let waveforms = transient::Waveforms::new(inputs, input_shape.0, input_shape.1)
-            .ok_or_else(|| PyValueError::new_err("invalid inputs shape"))?;
-        transient::validate_fixed_grid_input(&self.problem, initial, times, waveforms, &edge_mask)
-            .map_err(core_error)?;
-        let problem = self.problem.clone();
-        let width = problem.size;
-        let result = py.detach(move || {
-            transient::solve_fixed_grid(
-                &problem,
-                initial,
-                times,
-                waveforms,
-                &edge_mask,
-                transient::FixedGridOptions {
-                    newton: transient::NewtonOptions {
-                        max_iterations,
-                        step_limit,
-                        voltage_tolerance,
-                        fallback_accept,
-                        fallback_tolerance,
-                        clip_lo,
-                        clip_hi,
-                        gmin,
-                        hh,
-                        cap_mode,
-                    },
-                    gear2,
-                    max_step,
-                    flat_max_step,
-                    max_retry_subdivisions,
-                    profile,
-                },
-            )
-        });
-        let states = rows_into_array2(py, result.states, width, "OTFT transient states")?;
-        let profile = result.profile.to_vec().into_pyarray(py);
-        Ok((
-            result.completed,
-            states,
-            result.substeps,
-            result.failed_index.map_or(-1, |value| value as i64),
-            result.failed_intervals,
-            profile,
-        ))
-    }
-
-    #[pyo3(signature = (
-        initial, source_times, source_inputs, max_step=-1.0,
-        reltol=1e-4, voltage_abstol=1e-6, current_abstol=1e-12,
-        max_steps=200000, initial_step=-1.0,
-        max_iterations=30, step_limit=5.0, voltage_tolerance=1e-8,
-        fallback_accept=false, fallback_tolerance=1e-9,
-        clip_lo=f64::INFINITY, clip_hi=f64::NEG_INFINITY,
-        gmin=1e-12, hh=1e-3, cap_mode=0, profile=false
-    ))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn solve_adaptive_gear2<'py>(
-        &self,
-        py: Python<'py>,
-        initial: PyReadonlyArray1<'py, f64>,
-        source_times: PyReadonlyArray1<'py, f64>,
-        source_inputs: PyReadonlyArray2<'py, f64>,
-        max_step: f64,
-        reltol: f64,
-        voltage_abstol: f64,
-        current_abstol: f64,
-        max_steps: usize,
-        initial_step: f64,
-        max_iterations: usize,
-        step_limit: f64,
-        voltage_tolerance: f64,
-        fallback_accept: bool,
-        fallback_tolerance: f64,
-        clip_lo: f64,
-        clip_hi: f64,
-        gmin: f64,
-        hh: f64,
-        cap_mode: i64,
-        profile: bool,
-    ) -> PyResult<(
-        bool,
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray2<f64>>,
-        Bound<'py, PyArray2<f64>>,
-        usize,
-        usize,
-        Bound<'py, PyArray1<f64>>,
-    )> {
-        let initial = initial
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
-        let source_times = source_times.as_slice().map_err(|_| {
-            PyValueError::new_err("source_times must be a contiguous float64 array")
-        })?;
-        let input_view = source_inputs.as_array();
-        let input_shape = input_view.dim();
-        if !input_view.is_standard_layout() {
-            return Err(PyValueError::new_err(
-                "source_inputs must be a C-contiguous float64 array",
-            ));
-        }
-        let source_inputs = source_inputs.as_slice().map_err(|_| {
-            PyValueError::new_err("source_inputs must be a C-contiguous float64 array")
-        })?;
-        let waveforms = transient::Waveforms::new(source_inputs, input_shape.0, input_shape.1)
-            .ok_or_else(|| PyValueError::new_err("invalid source_inputs shape"))?;
-        transient::validate_adaptive_input(&self.problem, initial, source_times, waveforms)
-            .map_err(core_error)?;
-        let problem = self.problem.clone();
-        let state_width = problem.size;
-        let input_width = input_shape.0;
-        let result = py.detach(move || {
-            transient::solve_adaptive_gear2(
-                &problem,
-                initial,
-                source_times,
-                waveforms,
-                transient::AdaptiveOptions {
-                    newton: transient::NewtonOptions {
-                        max_iterations,
-                        step_limit,
-                        voltage_tolerance,
-                        fallback_accept,
-                        fallback_tolerance,
-                        clip_lo,
-                        clip_hi,
-                        gmin,
-                        hh,
-                        cap_mode,
-                    },
-                    max_step,
-                    reltol,
-                    voltage_abstol,
-                    current_abstol,
-                    max_steps,
-                    initial_step,
-                    profile,
-                },
-            )
-        });
-        let times = result.times.into_pyarray(py);
-        let states = rows_into_array2(py, result.states, state_width, "adaptive OTFT states")?;
-        let inputs = rows_into_array2(py, result.inputs, input_width, "adaptive OTFT inputs")?;
-        let profile = result.profile.to_vec().into_pyarray(py);
-        Ok((
-            result.completed,
-            times,
-            states,
-            inputs,
-            result.substeps,
-            result.rejected,
-            profile,
-        ))
     }
 }

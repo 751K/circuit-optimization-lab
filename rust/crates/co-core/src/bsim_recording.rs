@@ -27,7 +27,7 @@ use crate::transient::Problem as CircuitProblem;
 
 /// One accepted sample, as a driver hands it to the recorders.
 #[derive(Clone, Copy, Debug)]
-pub struct Sample<'a> {
+pub struct Sample<'a, const N: usize> {
     /// Accepted-sample index (a grid index on the fixed grid).
     pub index: usize,
     pub time: f64,
@@ -36,20 +36,20 @@ pub struct Sample<'a> {
     /// The step's scaled integration coefficients `[a0, a1, a2]`
     /// (`dq/dt ~ a0 q_k + a1 q_{k-1} + a2 q_{k-2}`); zero at the first sample.
     pub coefficients: [f64; 3],
-    /// Each device's `[d, g, s, b]` terminal voltages.
-    pub terminals: &'a [[f64; 4]],
+    /// Each device's node voltages (`[d, g, s, b]` for a BSIM4 device).
+    pub terminals: &'a [[f64; N]],
     /// Each device's I/G/Q/C at the accepted state.
-    pub evaluations: &'a [Evaluation],
+    pub evaluations: &'a [Evaluation<N>],
     /// The device charges at the two previous samples the coefficients act on.
-    pub charge1: &'a [[f64; 4]],
-    pub charge2: &'a [[f64; 4]],
+    pub charge1: &'a [[f64; N]],
+    pub charge2: &'a [[f64; N]],
 }
 
 /// What a recorder may read besides the sample: the circuit and its devices.
 #[derive(Clone, Copy, Debug)]
-pub struct RecordEnv<'a> {
+pub struct RecordEnv<'a, const N: usize> {
     pub circuit: &'a CircuitProblem,
-    pub devices: &'a [Device],
+    pub devices: &'a [Device<N>],
     pub gmin: f64,
 }
 
@@ -58,13 +58,18 @@ pub trait Recorder {
     /// Record `sample`, overwriting whatever an earlier solve of the same
     /// index left. `evaluator` is the solve's own (for extra model queries
     /// such as noise, at the sample's terminals).
-    fn record<E: Evaluator>(&mut self, env: &RecordEnv<'_>, evaluator: &mut E, sample: &Sample<'_>);
+    fn record<const N: usize, E: Evaluator<N>>(
+        &mut self,
+        env: &RecordEnv<'_, N>,
+        evaluator: &mut E,
+        sample: &Sample<'_, N>,
+    );
 
     /// Size every buffer to exactly `samples` rows.
     fn finish(&mut self, samples: usize);
 }
 
-/// A `(device position, terminal 0..4 = d g s b, column, weight)` tap of
+/// A `(device position, device node (d g s b for BSIM4), column, weight)` tap of
 /// [`TerminalSinks`].
 pub type Tap = (usize, usize, usize, f64);
 
@@ -89,14 +94,14 @@ pub struct RecordSpec {
 impl RecordSpec {
     /// Check the request against a circuit with `devices` devices and
     /// `inputs` waveform inputs.
-    pub fn validate(&self, devices: usize, inputs: usize) -> Result<(), String> {
+    pub fn validate(&self, devices: usize, nodes: usize, inputs: usize) -> Result<(), String> {
         if let Some((columns, taps)) = &self.terminal_sinks {
             let bad = taps.iter().any(|&(device, terminal, column, weight)| {
-                device >= devices || terminal >= 4 || column >= *columns || !weight.is_finite()
+                device >= devices || terminal >= nodes || column >= *columns || !weight.is_finite()
             });
             if bad {
                 return Err(
-                    "terminal_sinks taps must be (device < devices, terminal < 4, \
+                    "terminal_sinks taps must be (device < devices, node < device nodes, \
                             column < columns, finite weight)"
                         .into(),
                 );
@@ -128,16 +133,16 @@ pub struct Recording {
 impl Recording {
     /// Empty recorders for `spec`, with room for `samples` rows (a hint: they
     /// grow as needed).
-    pub fn new(
+    pub fn new<const N: usize>(
         spec: &RecordSpec,
         circuit: &CircuitProblem,
-        devices: &[Device],
+        devices: &[Device<N>],
         samples: usize,
     ) -> Self {
         Self {
             device_history: spec
                 .device_history
-                .then(|| DeviceHistory::new(devices.len(), samples)),
+                .then(|| DeviceHistory::new(devices.len(), N, samples)),
             terminal_sinks: spec
                 .terminal_sinks
                 .as_ref()
@@ -162,11 +167,11 @@ impl Recording {
 }
 
 impl Recorder for Recording {
-    fn record<E: Evaluator>(
+    fn record<const N: usize, E: Evaluator<N>>(
         &mut self,
-        env: &RecordEnv<'_>,
+        env: &RecordEnv<'_, N>,
         evaluator: &mut E,
-        sample: &Sample<'_>,
+        sample: &Sample<'_, N>,
     ) {
         if let Some(r) = self.device_history.as_mut() {
             r.record(env, evaluator, sample);
@@ -206,44 +211,47 @@ fn row_mut(buffer: &mut Vec<f64>, width: usize, index: usize) -> &mut [f64] {
 #[derive(Clone, Debug, Default)]
 pub struct DeviceHistory {
     pub devices: usize,
-    pub currents: Vec<[f64; 4]>,
-    pub charges: Vec<[f64; 4]>,
+    /// Nodes per device (4 for BSIM4).
+    pub nodes: usize,
+    /// Row-major `samples x devices x nodes`.
+    pub currents: Vec<f64>,
+    pub charges: Vec<f64>,
 }
 
 impl DeviceHistory {
-    pub fn new(devices: usize, samples: usize) -> Self {
+    pub fn new(devices: usize, nodes: usize, samples: usize) -> Self {
         Self {
             devices,
-            currents: Vec::with_capacity(samples * devices),
-            charges: Vec::with_capacity(samples * devices),
+            nodes,
+            currents: Vec::with_capacity(samples * devices * nodes),
+            charges: Vec::with_capacity(samples * devices * nodes),
         }
     }
 }
 
 impl Recorder for DeviceHistory {
-    fn record<E: Evaluator>(
+    fn record<const N: usize, E: Evaluator<N>>(
         &mut self,
-        _env: &RecordEnv<'_>,
+        _env: &RecordEnv<'_, N>,
         _evaluator: &mut E,
-        sample: &Sample<'_>,
+        sample: &Sample<'_, N>,
     ) {
-        let (start, end) = (
-            sample.index * self.devices,
-            (sample.index + 1) * self.devices,
-        );
-        if self.currents.len() < end {
-            self.currents.resize(end, [0.0; 4]);
-            self.charges.resize(end, [0.0; 4]);
-        }
+        debug_assert_eq!(self.nodes, N);
+        let width = self.devices * N;
+        let currents = row_mut(&mut self.currents, width, sample.index);
         for (k, evaluation) in sample.evaluations.iter().enumerate() {
-            self.currents[start + k] = evaluation.currents;
-            self.charges[start + k] = evaluation.charges;
+            currents[k * N..(k + 1) * N].copy_from_slice(&evaluation.currents);
+        }
+        let charges = row_mut(&mut self.charges, width, sample.index);
+        for (k, evaluation) in sample.evaluations.iter().enumerate() {
+            charges[k * N..(k + 1) * N].copy_from_slice(&evaluation.charges);
         }
     }
 
     fn finish(&mut self, samples: usize) {
-        self.currents.resize(samples * self.devices, [0.0; 4]);
-        self.charges.resize(samples * self.devices, [0.0; 4]);
+        let width = self.devices * self.nodes;
+        self.currents.resize(samples * width, 0.0);
+        self.charges.resize(samples * width, 0.0);
     }
 }
 
@@ -275,11 +283,11 @@ impl TerminalSinks {
 }
 
 impl Recorder for TerminalSinks {
-    fn record<E: Evaluator>(
+    fn record<const N: usize, E: Evaluator<N>>(
         &mut self,
-        _env: &RecordEnv<'_>,
+        _env: &RecordEnv<'_, N>,
         _evaluator: &mut E,
-        sample: &Sample<'_>,
+        sample: &Sample<'_, N>,
     ) {
         let [a0, a1, a2] = sample.coefficients;
         let row = row_mut(&mut self.values, self.columns, sample.index);
@@ -310,10 +318,10 @@ enum Mat {
 /// solved rows x solved columns), linear elements, ideal-source rows and gmin,
 /// as `put(matrix, row, column, value)` in a fixed order. With zero-valued
 /// evaluations it enumerates the structural nonzeros.
-fn stamp_linearization(
+fn stamp_linearization<const N: usize>(
     circuit: &CircuitProblem,
-    devices: &[Device],
-    evaluations: &[Evaluation],
+    devices: &[Device<N>],
+    evaluations: &[Evaluation<N>],
     gmin: f64,
     mut put: impl FnMut(Mat, usize, usize, f64),
 ) {
@@ -322,8 +330,8 @@ fn stamp_linearization(
             let Some(row) = *row else { continue };
             for (tc, column) in device.rows.iter().enumerate() {
                 let Some(column) = *column else { continue };
-                put(Mat::G, row, column, evaluation.conductance[tr * 4 + tc]);
-                put(Mat::C, row, column, evaluation.capacitance[tr * 4 + tc]);
+                put(Mat::G, row, column, evaluation.conductance[tr][tc]);
+                put(Mat::C, row, column, evaluation.capacitance[tr][tc]);
             }
         }
     }
@@ -412,10 +420,10 @@ fn stamp_linearization(
 /// The input-coupling stamps: d(KCL residual)/d(input) into `G` and
 /// d(charge)/d(input) into `C`, as `put(matrix, row, input column, value)`
 /// for the waveform inputs listed in `inputs` (column order).
-fn stamp_input_coupling(
+fn stamp_input_coupling<const N: usize>(
     circuit: &CircuitProblem,
-    devices: &[Device],
-    evaluations: &[Evaluation],
+    devices: &[Device<N>],
+    evaluations: &[Evaluation<N>],
     inputs: &[usize],
     mut put: impl FnMut(Mat, usize, usize, f64),
 ) {
@@ -427,10 +435,10 @@ fn stamp_input_coupling(
     for (device, evaluation) in devices.iter().zip(evaluations) {
         for (tr, row) in device.rows.iter().enumerate() {
             let Some(row) = *row else { continue };
-            for tc in 0..4 {
+            for tc in 0..N {
                 if let Some(j) = col(device.terms[tc]) {
-                    put(Mat::G, row, j, evaluation.conductance[tr * 4 + tc]);
-                    put(Mat::C, row, j, evaluation.capacitance[tr * 4 + tc]);
+                    put(Mat::G, row, j, evaluation.conductance[tr][tc]);
+                    put(Mat::C, row, j, evaluation.capacitance[tr][tc]);
                 }
             }
         }
@@ -585,18 +593,18 @@ pub struct Linearization {
 }
 
 impl Linearization {
-    pub fn new(
+    pub fn new<const N: usize>(
         circuit: &CircuitProblem,
-        devices: &[Device],
+        devices: &[Device<N>],
         samples: usize,
         noise_frequency: Option<f64>,
     ) -> Self {
         Self::with_inputs(circuit, devices, samples, noise_frequency, Vec::new())
     }
 
-    pub fn with_inputs(
+    pub fn with_inputs<const N: usize>(
         circuit: &CircuitProblem,
-        devices: &[Device],
+        devices: &[Device<N>],
         samples: usize,
         noise_frequency: Option<f64>,
         inputs: Vec<usize>,
@@ -637,11 +645,11 @@ impl Linearization {
 }
 
 impl Recorder for Linearization {
-    fn record<E: Evaluator>(
+    fn record<const N: usize, E: Evaluator<N>>(
         &mut self,
-        env: &RecordEnv<'_>,
+        env: &RecordEnv<'_, N>,
         evaluator: &mut E,
-        sample: &Sample<'_>,
+        sample: &Sample<'_, N>,
     ) {
         let (circuit, devices) = (env.circuit, env.devices);
         let (g, c) = (&mut self.conductance, &mut self.capacitance);

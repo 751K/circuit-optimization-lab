@@ -980,15 +980,11 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
                            V0=None, charge_injection=True,
                            charge_scale=1.0, charge_source_split=0.5,
                            refine_edges=True, edge_points=9,
-                           signed_switches=True,
-                           transient_max_step=None, max_retry_subdivisions=1,
-                           transient_flat_max_step=None,
+                           transient_max_step=None,
                            newton_maxit=60, newton_step_limit=2.0,
                            newton_vtol=1e-8,
-                           fallback_full_jacobian=False,
-                           fallback_least_squares=True, fallback_tol=1e-10,
                            base_topo=AFE_TOPO, output_filter=None,
-                           rail_margin=2.0, profile=False,
+                           profile=False,
                            split_input_pair=False, integration_method="be"):
     """Transient of the eight-PMOS chopper with finite-edge clocks.
 
@@ -1049,11 +1045,6 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
             tgrid, f_chop, v_low=0.0, v_high=bias["VDD"],
             edge_time=edge_time, dead_time=dead_time,
             phase_offset=clock_phase_offset)
-    edge_intervals = ((np.abs(np.diff(clk_a)) > 1e-12) |
-                      (np.abs(np.diff(clk_b)) > 1e-12))
-    transient_edge_mask = np.zeros(len(tgrid), dtype=bool)
-    transient_edge_mask[:-1] |= edge_intervals
-    transient_edge_mask[1:] |= edge_intervals
     tbias = dict(bias)
     tbias.update({"VIP": float(vip[0]), "VIN": float(vin[0]),
                   "CLK_A": float(clk_a[0]), "CLK_B": float(clk_b[0])})
@@ -1077,9 +1068,6 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
     if transient_max_step is None:
         transient_max_step = (float(edge_time) / 20.0
                               if edge_time else period / 200.0)
-    if transient_flat_max_step is None:
-        transient_flat_max_step = (max(float(transient_max_step), float(edge_time) / 18.0)
-                                   if edge_time else 0.0)
     if V0 is None:
         start_phase = "A" if float(a_on[0]) >= float(b_on[0]) else "B"
         seed = _pmos_chopper_auto_seed(
@@ -1091,28 +1079,14 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
             dc0 = ac0["dc_op"] if ac0 is not None else seed
             V0 = np.array(build.topology.guess_vector(
                 dc0, default=build.topology.default_guess_value(tbias)), dtype=float)
-    if signed_switches is True:
-        signed_devices = build.switch_names
-    elif signed_switches is False or signed_switches is None:
-        signed_devices = ()
-    else:
-        signed_devices = tuple(signed_switches)
-
     result = transient(all_sizes, tbias, tgrid, topo=build.topology, inputs=inputs,
                        node_inputs=node_inputs, current_inputs=current_inputs,
                        nf=all_nf, corner=corner, V0=V0,
                        max_step=transient_max_step,
-                       flat_max_step=transient_flat_max_step,
-                       max_retry_subdivisions=max_retry_subdivisions,
                        newton_maxit=newton_maxit,
                        newton_step_limit=newton_step_limit,
                        newton_vtol=newton_vtol,
-                       fallback_full_jacobian=fallback_full_jacobian,
-                       fallback_least_squares=fallback_least_squares,
-                       fallback_tol=fallback_tol,
-                       signed_devices=signed_devices,
-                       rail_margin=rail_margin,
-                       profile=profile, edge_mask=transient_edge_mask,
+                       profile=profile,
                        integration_method=integration_method)
     requested_output = np.interp(requested_tgrid, result["t"], result["output"])
     requested_nodes = {
@@ -1133,7 +1107,6 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
         "refined_edges": bool(refine_edges),
         "refined_point_count": int(len(tgrid)),
         "transient_max_step": transient_max_step,
-        "transient_flat_max_step": transient_flat_max_step,
         "clk_a": clk_a,
         "clk_b": clk_b,
         "a_on": a_on,
@@ -1144,7 +1117,6 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
         "inputs": inputs,
         "bias": tbias,
         "clock_style": "pulse" if pulse_clock else "phase",
-        "signed_devices": signed_devices,
         "corner": corner,
     })
     return result
@@ -1158,19 +1130,15 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
                      corner=None,
                      V0=None, charge_injection=True, charge_scale=1.0,
                      charge_source_split=0.5, refine_edges=True, edge_points=9,
-                     signed_switches=True, tgrid=None, n_points=161,
+                     tgrid=None, n_points=161,
                      tstab_periods=1, max_shooting_iters=8,
                      residual_tol=1e-7, fd_step=1e-5,
                      rail_margin=2.0,
-                     transient_max_step=None, transient_flat_max_step=None,
-                     max_retry_subdivisions=1, newton_maxit=60,
+                     transient_max_step=None, newton_maxit=60,
                      newton_step_limit=2.0, newton_vtol=1e-8,
-                     fallback_full_jacobian=False,
-                     fallback_least_squares=False, fallback_tol=1e-10,
                      analytic_jacobian=True,
                      base_topo=AFE_TOPO, output_filter=None, profile=False,
                      split_input_pair=False, integration_method="gear2",
-                     cap_mode="average",
                      adaptive=False, adaptive_reltol=1e-4, adaptive_vabstol=1e-6,
                      adaptive_iabstol=1e-12, adaptive_max_steps=200000,
                      adaptive_h0=None, adaptive_freeze_factor=10.0,
@@ -1181,13 +1149,10 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
     transient stamps used by :func:`pmos_chopper_transient`.  It returns one
     periodic orbit; PAC/PNoise can be built on top of the returned trajectory.
 
-    ``cap_mode`` selects the parasitic-cap transient operator for the orbit.
-    Default ``"average"`` (trapezoidal ``0.5*(C(Vn)+C(Vn-1))*dV``): a STABLE,
-    non-conservative discretization that matches Cadence's commutation
-    feedthrough on the high-Z internal nodes -- closing the slow PAC gap to
-    ~0% (the conservative ``"charge"`` Q-stamp over-swings the feedthrough ~26%,
-    leaving a slow-corner +1% residual). ``"charge"`` stays the global default
-    for stiff tau>>T circuits (e.g. SC-LPF) where the trapezoidal rule rings.
+    The orbit integrates the OTFT parasitic caps exactly as the Verilog-A
+    model writes them, ``I = C(V) ddt(V)`` through the ``gate1`` node (the
+    non-conservative operator Cadence integrates), so the commutation
+    feedthrough on the high-Z internal nodes follows Spectre.
 
     ``adaptive=True`` is rejected on the chopper wrapper: the LTE step controller
     currently collapses the step to ~0 at hard switch edges, producing a one-point
@@ -1210,17 +1175,6 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
             "generic pss_solve adaptive path on a topology where the LTE controller "
             "is validated."
         )
-    _CAP_MODE_IDS = {"charge": 0, "q": 0, "average": 1, "avg": 1, "trapezoid": 1,
-                     "qstamp": 0, "q-stamp": 0, "trap": 1}
-    if cap_mode is None:
-        cap_mode_id = None
-    else:
-        key = str(cap_mode).lower()
-        if key not in _CAP_MODE_IDS:
-            raise ValueError(
-                "cap_mode must be 'charge' or 'average' "
-                "(aliases: q/qstamp/q-stamp, avg/trapezoid/trap)")
-        cap_mode_id = _CAP_MODE_IDS[key]
     f_chop = float(f_chop)
     if f_chop <= 0.0:
         raise ValueError("f_chop must be positive")
@@ -1289,12 +1243,6 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
             edge_time=edge_time, dead_time=dead_time,
             phase_offset=clock_phase_offset)
 
-    edge_intervals = ((np.abs(np.diff(clk_a)) > 1e-12) |
-                      (np.abs(np.diff(clk_b)) > 1e-12))
-    edge_mask = np.zeros(len(tgrid_work), dtype=bool)
-    edge_mask[:-1] |= edge_intervals
-    edge_mask[1:] |= edge_intervals
-
     tbias = dict(bias)
     tbias.update({"VIP": float(vip[0]), "VIN": float(vin[0]),
                   "CLK_A": float(clk_a[0]), "CLK_B": float(clk_b[0])})
@@ -1318,9 +1266,6 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
     if transient_max_step is None:
         transient_max_step = (float(edge_time) / 20.0
                               if edge_time else period / 200.0)
-    if transient_flat_max_step is None:
-        transient_flat_max_step = (max(float(transient_max_step), float(edge_time) / 18.0)
-                                   if edge_time else 0.0)
     if V0 is None:
         start_phase = "A" if float(a_on[0]) >= float(b_on[0]) else "B"
         seed = _pmos_chopper_auto_seed(
@@ -1330,29 +1275,18 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
             V0 = np.array(build.topology.guess_vector(
                 seed, default=build.topology.default_guess_value(tbias)), dtype=float)
 
-    if signed_switches is True:
-        signed_devices = build.switch_names
-    elif signed_switches is False or signed_switches is None:
-        signed_devices = ()
-    else:
-        signed_devices = tuple(signed_switches)
-
     result = pss_solve(
         all_sizes, tbias, period, topo=build.topology, nf=all_nf,
         corner=corner,
         tgrid=tgrid_work, inputs=inputs, node_inputs=node_inputs,
         current_inputs=current_inputs, V0=V0, tstab_periods=tstab_periods,
-        max_step=transient_max_step, flat_max_step=transient_flat_max_step,
-        max_retry_subdivisions=max_retry_subdivisions,
+        max_step=transient_max_step,
         newton_maxit=newton_maxit, newton_step_limit=newton_step_limit,
-        newton_vtol=newton_vtol, fallback_full_jacobian=fallback_full_jacobian,
-        fallback_least_squares=fallback_least_squares, fallback_tol=fallback_tol,
-        signed_devices=signed_devices, residual_tol=residual_tol,
+        newton_vtol=newton_vtol, residual_tol=residual_tol,
         max_shooting_iters=max_shooting_iters, fd_step=fd_step,
         analytic_jacobian=analytic_jacobian,
         rail_margin=rail_margin, check_periodic_inputs=False, profile=profile,
-        edge_mask=edge_mask, integration_method=integration_method,
-        cap_mode_id=cap_mode_id,
+        integration_method=integration_method,
         adaptive=adaptive, adaptive_config=adaptive_config,
     )
     requested_output = np.interp(requested_tgrid, result["t"], result["output"])
@@ -1374,7 +1308,6 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
         "refined_edges": bool(refine_edges),
         "refined_point_count": int(len(tgrid_work)),
         "transient_max_step": transient_max_step,
-        "transient_flat_max_step": transient_flat_max_step,
         "clk_a": clk_a,
         "clk_b": clk_b,
         "a_on": a_on,
@@ -1385,7 +1318,6 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
         "inputs": inputs,
         "bias": tbias,
         "clock_style": "pulse" if pulse_clock else "phase",
-        "signed_devices": signed_devices,
         "corner": corner,
     })
     return result
@@ -1426,7 +1358,7 @@ def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
     transient_kwargs = dict(transient_kwargs or {})
     if pss_result is None:
         pss_defaults = dict(charge_injection=False, max_shooting_iters=0,
-                            tstab_periods=1, fallback_least_squares=False)
+                            tstab_periods=1)
         if nf is not None:
             pss_defaults["nf"] = nf
         if corner is not None:
@@ -1440,7 +1372,6 @@ def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
         input_drive={"vip": 0.5, "vin": -0.5}, nf=nf, corner=corner,
         fd_state_step=fd_state_step, fd_input_step=fd_input_step,
         transient_kwargs=transient_kwargs, pacmag=pacmag,
-        rail_margin=pss_kwargs.get("rail_margin", 2.0),
         cache_linearization=cache_linearization,
         cache_forcing=cache_forcing,
         compute_condition=compute_condition,
@@ -1482,8 +1413,7 @@ def pmos_chopper_pnoise(sizes, bias, freqs, f_chop, *, pss_result=None, nf=None,
 
     pss_kwargs = dict(pss_kwargs or {})
     if pss_result is None:
-        pss_defaults = dict(charge_injection=False, tstab_periods=1,
-                            fallback_least_squares=False)
+        pss_defaults = dict(charge_injection=False, tstab_periods=1)
         if nf is not None:
             pss_defaults["nf"] = nf
         if corner is not None:

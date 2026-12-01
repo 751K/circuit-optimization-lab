@@ -17,7 +17,7 @@
 //! * handle build: `co_bsim4::create(polarity, temp_K)` + `set_model*` +
 //!   `set_instance*` + `setup` (the `_NativeDevice.__init__` sequence).
 //! * DC: `bsim_transient::solve_dc` — the same kernel the Python rust-engine
-//!   path calls through `Bsim4TransientProblem.solve_dc`.
+//!   path calls through `DeviceTransientProblem.solve_dc`.
 //! * small-signal: one `eval_vp` per device at the operating point; the raw
 //!   4x4 conductance/capacitance are the `get_terminal_linearization` output
 //!   and the eval leaves the handle biased at the op, which `co_bsim4::noise`
@@ -48,7 +48,7 @@ use crate::convert::{
     TermRecord, optional_field, optional_index, required, term,
 };
 use crate::pdk::pdk_error_to_py;
-use crate::transient::OtftTransientProblem;
+use crate::transient::CircuitProblem;
 
 /// Boltzmann constant — `noise_solver._KB`.
 const KB: f64 = 1.380649e-23;
@@ -92,7 +92,7 @@ pub struct SiliconTemplate {
     /// True for TSMC28: apply the `mulu0 -> u0` fold when building cards.
     pub fold_mulu0: bool,
     pub circuit: transient::Problem,
-    pub dc_devices: Vec<bsim_transient::Device>,
+    pub dc_devices: Vec<bsim_transient::Device<4>>,
     pub devices: Vec<DeviceStatic>,
     /// LTI element base: everything except the per-candidate dense devices.
     pub lti_base: lti::Problem,
@@ -261,22 +261,22 @@ struct GuardEvaluator<'a> {
     handles: &'a [HandleGuard],
 }
 
-impl bsim_transient::Evaluator for GuardEvaluator<'_> {
+impl bsim_transient::Evaluator<4> for GuardEvaluator<'_> {
     fn evaluate(
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation> {
+    ) -> Option<bsim_transient::Evaluation<4>> {
         let handle = self.handles.get(index)?.0;
-        let mut evaluation = bsim_transient::Evaluation::default();
+        let mut evaluation = bsim_transient::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp(
                 handle,
                 terminals.as_ptr(),
                 evaluation.currents.as_mut_ptr(),
-                evaluation.conductance.as_mut_ptr(),
+                evaluation.conductance.as_flattened_mut().as_mut_ptr(),
                 evaluation.charges.as_mut_ptr(),
-                evaluation.capacitance.as_mut_ptr(),
+                evaluation.capacitance.as_flattened_mut().as_mut_ptr(),
             )
         };
         (status == 0).then_some(evaluation)
@@ -289,17 +289,17 @@ impl bsim_transient::Evaluator for GuardEvaluator<'_> {
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation> {
+    ) -> Option<bsim_transient::Evaluation<4>> {
         let handle = self.handles.get(index)?.0;
-        let mut evaluation = bsim_transient::Evaluation::default();
+        let mut evaluation = bsim_transient::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp_dc(
                 handle,
                 terminals.as_ptr(),
                 evaluation.currents.as_mut_ptr(),
-                evaluation.conductance.as_mut_ptr(),
+                evaluation.conductance.as_flattened_mut().as_mut_ptr(),
                 evaluation.charges.as_mut_ptr(),
-                evaluation.capacitance.as_mut_ptr(),
+                evaluation.capacitance.as_flattened_mut().as_mut_ptr(),
                 co_bsim4::full_eval_forced(),
             )
         };
@@ -439,7 +439,7 @@ fn evaluate_devices_at_op(
     handles: &[HandleGuard],
     dc_op: &[f64],
     index: usize,
-) -> Result<Vec<bsim_transient::Evaluation>, String> {
+) -> Result<Vec<bsim_transient::Evaluation<4>>, String> {
     let mut evaluations = Vec::with_capacity(template.devices.len());
     for (slot, (stat, handle)) in template.devices.iter().zip(handles).enumerate() {
         let dc_terms = &template.dc_devices[slot].terms;
@@ -451,15 +451,15 @@ fn evaluate_devices_at_op(
         let vd = resolve(&dc_terms[0], "drain")?;
         let vg = resolve(&dc_terms[1], "gate")?;
         let vs = resolve(&dc_terms[2], "source")?;
-        let mut evaluation = bsim_transient::Evaluation::default();
+        let mut evaluation = bsim_transient::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp(
                 handle.0,
                 [vd, vg, vs, stat.vb].as_ptr(),
                 evaluation.currents.as_mut_ptr(),
-                evaluation.conductance.as_mut_ptr(),
+                evaluation.conductance.as_flattened_mut().as_mut_ptr(),
                 evaluation.charges.as_mut_ptr(),
-                evaluation.capacitance.as_mut_ptr(),
+                evaluation.capacitance.as_flattened_mut().as_mut_ptr(),
             )
         };
         if status != 0 {
@@ -497,8 +497,8 @@ fn bias_and_linearize(
                     value: 0.0,
                 },
             ],
-            conductance: evaluation.conductance.to_vec(),
-            capacitance: evaluation.capacitance.to_vec(),
+            conductance: evaluation.conductance.as_flattened().to_vec(),
+            capacitance: evaluation.capacitance.as_flattened().to_vec(),
         });
     }
     let system = problem
@@ -978,11 +978,12 @@ pub(crate) fn build_silicon_template(
         return Err(PyValueError::new_err("band must be [f_lo, f_hi]"));
     }
     let dc_opts: Vec<f64> = required(spec, "dc_options")?;
-    if dc_opts.len() != 4 {
+    if dc_opts.len() != 3 {
         return Err(PyValueError::new_err(
-            "dc_options must be [max_iterations, voltage_tolerance, step_limit, gmin]",
+            "dc_options must be [max_iterations, step_limit, gmin]",
         ));
     }
+    let [reltol, vabstol, iabstol] = crate::convert::dc_tolerances(spec)?;
 
     let (bias_names, bias_defaults) = campaign_bias_schema(spec)?;
 
@@ -1005,9 +1006,11 @@ pub(crate) fn build_silicon_template(
         dc_guesses: required(spec, "dc_guesses")?,
         dc_options: bsim_transient::DcOptions {
             max_iterations: dc_opts[0] as usize,
-            voltage_tolerance: dc_opts[1],
-            step_limit: dc_opts[2],
-            gmin: dc_opts[3],
+            reltol,
+            vabstol,
+            iabstol,
+            step_limit: dc_opts[1],
+            gmin: dc_opts[2],
         },
         latch_nodes: optional_field(spec, "latch_nodes")?,
     })
@@ -1049,15 +1052,14 @@ pub(crate) fn parse_silicon_candidate(
     })
 }
 
-/// The `template` key must reference an `OtftTransientProblem`-compatible
+/// The `template` key must reference an `CircuitProblem`-compatible
 /// passive circuit under `"circuit"`; extract it and clear device slots.
 pub(crate) fn extract_circuit(spec: &Bound<'_, PyDict>) -> PyResult<transient::Problem> {
     let circuit_obj = spec
         .get_item("circuit")?
         .ok_or_else(|| PyKeyError::new_err("circuit"))?;
-    let circuit_ref = circuit_obj.extract::<PyRef<'_, OtftTransientProblem>>()?;
-    let mut circuit = circuit_ref.problem.clone();
-    circuit.devices.clear();
+    let circuit_ref = circuit_obj.extract::<PyRef<'_, CircuitProblem>>()?;
+    let circuit = circuit_ref.problem.clone();
     if !circuit.validate() {
         return Err(PyValueError::new_err("invalid silicon campaign circuit"));
     }

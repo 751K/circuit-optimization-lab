@@ -43,17 +43,9 @@ class AnalysisOption:
     cast: object = None
     forward: bool = True
     schema: object = None
-    #: Retired spellings still accepted in JSON. The canonical name wins when
-    #: both appear, so a deck being migrated cannot silently get the old value.
-    aliases: tuple = ()
 
     def _lookup(self, cfg):
-        if self.name in cfg:
-            return cfg[self.name]
-        for alias in self.aliases:
-            if alias in cfg:
-                return cfg[alias]
-        return _MISSING
+        return cfg.get(self.name, _MISSING)
 
     def convert(self, cfg):
         value = self._lookup(cfg)
@@ -67,10 +59,9 @@ class AnalysisOption:
         return self._lookup(cfg) is not _MISSING
 
 
-def _opt(name, *, default=_MISSING, cast=None, forward=True, schema=None,
-         aliases=()):
+def _opt(name, *, default=_MISSING, cast=None, forward=True, schema=None):
     return AnalysisOption(name, default=default, cast=cast, forward=forward,
-                          schema=schema, aliases=tuple(aliases))
+                          schema=schema)
 
 
 POSITIVE_NUMBER = {"$ref": "#/$defs/positiveNumber"}
@@ -81,10 +72,6 @@ FREQUENCY_GRID = {"$ref": "#/$defs/frequencyGrid"}
 BAND = {"$ref": "#/$defs/band"}
 COMPLEX_MAP = {"$ref": "#/$defs/complexMap"}
 PSS_ANALYSIS = {"$ref": "#/$defs/pssAnalysis"}
-CAP_MODE = {
-    "type": "string",
-    "enum": ["charge", "q", "qstamp", "q-stamp", "average", "avg", "trapezoid", "trap"],
-}
 INTEGRATION_METHOD = {"type": "string", "enum": ["gear2", "be"]}
 HB_SOLVER = {"enum": ["auto", "dense", "sparse", "iterative"]}
 
@@ -112,14 +99,9 @@ PSS_OPTIONS = (
     _opt("tgrid", forward=False, schema=TIME_GRID),
     _opt("tstab_periods", cast=_int, schema={"type": "integer", "minimum": 0}),
     _opt("max_step", cast=_float, schema=POSITIVE_NUMBER),
-    _opt("flat_max_step", cast=_float, schema=POSITIVE_NUMBER),
-    _opt("max_retry_subdivisions", cast=_int, schema={"type": "integer", "minimum": 0}),
     _opt("newton_maxit", cast=_int, schema={"type": "integer", "minimum": 1}),
     _opt("newton_step_limit", cast=_float, schema=POSITIVE_NUMBER),
     _opt("newton_vtol", cast=_float, schema=POSITIVE_NUMBER),
-    _opt("fallback_full_jacobian", cast=_bool, schema={"type": "boolean"}),
-    _opt("fallback_least_squares", cast=_bool, schema={"type": "boolean"}),
-    _opt("fallback_tol", cast=_float, schema=POSITIVE_NUMBER),
     _opt("residual_tol", cast=_float, schema=POSITIVE_NUMBER),
     _opt("max_shooting_iters", cast=_int, schema={"type": "integer", "minimum": 0}),
     _opt("fd_step", cast=_float, schema=POSITIVE_NUMBER),
@@ -136,8 +118,6 @@ PSS_OPTIONS = (
     _opt("physical_factor", cast=_float, schema=POSITIVE_NUMBER),
     _opt("max_stabilization_periods", cast=_int, schema={"type": "integer", "minimum": 0}),
     _opt("levenberg_marquardt", cast=_bool, schema={"type": "boolean"}),
-    _opt("cap_mode", schema=CAP_MODE),
-    _opt("cap_mode_id", cast=_int, schema={"type": "integer", "minimum": 0, "maximum": 1}),
     _opt("adaptive_freeze_factor", cast=_float, schema=POSITIVE_NUMBER),
 ) + ADAPTIVE_OPTIONS
 
@@ -164,16 +144,10 @@ TRANSIENT_OPTIONS = (
     _opt("tstop", forward=False, cast=_float, schema=POSITIVE_NUMBER),
     _opt("n_points", forward=False, cast=_int, schema={"type": "integer", "minimum": 2}),
     _opt("max_step", cast=_float, schema=POSITIVE_NUMBER),
-    _opt("flat_max_step", cast=_float, schema=POSITIVE_NUMBER),
-    _opt("max_retry_subdivisions", cast=_int, schema={"type": "integer", "minimum": 0}),
     _opt("newton_maxit", cast=_int, schema={"type": "integer", "minimum": 1}),
     _opt("newton_step_limit", cast=_float, schema=POSITIVE_NUMBER),
     _opt("newton_vtol", cast=_float, schema=POSITIVE_NUMBER),
-    _opt("fallback_full_jacobian", cast=_bool, schema={"type": "boolean"}),
-    _opt("fallback_least_squares", cast=_bool, schema={"type": "boolean"}),
-    _opt("fallback_tol", cast=_float, schema=POSITIVE_NUMBER),
     _opt("profile", cast=_bool, schema={"type": "boolean"}),
-    _opt("rail_margin", cast=_float, schema={"type": "number"}),
     _opt("corner", schema=CORNER),
     _opt("integration_method", schema=INTEGRATION_METHOD),
     _opt(
@@ -191,10 +165,6 @@ TRANSIENT_OPTIONS = (
         cast=_float,
         schema={"type": "number", "minimum": 0.0, "maximum": 1.0},
     ),
-    _opt("be_rerun_on_step_failures", cast=_bool,
-         schema={"type": "boolean"}, aliases=("gear2_be_fallback",)),
-    _opt("cap_mode", schema=CAP_MODE),
-    _opt("cap_mode_id", cast=_int, schema={"type": "integer", "minimum": 0, "maximum": 1}),
     _opt("noise", cast=_dict, schema=TRANSIENT_NOISE),
 ) + ADAPTIVE_OPTIONS
 
@@ -207,7 +177,6 @@ PAC_OPTIONS = (
     _opt("fd_input_step", default=1e-4, cast=_float, schema=POSITIVE_NUMBER),
     _opt("transient_kwargs", default={}, cast=_dict, schema={"type": "object", "additionalProperties": True}),
     _opt("pacmag", default=1.0, cast=_float, schema={"type": "number"}),
-    _opt("rail_margin", default=None, schema={"type": ["number", "null"]}),
     _opt("cache_linearization", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("cache_forcing", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("compute_condition", default=None, schema={"type": ["boolean", "null"]}),
@@ -263,15 +232,14 @@ ANALYSIS_OPTIONS = {
 #
 #   ac      -> _frequency_grid(cfg["freqs"]) + _corner_from_cfg(cfg)
 #   noise   -> _frequency_grid(cfg["freqs"]) + _corner_from_cfg(cfg) + band_rms(cfg["band"])
-#   transient -> signed_devices (line "signed_devices=tuple(cfg.get('signed_devices', ...))")
-#                (freqs is not read; periodic/tgrid/tstop/duration/n_points/corner
-#                 all live in TRANSIENT_OPTIONS)
+#   transient -> nothing extra (periodic/tgrid/tstop/duration/n_points/corner
+#                all live in TRANSIENT_OPTIONS)
 #   pss/pac/pnoise -> every consumed key (freqs/input_drive/pss/corner/band/tgrid/
 #                     n_points/periodic) is declared in their *_OPTIONS registries.
 DISPATCH_KEYS = {
     "ac": frozenset({"freqs", "corner"}),
     "noise": frozenset({"freqs", "corner", "band"}),
-    "transient": frozenset({"signed_devices"}),
+    "transient": frozenset(),
     "pss": frozenset(),
     "pac": frozenset(),
     "pnoise": frozenset(),
@@ -293,7 +261,6 @@ def known_keys(analysis):
     solver = set()
     for opt in options_for(analysis):
         solver.add(opt.name)
-        solver.update(opt.aliases)
     return frozenset(solver | DISPATCH_KEYS.get(analysis, frozenset()))
 
 

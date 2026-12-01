@@ -474,7 +474,7 @@ test) both derive from, so solver kwargs/defaults/schema cannot silently drift
 apart. `validate_analysis_cfg(analysis, cfg)` rejects residual keys in a JSON
 `analyses` block: `known_keys(analysis)` unions the solver's option registry
 with `DISPATCH_KEYS` (the handful of keys — e.g. `freqs`/`corner`/`band` for
-`ac`/`noise`, `signed_devices` for `transient` — that `run_analysis_suite`
+`ac`/`noise` — that `run_analysis_suite`
 reads directly out of `cfg` rather than forwarding into `solver_kwargs`); any
 key outside that union raises `ValueError` naming the analysis, the offending
 key(s), and the sorted list of valid keys. This turns a typo (e.g.
@@ -514,8 +514,21 @@ Provides the low-level MNA stamping primitives used by the small-signal solvers:
 Solves the DC operating point and AC response:
 
 - `ac_solve(sizes, bias, freqs, corner=None, x0_guess=None, topo=AFE_TOPO, nf=None)`
-- Uses `scipy.fsolve` for the DC node equations.
-- Returns gain, bandwidth, node operating point, and extracted small-signal parameters.
+- The DC root is the shared engine's (`DeviceTransientProblem.solve_dc`).
+  BSIM4 devices search the basin on the engine directly. The Verilog-A OTFT
+  keeps the calibrated basin search below (symmetric seeds, source-ramp and
+  gmin continuation, the physicality and symmetry guards); the engine then takes
+  the root inside the basin it found. If even that fails, a source-stepping
+  continuation retries (`solver_fallback="source_stepping"`); an explicit caller
+  seed is never rescued this way.
+- Small signal: devices with their own terminal linearization (BSIM4) stamp
+  their 4x4 `G`/`C`. Every other device (the OTFT) is evaluated once by the
+  engine at the solved state (`device_small_signal`): an 8x8 block over its
+  terminals and internal unknowns, which follow the circuit's own in the LTI
+  system (labels `<device>:<node>`). Source power uses the same evaluation's
+  terminal currents, gate leakage included.
+- Returns gain, bandwidth, node operating point, and extracted small-signal
+  parameters (`ss` is reporting only; it no longer drives the AC system).
 - Supports both global process corners and per-device mismatch maps.
 - Uses topology metadata for output sensing, load capacitance, and AC input drive.
 
@@ -540,7 +553,7 @@ mixes two different concerns:
 
 ### `noise_solver.py`
 
-Performs noise propagation on the same topology-derived MNA system used by AC analysis. Each transistor drain-current noise source is injected between drain and source, propagated to the configured output, and divided by the signal gain to obtain input-referred noise.
+Performs noise propagation on the same topology-derived MNA system used by AC analysis. Each transistor drain-current noise source is injected between drain and source, propagated to the configured output, and divided by the signal gain to obtain input-referred noise. An OTFT's source is its Verilog-A `I(s,d)` noise statements evaluated by the engine at the AC operating point (`noise_ds`, internal nodes included).
 
 `noise_sources(...)` returns the same sources without propagating them: a list of
 `NoiseSource(name, kind, ports, psd)` where `ports` are `(p, q)` node pairs (fixed nodes
@@ -587,26 +600,20 @@ Computes gain, bandwidth, and baseband noise for chopper variants around the AFE
   common-mode charge balance is not lost.
 - `pmos_chopper_pss(...)` wraps that same hard-switched topology in the generic
   shooting PSS solver and returns one periodic orbit for the selected clock
-  period. This is the foundation for native PAC/PNoise. The wrapper defaults to
-  `cap_mode="average"` for the orbit: a trapezoidal `0.5*(C_n+C_{n-1})*dV`
-  discretization that matches Cadence's commutation feedthrough on the chopper's
-  high-impedance internal nodes. Generic transient/PSS calls still default to
-  the charge-conservative Q-stamp.
+  period. This is the foundation for native PAC/PNoise. The orbit integrates the
+  OTFT caps as the Verilog-A model writes them, `C(V)*ddt(V)` through `gate1`,
+  which is the non-conservative operator Spectre integrates; it reproduces the
+  commutation feedthrough on the chopper's high-impedance internal nodes.
+  PSS/PAC/PNoise all linearize that same engine orbit, so the OTFT enters the
+  periodic analyses with its five internal unknowns per device.
 - `pmos_chopper_pac(...)` is a compatibility wrapper over the generic
   `circuitopt.pac_solver.pac_solve(...)`. The generic solver still defaults to the
   analytic-adjoint HB path, but the chopper wrapper defaults to the time-domain
   Floquet path (`method="pss_time_domain"`): it builds the one-period monodromy
   once in time domain, then solves a small quasi-periodic boundary system per
-  frequency. For PMOS_TFT periodic conversion it retains each device's hidden
-  `gate1` small-signal state (`R_cap`, `R_cap2`, `Cgs`, `Cgd`) instead of
-  collapsing to terminal `{gm,gds,Cgs,Cgd}` at every orbit sample. The periodic
-  conversion linearization uses the Verilog-A-style `C(V)*ddt(V)` operator that
-  Spectre PAC folds, not necessarily the transient companion operator used to
-  generate the large-signal orbit. When every PMOS device exposes the `gate1`
-  network, the gate1-retained PAC linearization is assembled by the compiled Rust
-  kernel (`circuitopt_core.PeriodicLinearizationProblem`); topologies it does not
-  cover (controlled sources, bordered or vsource-driven systems) return early so
-  the caller continues to the next path. Set `time_domain=False` for the analytic-adjoint HB
+  frequency. The orbit's small signal is the engine's own record (see
+  `pac_solver.py`), so each OTFT keeps its internal `d1 s1 gate1` nodes and
+  `ddt` unknowns. Set `time_domain=False` for the analytic-adjoint HB
   comparison path, or `analytic=False` for the original finite-difference
   shooting path. Static PSS orbits automatically reduce to ordinary `ac_solve`,
   avoiding PAC transient runs.
@@ -642,14 +649,17 @@ engine:
 - Integrates one period with `transient(...)` and solves `x(T)-x(0)=0`.
 - Uses the DC operating point as the default seed, with optional stabilization
   periods before shooting.
-- **Shooting Jacobian:** By default (`analytic_jacobian=True`), the first
-  Jacobian is built analytically in one orbit pass: sample the small-signal
-  G(t)/C(t) stamps at each converged trajectory step, form the per-step map
-  A_m = (G_m + C_m/h)^{-1} · (C_m/h), and accumulate the monodromy matrix
-  Φ = ∏ A_m. The shooting Jacobian is then Φ - I — O(1) orbit pass instead of
-  `n_state` finite-difference period runs. Falls back to finite differences on
-  failure. Set `analytic_jacobian=False` to use the original finite-difference
-  path.
+- **Shooting Jacobian:** By default (`analytic_jacobian=True`), the period
+  transient records its own linearization (`linearize=True`): the `G_k`/`C_k`
+  the integrator converged on at every accepted sample and the scaled BDF row
+  `[a0, a1, a2]` it used. The discrete step it took linearizes to
+  `(G_k + a0 C_k) dx_k = -(a1 C_{k-1} dx_{k-1} + a2 C_{k-2} dx_{k-2})`;
+  propagating that over the period is the exact monodromy Φ of the engine's map,
+  for every device family and with no device re-evaluated. Internal unknowns
+  start at `-G_ii^-1 G_io` of the first sample (they are settled from the
+  terminals at the period start). The shooting Jacobian is Φ - I. Falls back to
+  finite differences on failure; `analytic_jacobian=False` forces them. The
+  record stays out of the returned PSS result.
 - After the first Jacobian build (analytic or FD), the solver reuses it with a
   Broyden secant update. This removes repeated Jacobian builds on later shooting
   iterations while still recomputing the true one-period residual for every
@@ -660,11 +670,8 @@ engine:
   `shooting_period_runs`, `shooting_jacobian_evals`, and
   `shooting_jacobian_reuses`. The history records the Jacobian kind used
   (`"analytic_monodromy"` or `"finite_difference"`).
-- PMOS chopper wrappers default to the compiled Rust grid transient path
-  (`fallback_least_squares=False`), one stabilization period, and the chopper-only
-  `cap_mode="average"` orbit when they build a PSS internally for PAC/PNoise.
-  This preserves the residual/nfail convergence checks while avoiding Python
-  fallback reruns on every period.
+- PMOS chopper wrappers use one stabilization period when they build a PSS
+  internally for PAC/PNoise.
 - Chopper PSS auto-seeding caches the bare-AFE DC seed for identical
   size/bias/corner inputs. Repeated analyses reuse only the initial guess; the
   real shooting residual is still recomputed, so convergence accuracy is unchanged.
@@ -681,17 +688,25 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 - `input_drive` maps small-signal complex amplitudes to transient input keys,
   e.g. `{"vip": 0.5, "vin": -0.5}` for differential input or `{"vin": 1.0}`
   for single-ended input.
+- **Orbit small signal** (`_engine_orbit_linearization`, shared by PAC and
+  PNoise): one period is re-run from the PSS `x0` on the orbit's own grid with
+  `linearize` on (input couplings and, for PNoise, device noise included), and
+  sample `m` of the uniform period grid is the record's exact average over its
+  cell `[t_m - h/2, t_m + h/2]`. A different grid would move a `C(V)*ddt(V)`
+  orbit, whose edge charge depends on the steps taken, and a point sample would
+  alias the `ddt` unknowns' spikes at clock edges. Because the OTFT's
+  `C(V)*ddt(V)` is carried by explicit `ddt` unknowns, `C` is the derivative of
+  the integrated charge and the HB conversion is the charge (`d/dt(C x)`) form
+  for every family. The state is the nodes plus every device's internal
+  unknowns (`pac_device_internal_states`); branch currents are bordered.
 - Four performance paths, tried in order:
   1. **LTI fast path** — static PSS orbits reduce to ordinary `ac_solve`.
   2. **Time-domain Floquet PAC** (`time_domain=True`; chopper wrapper default) — samples
      periodic G(t)/C(t) and input coupling on a uniform orbit grid, builds the
      frequency-independent monodromy once, then solves
      `(exp(jωT)I - Ψ)x0 = g` per frequency. This avoids HB sideband truncation
-     and the large `(2K+1)n` conversion matrix. PMOS_TFT devices are expanded
-     with their internal `gate1` small-signal states during periodic conversion.
-     The all-PMOS gate1 case uses the compiled Rust linearization kernel;
-     unsupported mixed, bordered, or vsource-driven cases return `None` and
-     continue to the next path.
+     and the large `(2K+1)n` conversion matrix. Bordered or vsource-driven cases
+     return `None` and continue to the next path.
   3. **Analytic-adjoint** (generic default, `analytic=True`) — samples periodic G(t)/C(t)
      and input-coupling columns G_in(t)/C_in(t) on the PSS orbit, FFTs to
      harmonic coefficients G_k/C_k, builds the harmonic-balance conversion
@@ -730,10 +745,11 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   large, very sparse HB matrices to SciPy sparse direct solves. Forced
   `iterative` uses block-Jacobi preconditioned GMRES, with per-harmonic diagonal
   block LU factors, and falls back to sparse direct if convergence fails.
-- HB block assembly, scalar `freq × source × sideband²` noise folding, OTFT
-  orbit linearization, retained `gate1` dynamics, and generic four-terminal
-  silicon G/C stamping run in the compiled Rust core (`circuitopt_core`) — the
-  sole engine as of v2.0.0 (see `circuitopt/_engine.py`). Result flags
+- HB block assembly and scalar `freq × source × sideband²` noise folding run in
+  the compiled Rust core (`circuitopt_core`); the orbit's G/C and an OTFT's
+  channel noise come from the engine's record (see `pac_solver.py`).
+  Terminal-noise (BSIM4) devices and conductance-gated switch noise are still
+  evaluated on the interpolated orbit. Result flags
   `pnoise_rust_hb_used` / `pnoise_rust_fold_used` report whether the Rust fast
   path applied to a given call. Compiled code mainly helps the matrix-fill and
   noise-fold loops; HB linear solves are dominated by BLAS/LAPACK, SuperLU, or
@@ -743,7 +759,12 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 
 ### `transient_solver.py`
 
-Solves the time-domain response of the topology-defined system using backward Euler (default) or variable-step BDF2/gear2 integration:
+Solves the time-domain response of the topology-defined system using backward Euler (default) or variable-step BDF2/gear2 integration.
+
+Every transistor family runs on one compiled engine (`circuitopt_core.DeviceTransientProblem`, driven by `compact_models/bsim4/transient.py`): native BSIM4 devices evaluate the compact model at their four terminals, and the AT4000TG OTFT is the Verilog-A model as written (`co_core::otft_va`). Its internal `d1 s1 gate1` nodes and the `ddt(V)` unknowns of its `C(V)*ddt(V)` parasitic caps are unknowns of the circuit Newton, as in Spectre, so nothing is solved inside the device. The engine's interface is generic over the device's node count, so recorders, linearization, predictors, LTE control and SAR continuation serve every family. Internal unknowns never cross the Python boundary: states are expanded on entry and compressed on exit. The step controller skips them (`Problem::lte_excluded`): they are algebraic, and an off switch's floating internal nodes would otherwise stall it. The start point is the DC solution at every source's `t0` value unless `V0` is given. A circuit without transistors uses the same engine with no devices.
+
+The engine's DC Newton (`bsim_transient::solve_dc`) converges by Spectre's rule: an iterate is accepted only when every unknown's undamped update satisfies `|dx| <= reltol*max(|x|, |x+dx|) + abstol` and every equation's residual satisfies `|f| <= reltol*(largest single contribution to that row) + abstol`, with Spectre's defaults `reltol = 1e-3`, `vabstol = 1e-6 V`, `iabstol = 1e-12 A` (`DcOptions::SPECTRE_*`). The `abstol` follows each quantity's nature: node voltages and voltage-source equations use `vabstol`; branch currents, KCL rows and the flow unknowns a device declares (`Evaluator::flow_slots`, e.g. the OTFT's `ddt` variables) use `iabstol`. The OTFT carries each `ddt(V)` as `x = 1 pF * dV/dt` (`otft_va::DDT_SCALE`). At DC `x = 0` exactly, so the scale never moves an operating point; a per-device scale was tried and cost the stiff chopper edges a transient Newton failure, so it stays fixed. Callers do not re-check the residual afterwards; campaign specs may override the three tolerances with `"dc_tolerances"`.
+
 
 - `transient(sizes, bias, tgrid, vip=None, vin=None, nf=None, V0=None, topo=AFE_TOPO, inputs=None, node_inputs=None, integration_method="be", adaptive=False)`
 - Supports legacy AFE `vip/vin` inputs and generic `inputs={name: waveform}` driven through `topo.transient_inputs`.
@@ -768,11 +789,12 @@ Solves the time-domain response of the topology-defined system using backward Eu
   not copied, and the GIL is released. On a 72 k-step, 10-node switched-capacitor ADC
   stage the white plus flicker functional variances take 0.47 s.
 - `linearize=True` or `linearize={"noise_frequency": f, "inputs": [key, ...]}`
-  (native BSIM4, fixed grid or adaptive) makes the Rust transient record what it
+  (native engine, fixed grid or adaptive) makes the Rust transient record what it
   converged on at every accepted sample. `result["linearization"]` holds:
-  - `G`/`C` `(samples, size, size)` over the MNA unknowns (solved nodes, then `I(source)`
-    branch rows): devices, passives, controlled sources, ideal-source rows and gmin;
-  - each device's drain-source white/flicker PSD at `f`;
+  - `G`/`C` `(samples, size, size)` over the MNA unknowns (solved nodes, OTFT internal
+    unknowns labelled `<device>:d1` ... `<device>:ddt_d`, then `I(source)` branch rows):
+    devices, passives, controlled sources, ideal-source rows and gmin;
+  - each device's drain-source white/flicker PSD at `f` (BSIM4 devices);
   - for the listed waveform inputs, `inputs.G`/`inputs.C` = d(KCL residual)/d(input) and
     d(charge)/d(input), so `(G + sC) dx = -(Gin + s Cin) du`.
 
@@ -828,12 +850,14 @@ Solves the time-domain response of the topology-defined system using backward Eu
   frozen replay exactly, power included. On a 22-device, 380k-step ADC the transient
   peak dropped from 2.06 GB to 0.58 GB (~0.8 KB per step, mostly the state history
   and the result).
-- `cap_mode` / `cap_mode_id` are per-call capacitance-operator overrides.
-  Production paths only support `charge`/id 0 and `average`/id 1. `None` uses
-  the module/environment default (`charge`), while chopper PSS passes the
-  `average` operator explicitly for Cadence-matched clock feedthrough. This
-  override affects only the transient/PSS orbit, not PAC/PNoise conversion
-  linearization.
+- There is no capacitance-operator option: the OTFT caps follow the Verilog-A
+  `C(V)*ddt(V)` form. Because that form does not conserve charge, a fixed grid
+  must resolve the clock edges (as Spectre's breakpoints do) or each edge pumps
+  charge; use `max_step` or an edge-augmented grid. The condensed driver's knobs
+  (`flat_max_step`, `max_retry_subdivisions`, `fallback_*`, `edge_mask`,
+  `signed_devices`, transient `rail_margin`, `be_rerun_on_step_failures`) are
+  gone; JSON decks that still set them fail validation. PSS keeps its own
+  `rail_margin`, which clips the shooting state.
 - `adaptive=True` is an opt-in LTE-controlled gear2 path. It treats the supplied
   `tgrid` as the input-sampling grid and `[t0, tstop]` boundary, then returns a
   self-chosen non-uniform accepted grid. It is valid only with
@@ -846,25 +870,18 @@ Solves the time-domain response of the topology-defined system using backward Eu
   `circuitopt/adaptive_config.py`; the compiled Rust core (`co-core`) keeps a
   matching mirror, with tests checking the two implementations agree. Newton failure rejects now shrink
   the candidate step, while zero-error accepted steps may grow it.
-- `max_step`, `max_retry_subdivisions`, `fallback_full_jacobian`, and
-  `fallback_least_squares` provide
-  controlled step refinement and bounded fallback solving for switched transient
-  steps.
+- `max_step` refines the grid; a step whose Newton fails is bracketed and
+  retried inside the engine.
 - Includes topology-defined load capacitances (and capacitor elements), plus resistor and ideal-current-source branches.
 - Re-evaluates nonlinear capacitances during Newton iterations, and includes the
   PMOS `R_cap2` source/drain-to-gate leakage branch used by the PDK Verilog-A
   model.
-- Supports `signed_devices` for bidirectional pass switches. The default AFE
-  path keeps the historical `abs(Idc)` convention that matches the calibrated
-  DC/AC/noise solvers, while switch devices can keep physical drain-current sign
-  when source/drain voltages reverse.
+- Every device keeps its physical drain-current sign, so pass switches
+  conduct in both directions without a per-device flag.
 - Uses the DC operating point from `ac_solve` as the default initial condition.
-- Uses the compiled Rust transient Newton kernel (`circuitopt_core`, built via
-  `_rust_transient.build_otft_transient_problem`). The compiled path evaluates
-  PMOS operating points/capacitances, stamps the residual/Jacobian, solves the
-  dense Newton step, and steps substep-to-substep entirely inside Rust; Python
-  owns marshalling, dispatch, and result assembly only (`transient_solver.py`
-  carries no per-step numeric loop of its own).
+- Every family runs on `DeviceTransientProblem` (`co_core::bsim_transient`):
+  device evaluation, stamping, the Newton solve and stepping all stay in Rust;
+  Python owns marshalling, dispatch, and result assembly only.
 - With `profile=True`, native BSIM transient runs return
   `result["transient_profile"]` populated by counters inside the Rust hot loop:
   total Newton iterations, native BSIM evaluations and batch calls,
@@ -933,33 +950,21 @@ Solves the time-domain response of the topology-defined system using backward Eu
   returned `t` is the accepted non-uniform grid, and profiles add
   `accepted_steps`, `rejected_steps`, `trial_solves`, `lte_estimates`,
   `lte_linear_solves`, `lte_rejections`, and `newton_rejections`.
-- For PSS-style non-robust runs (`fallback_least_squares=False` and
-  `fallback_full_jacobian=False`), the compiled grid solver stays in Rust across
-  the full period. Failed substeps are counted as failed intervals and the
-  trajectory continues from the last accepted state, matching the non-throwing
-  transient behavior without rerunning the whole period.
-- Robust modes (least-squares or full finite-difference Jacobian recovery) are
-  also compiled-core options passed in as call flags, applied only when
-  requested — not a separate Python numeric path. `result["rust_grid_solver"]` /
-  `result["rust_adaptive_solver"]` report which compiled path served a given
-  call (the retired `numba_grid_solver` result key no longer exists; tests
-  assert its absence rather than a `False` value).
-- Uses implicit differentiation of the PMOS internal nodes for faster transient
-  Jacobians, with finite-difference fallback.
+- The fixed-grid solver stays in Rust across a whole PSS period. Failed
+  substeps are counted as failed intervals and the trajectory continues from the
+  last accepted state. `result["rust_grid_solver"]` /
+  `result["rust_adaptive_solver"]` report which compiled path served a call.
 
 **Gear2/BDF2 integration** (`integration_method="gear2"`): The transient solver
 also supports variable-step BDF2 (second-order, stiffly stable). Key properties:
 
 - Uses the stable charge-mode capacitor companion `i_n = (α0·Q_n + α1·Q_{n-1} +
   α2·Q_{n-2})/h_n`, same as BE's `(Q_n − Q_{n-1})/h` but with two-step history.
-  A per-call cap-mode override exists for calibrated orbit generation; the PMOS
-  chopper PSS wrapper uses the `average` operator to match Spectre feedthrough,
-  while generic stiff circuits keep the charge default.
 - Step-ratio clamp ρ≤2 guarantees zero-stability on non-uniform grids.
 - BE self-start on the first step of every interval.
 - A compiled Rust gear2 grid solver handles periodic PSS/PAC/PNoise orbits and
-  raw-transient `max_step`, `flat_max_step`, and `max_retry_subdivisions`; the
-  analytic gear2 monodromy (augmented 2n-state) feeds the PSS shooting Jacobian.
+  raw-transient `max_step`; the analytic gear2 monodromy (augmented 2n-state)
+  feeds the PSS shooting Jacobian.
 - The adaptive gear2 path uses a step-doubling LTE estimate and freezes the PSS
   grid near convergence before the final fixed-grid orbit/monodromy. The compiled
   core (`_solve_adaptive_rust`, the sole adaptive driver) accelerates it.
@@ -969,13 +974,9 @@ also supports variable-step BDF2 (second-order, stiffly stable). Key properties:
   stabilization, profiling, and the returned trajectory all use the supplied
   deterministic grid. Analysis JSON exposes this mode as `final_n_points`;
   periodic pulse/square edge boundaries are inserted into both grids.
-- Raw `transient(integration_method="gear2")` keeps the BE default opt-in
-  boundary, but when `max_retry_subdivisions` or `max_step` asks for robustness
-  it stays in the compiled Rust gear2 grid. The grid updates rolling two-step BDF2
-  history after every accepted internal substep and retries failed substeps with
-  fixed `2**max_retry_subdivisions` bisection. There is no separate Python
-  numeric fallback in `transient_solver.py`; a rejected robust step raises
-  instead.
+- Raw `transient(integration_method="gear2")` is opt-in (BE is the default).
+  The grid updates rolling two-step BDF2 history after every accepted internal
+  substep; there is no separate Python numeric fallback.
 - Chopper PSS/PAC/PNoise default to gear2 — PAC baseband errors drop from BE's
   −2.5% (typ/fast) to <1% across all three corners.
 - Raw `transient()` still defaults to BE to preserve the established raw
@@ -1491,9 +1492,8 @@ The old UI chopper full-flow bottleneck was the portable HB PAC frequency solve:
 explicit `PSS+PAC(HB)+PNoise` (`time_domain=False`) takes about 25.6 s for
 61 frequency points (PSS≈0.35 s, PAC≈24.7 s, PNoise≈0.55 s) and about 48.9 s for
 121 points (PSS≈0.44 s, PAC≈47.6 s, PNoise≈0.93 s). The default chopper
-time-domain PAC path keeps the PMOS `gate1` states and uses the selected engine's
-compiled conversion assembly; it takes about 1.4 s for 61 points on the
-same PSS orbit. A non-chopper AFE `DC+AC+Noise` 121-point run
+time-domain PAC path linearizes the engine's orbit record (every OTFT internal
+unknown included); it takes about 1.6 s for 61 points on the same PSS orbit. A non-chopper AFE `DC+AC+Noise` 121-point run
 is about 1.8 ms when noise reuses the AC result.
 
 ## Calibration Status
@@ -1522,10 +1522,9 @@ The current solver stack was calibrated against Cadence Spectre 24.1 for the AT4
   +0.02% / -0.00% / +0.57%.
 - SC-LPF calibration uses adaptive Gear2 only for stabilization, then completes
   shooting and returns the PAC/PNoise orbit on a deterministic 3201-point base
-  grid augmented with every clock edge. It keeps `cap_mode="average"` and
-  PNoise resampling at 512 samples / `max_sideband=20`. Against the archived
-  Spectre reference, PAC gain, bandwidth, and integrated output noise are within
-  about `0.5%`, `1.2%`, and `2.3%`, respectively.
+  grid augmented with every clock edge, with PNoise resampling at 512 samples /
+  `max_sideband=20`. Against the archived Spectre reference, PAC gain, bandwidth,
+  and integrated output noise are within `-0.34%`, `+1.07%`, and `+0.11%`.
 - Final locked design around 22.9 dB gain, 549 Hz bandwidth, and 37 uVrms
   input-referred noise.
 

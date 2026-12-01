@@ -55,12 +55,10 @@ def power_up(circuit, *, rail: str = "VDD", v_final: float | None = None,
         "node_inputs": {rail: "ramp"},
     }
     context = build_periodic_context(spec, periodic, tgrid=tgrid)
-    options = {"max_retry_subdivisions": 8, "fallback_least_squares": True,
-               **dict(transient_options or {})}
+    options = dict(transient_options or {})
     tr = transient(spec.sizes, spec.bias, tgrid, binding=spec.binding(),
                    inputs=context["inputs"], node_inputs=context["node_inputs"],
                    current_inputs=context["current_inputs"],
-                   signed_devices=context["signed_devices"],
                    V0=np.zeros(len(spec.topology.solved)), **options)
     dc = run_analysis_suite(spec, {"ac": {"freqs": [1.0]}})["ac"]["dc_op"]
     waves = {name: np.asarray(v, float) for name, v in tr["nodes"].items()}

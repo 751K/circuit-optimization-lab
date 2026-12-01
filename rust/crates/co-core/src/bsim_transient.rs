@@ -20,29 +20,40 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub struct Device {
-    pub terms: [Term; 4],
-    pub rows: [Option<usize>; 4],
+pub struct Device<const N: usize> {
+    pub terms: [Term; N],
+    pub rows: [Option<usize>; N],
     pub evaluator_index: usize,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Evaluation {
-    pub currents: [f64; 4],
-    pub conductance: [f64; 16],
-    pub charges: [f64; 4],
-    pub capacitance: [f64; 16],
+#[derive(Clone, Copy, Debug)]
+pub struct Evaluation<const N: usize> {
+    pub currents: [f64; N],
+    pub conductance: [[f64; N]; N],
+    pub charges: [f64; N],
+    pub capacitance: [[f64; N]; N],
 }
 
-pub trait Evaluator {
-    fn evaluate(&mut self, index: usize, terminals: [f64; 4]) -> Option<Evaluation>;
+impl<const N: usize> Default for Evaluation<N> {
+    fn default() -> Self {
+        Self {
+            currents: [0.0; N],
+            conductance: [[0.0; N]; N],
+            charges: [0.0; N],
+            capacitance: [[0.0; N]; N],
+        }
+    }
+}
+
+pub trait Evaluator<const N: usize> {
+    fn evaluate(&mut self, index: usize, terminals: [f64; N]) -> Option<Evaluation<N>>;
 
     fn evaluate_batch(
         &mut self,
         indices: &[usize],
-        terminals: &[[f64; 4]],
-        evaluations: &mut [Evaluation],
+        terminals: &[[f64; N]],
+        evaluations: &mut [Evaluation<N>],
     ) -> BatchStatus {
         if indices.len() != terminals.len() || indices.len() != evaluations.len() {
             return BatchStatus::default();
@@ -69,8 +80,16 @@ pub trait Evaluator {
     /// extraction here (D6 acLoad-skip) — the returned `charges`/`capacitance` are
     /// then unspecified and must not be read. The default runs the full
     /// `evaluate`, so implementors that do not override this are unaffected.
-    fn evaluate_dc(&mut self, index: usize, terminals: [f64; 4]) -> Option<Evaluation> {
+    fn evaluate_dc(&mut self, index: usize, terminals: [f64; N]) -> Option<Evaluation<N>> {
         self.evaluate(index, terminals)
+    }
+
+    /// Which of the device's `N` unknowns are flows (amperes) rather than
+    /// potentials (volts): a Verilog-A `ddt` variable carried as an implicit
+    /// unknown, say. Convergence tolerances follow it. The default is all
+    /// potentials, which every terminal is.
+    fn flow_slots(&self) -> [bool; N] {
+        [false; N]
     }
 
     /// Drain-source channel noise `[white, flicker]` (A^2/Hz, the `[0, 0]`
@@ -79,7 +98,7 @@ pub trait Evaluator {
     fn noise_ds(
         &mut self,
         _index: usize,
-        _terminals: [f64; 4],
+        _terminals: [f64; N],
         _frequency_hz: f64,
     ) -> Option<[f64; 2]> {
         None
@@ -129,12 +148,46 @@ pub struct Result {
     pub profile: Profile,
 }
 
+/// DC Newton controls. Convergence is Spectre's: an iterate is accepted when
+/// both
+///
+/// * every unknown's undamped Newton update satisfies
+///   `|dx| <= reltol * max(|x|, |x + dx|) + abstol`, and
+/// * every equation's residual satisfies
+///   `|f| <= reltol * (largest single contribution to that equation) + abstol`,
+///
+/// where `abstol` follows the quantity's nature: `vabstol` for a potential
+/// (node voltages; the residual of a voltage-defining branch equation) and
+/// `iabstol` for a flow (branch currents, a device's flow-valued internal
+/// unknowns such as `ddt` variables; the residual of a KCL or flow-defining
+/// equation). The accepted state includes that last update.
 #[derive(Clone, Copy, Debug)]
 pub struct DcOptions {
     pub max_iterations: usize,
-    pub voltage_tolerance: f64,
+    pub reltol: f64,
+    pub vabstol: f64,
+    pub iabstol: f64,
     pub step_limit: f64,
     pub gmin: f64,
+}
+
+impl DcOptions {
+    /// Spectre's defaults: `reltol = 1e-3`, `vabstol = 1e-6 V`,
+    /// `iabstol = 1e-12 A`.
+    pub const SPECTRE_RELTOL: f64 = 1e-3;
+    pub const SPECTRE_VABSTOL: f64 = 1e-6;
+    pub const SPECTRE_IABSTOL: f64 = 1e-12;
+
+    fn valid(&self) -> bool {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        self.max_iterations > 0
+            && positive(self.reltol)
+            && positive(self.vabstol)
+            && positive(self.iabstol)
+            && positive(self.step_limit)
+            && self.gmin.is_finite()
+            && self.gmin >= 0.0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -145,15 +198,14 @@ pub struct DcResult {
     pub residual_inf: f64,
 }
 
-pub fn validate_fixed_grid_input(
+pub fn validate_fixed_grid_input<const N: usize>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     initial: &[f64],
     times: &[f64],
     inputs: Waveforms<'_>,
 ) -> std::result::Result<(), CoreError> {
     let topology_valid = circuit.validate()
-        && circuit.devices.is_empty()
         && devices.iter().all(|device| {
             device
                 .terms
@@ -183,14 +235,14 @@ pub fn validate_fixed_grid_input(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_devices<E: Evaluator>(
+fn evaluate_devices<const N: usize, E: Evaluator<N>>(
     evaluator: &mut E,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator_indices: &[usize],
     state: &[f64],
     inputs: &[f64],
-    terminals: &mut [[f64; 4]],
-    evaluations: &mut [Evaluation],
+    terminals: &mut [[f64; N]],
+    evaluations: &mut [Evaluation<N>],
     profile: &mut Profile,
     profile_enabled: bool,
 ) -> bool {
@@ -216,15 +268,15 @@ fn evaluate_devices<E: Evaluator>(
     status.completed
 }
 
-/// `evaluate_device` for the DC-Newton path: routes through `Evaluator::evaluate_dc`
+/// `evaluate_device` for the DC-Newton path: routes through `Evaluator<N>::evaluate_dc`
 /// so a backend can skip capacitance/charge extraction (D6 acLoad-skip).
-fn evaluate_device_dc<E: Evaluator>(
+fn evaluate_device_dc<const N: usize, E: Evaluator<N>>(
     evaluator: &mut E,
-    device: Device,
+    device: Device<N>,
     state: &[f64],
     inputs: &[f64],
-) -> Option<Evaluation> {
-    let mut terminals = [0.0; 4];
+) -> Option<Evaluation<N>> {
+    let mut terminals = [0.0; N];
     for (position, term) in device.terms.into_iter().enumerate() {
         terminals[position] = term.resolve(state, inputs)?;
     }
@@ -233,7 +285,7 @@ fn evaluate_device_dc<E: Evaluator>(
 
 fn history_for(circuit: &CircuitProblem, state: &[f64], inputs: &[f64]) -> Option<HistoryTerms> {
     let mut history = HistoryTerms::new(circuit);
-    if fill_history_terms(circuit, &mut [], state, inputs, 0, &mut history) {
+    if fill_history_terms(circuit, state, inputs, &mut history) {
         Some(history)
     } else {
         None
@@ -260,14 +312,14 @@ fn stamp_linear_elements(
         };
         let current = resistor.conductance * (va - vb);
         if let Some(row) = resistor.ai {
-            system.residual[row] += current;
+            system.add_residual(row, current);
             system.add_jacobian(row, row, resistor.conductance);
             if let Some(column) = resistor.bi {
                 system.add_jacobian(row, column, -resistor.conductance);
             }
         }
         if let Some(row) = resistor.bi {
-            system.residual[row] -= current;
+            system.add_residual(row, -current);
             system.add_jacobian(row, row, resistor.conductance);
             if let Some(column) = resistor.ai {
                 system.add_jacobian(row, column, -resistor.conductance);
@@ -288,14 +340,14 @@ fn stamp_linear_elements(
                 + coefficients[2] * history2.capacitor_dv[position]);
         let admittance = capacitor.capacitance * coefficients[0];
         if let Some(row) = capacitor.ai {
-            system.residual[row] += current;
+            system.add_residual(row, current);
             system.add_jacobian(row, row, admittance);
             if let Some(column) = capacitor.bi {
                 system.add_jacobian(row, column, -admittance);
             }
         }
         if let Some(row) = capacitor.bi {
-            system.residual[row] -= current;
+            system.add_residual(row, -current);
             system.add_jacobian(row, row, admittance);
             if let Some(column) = capacitor.ai {
                 system.add_jacobian(row, column, -admittance);
@@ -305,21 +357,21 @@ fn stamp_linear_elements(
 
     for source in &circuit.current_sources {
         if let Some(row) = source.pi {
-            system.residual[row] += source.value;
+            system.add_residual(row, source.value);
         }
         if let Some(row) = source.qi {
-            system.residual[row] -= source.value;
+            system.add_residual(row, -source.value);
         }
     }
     for source in &circuit.dynamic_current_sources {
-        let Some(current) = input_now.get(source.input_index) else {
+        let Some(&current) = input_now.get(source.input_index) else {
             return false;
         };
         if let Some(row) = source.pi {
-            system.residual[row] += current;
+            system.add_residual(row, current);
         }
         if let Some(row) = source.qi {
-            system.residual[row] -= current;
+            system.add_residual(row, -current);
         }
     }
 
@@ -336,15 +388,16 @@ fn stamp_linear_elements(
         let mut vq = 0.0;
         if let Some(row) = source.pi {
             vp = state[row];
-            system.residual[row] += branch_current;
+            system.add_residual(row, branch_current);
             system.add_jacobian(row, source.branch, 1.0);
         }
         if let Some(row) = source.qi {
             vq = state[row];
-            system.residual[row] -= branch_current;
+            system.add_residual(row, -branch_current);
             system.add_jacobian(row, source.branch, -1.0);
         }
         system.residual[source.branch] += vp - vq - emf;
+        system.note_row_scale(source.branch, vp.abs().max(vq.abs()).max(emf.abs()));
         if let Some(column) = source.pi {
             system.add_jacobian(source.branch, column, 1.0);
         }
@@ -362,7 +415,7 @@ fn stamp_linear_elements(
         };
         let current = source.gm * (vcp - vcn);
         if let Some(row) = source.pi {
-            system.residual[row] -= current;
+            system.add_residual(row, -current);
             if let Some(column) = source.cpi {
                 system.add_jacobian(row, column, -source.gm);
             }
@@ -371,7 +424,7 @@ fn stamp_linear_elements(
             }
         }
         if let Some(row) = source.qi {
-            system.residual[row] += current;
+            system.add_residual(row, current);
             if let Some(column) = source.cpi {
                 system.add_jacobian(row, column, source.gm);
             }
@@ -384,11 +437,11 @@ fn stamp_linear_elements(
     for source in &circuit.vcvs {
         let branch_current = state[source.branch];
         if let Some(row) = source.pi {
-            system.residual[row] += branch_current;
+            system.add_residual(row, branch_current);
             system.add_jacobian(row, source.branch, 1.0);
         }
         if let Some(row) = source.qi {
-            system.residual[row] -= branch_current;
+            system.add_residual(row, -branch_current);
             system.add_jacobian(row, source.branch, -1.0);
         }
         let Some(vp) = source.a.resolve(state, input_now) else {
@@ -404,6 +457,10 @@ fn stamp_linear_elements(
             return false;
         };
         system.residual[source.branch] += vp - vq - source.mu * (vcp - vcn);
+        system.note_row_scale(
+            source.branch,
+            vp.abs().max(vq.abs()).max((source.mu * (vcp - vcn)).abs()),
+        );
         if let Some(column) = source.pi {
             system.add_jacobian(source.branch, column, 1.0);
         }
@@ -421,11 +478,11 @@ fn stamp_linear_elements(
     for source in &circuit.cccs {
         let current = source.beta * state[source.control_branch];
         if let Some(row) = source.pi {
-            system.residual[row] -= current;
+            system.add_residual(row, -current);
             system.add_jacobian(row, source.control_branch, -source.beta);
         }
         if let Some(row) = source.qi {
-            system.residual[row] += current;
+            system.add_residual(row, current);
             system.add_jacobian(row, source.control_branch, source.beta);
         }
     }
@@ -433,11 +490,11 @@ fn stamp_linear_elements(
     for source in &circuit.ccvs {
         let branch_current = state[source.branch];
         if let Some(row) = source.pi {
-            system.residual[row] += branch_current;
+            system.add_residual(row, branch_current);
             system.add_jacobian(row, source.branch, 1.0);
         }
         if let Some(row) = source.qi {
-            system.residual[row] -= branch_current;
+            system.add_residual(row, -branch_current);
             system.add_jacobian(row, source.branch, -1.0);
         }
         let Some(vp) = source.a.resolve(state, input_now) else {
@@ -447,6 +504,12 @@ fn stamp_linear_elements(
             return false;
         };
         system.residual[source.branch] += vp - vq - source.gamma * state[source.control_branch];
+        system.note_row_scale(
+            source.branch,
+            vp.abs()
+                .max(vq.abs())
+                .max((source.gamma * state[source.control_branch]).abs()),
+        );
         if let Some(column) = source.pi {
             system.add_jacobian(source.branch, column, 1.0);
         }
@@ -457,22 +520,137 @@ fn stamp_linear_elements(
     }
 
     for (row, voltage) in state.iter().copied().take(circuit.node_count).enumerate() {
-        system.residual[row] += gmin * voltage;
+        system.add_residual(row, gmin * voltage);
         system.add_jacobian(row, row, gmin);
     }
     true
 }
 
-pub fn solve_dc<E: Evaluator>(
+/// Newton controls for [`settle_internal_unknowns`].
+#[derive(Clone, Copy, Debug)]
+pub struct SettleOptions {
+    /// Converged when the largest update is at most this.
+    pub tolerance: f64,
+    /// Largest update applied in one iteration (the step is scaled down).
+    pub step_limit: f64,
+    pub max_iterations: usize,
+    /// The node-to-ground conductance [`solve_dc`] stamps on every node row,
+    /// internal ones included. Settling with the same value makes a settled
+    /// state the DC root's own internal solution, so a small-signal or
+    /// transient start built from the circuit nodes alone sits on the same
+    /// operating point the DC solve found.
+    pub gmin: f64,
+}
+
+impl Default for SettleOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: 1e-12,
+            step_limit: 1.0,
+            max_iterations: 200,
+            gmin: 1e-12,
+        }
+    }
+}
+
+/// Solve every device's internal unknowns at DC with its terminals held.
+///
+/// An internal unknown (a state index in `internal`) belongs to exactly one
+/// device, so each device is a small independent Newton over its internal
+/// slots: the rows of those slots carry the device's own DC currents, and the
+/// conductance block is their Jacobian. This makes a state given only on the
+/// circuit's nodes consistent before a transient starts from it, the way a
+/// simulator initialises a device's internal nodes from its terminals.
+/// Returns `false` when a device's block does not converge; `state` then holds
+/// the last iterate.
+pub fn settle_internal_unknowns<const N: usize, E: Evaluator<N>>(
+    devices: &[Device<N>],
+    evaluator: &mut E,
+    state: &mut [f64],
+    inputs: &[f64],
+    internal: std::ops::Range<usize>,
+    options: SettleOptions,
+) -> bool {
+    let SettleOptions {
+        tolerance,
+        step_limit,
+        max_iterations,
+        gmin,
+    } = options;
+    let mut converged = true;
+    for device in devices {
+        let mut slots = [0usize; N];
+        let mut count = 0;
+        for slot in 0..N {
+            let term = device.terms[slot];
+            if term.kind == 0
+                && internal.contains(&term.reference)
+                && device.rows[slot] == Some(term.reference)
+            {
+                slots[count] = slot;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        let slots = &slots[..count];
+        let mut matrix = vec![0.0; count * count];
+        let mut rhs = vec![0.0; count];
+        let mut done = false;
+        for _ in 0..max_iterations {
+            let mut values = [0.0; N];
+            for (value, term) in values.iter_mut().zip(&device.terms) {
+                match term.resolve(state, inputs) {
+                    Some(resolved) => *value = resolved,
+                    None => return false,
+                }
+            }
+            let Some(evaluation) = evaluator.evaluate_dc(device.evaluator_index, values) else {
+                return false;
+            };
+            for (i, &row) in slots.iter().enumerate() {
+                rhs[i] = evaluation.currents[row] + gmin * values[row];
+                for (j, &col) in slots.iter().enumerate() {
+                    matrix[i * count + j] = evaluation.conductance[row][col];
+                }
+                matrix[i * count + i] += gmin;
+            }
+            if !crate::mna::solve_dense_neg_rhs_in_place(&mut matrix, &mut rhs) {
+                return false;
+            }
+            let largest = rhs.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            if !largest.is_finite() {
+                return false;
+            }
+            let scale = if largest > step_limit {
+                step_limit / largest
+            } else {
+                1.0
+            };
+            for (i, &slot) in slots.iter().enumerate() {
+                state[device.terms[slot].reference] += scale * rhs[i];
+            }
+            if largest <= tolerance {
+                done = true;
+                break;
+            }
+        }
+        converged &= done;
+    }
+    converged
+}
+
+pub fn solve_dc<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     initial: &[f64],
     inputs: &[f64],
     options: DcOptions,
 ) -> DcResult {
-    let topology_valid = circuit.validate()
-        && circuit.devices.is_empty()
+    let topology_valid = options.valid()
+        && circuit.validate()
         && initial.len() == circuit.size
         && initial.iter().all(|value| value.is_finite())
         && devices.iter().all(|device| {
@@ -495,13 +673,21 @@ pub fn solve_dc<E: Evaluator>(
         };
     }
 
+    let flow = unknown_is_flow(circuit, devices, evaluator);
     let mut state = initial.to_vec();
     // Sparse above the size threshold: a circuit Jacobian is ~0.1% dense, so
     // beyond a few hundred rows the dense n^3 factorisation dominates every
     // Newton iteration and swamps the device evaluation it exists to serve.
     let mut system = DenseSystem::new_auto(circuit.size);
+    system.track_row_scale();
     let history = HistoryTerms::new(circuit);
     let mut residual_inf = f64::INFINITY;
+    let failed = |state: Vec<f64>, iterations: usize, residual_inf: f64| DcResult {
+        converged: false,
+        state,
+        iterations,
+        residual_inf,
+    };
     for iteration in 0..options.max_iterations {
         system.clear();
         let mut evaluation_failed = false;
@@ -510,11 +696,11 @@ pub fn solve_dc<E: Evaluator>(
                 evaluation_failed = true;
                 break;
             };
-            for terminal_row in 0..4 {
+            for terminal_row in 0..N {
                 let Some(row) = device.rows[terminal_row] else {
                     continue;
                 };
-                system.residual[row] += evaluation.currents[terminal_row];
+                system.add_residual(row, evaluation.currents[terminal_row]);
                 for (terminal_col, column) in device.rows.iter().enumerate() {
                     let Some(column) = *column else {
                         continue;
@@ -522,7 +708,7 @@ pub fn solve_dc<E: Evaluator>(
                     system.add_jacobian(
                         row,
                         column,
-                        evaluation.conductance[terminal_row * 4 + terminal_col],
+                        evaluation.conductance[terminal_row][terminal_col],
                     );
                 }
             }
@@ -539,18 +725,57 @@ pub fn solve_dc<E: Evaluator>(
                 &mut system,
             );
         if !stamped {
-            return DcResult {
-                converged: false,
-                state,
-                iterations: iteration + 1,
-                residual_inf,
-            };
+            return failed(state, iteration + 1, residual_inf);
         }
         residual_inf = system
             .residual
             .iter()
             .fold(0.0f64, |peak, value| peak.max(value.abs()));
-        if residual_inf <= options.voltage_tolerance {
+        // Node rows are KCL (or a flow unknown's defining equation): amperes.
+        // Branch rows are the voltage-defining equations: volts.
+        let residual_ok = system
+            .residual
+            .iter()
+            .zip(&system.row_scale)
+            .enumerate()
+            .all(|(row, (value, scale))| {
+                let abstol = if row < circuit.node_count {
+                    options.iabstol
+                } else {
+                    options.vabstol
+                };
+                value.abs() <= options.reltol * scale + abstol
+            });
+        if !system.solve_neg_rhs(DC_PIVOT_TOLERANCE) {
+            return failed(state, iteration + 1, residual_inf);
+        }
+        let delta = &mut system.residual;
+        if !delta.iter().all(|step| step.is_finite()) {
+            return failed(state, iteration + 1, residual_inf);
+        }
+        let mut peak_step = 0.0f64;
+        let mut update_ok = true;
+        for ((value, step), &is_flow) in state.iter().zip(delta.iter()).zip(&flow) {
+            peak_step = peak_step.max(step.abs());
+            let abstol = if is_flow {
+                options.iabstol
+            } else {
+                options.vabstol
+            };
+            update_ok &=
+                step.abs() <= options.reltol * value.abs().max((value + step).abs()) + abstol;
+        }
+        if peak_step > options.step_limit {
+            let scale = options.step_limit / peak_step;
+            for value in delta.iter_mut() {
+                *value *= scale;
+            }
+        }
+        for (value, step) in state.iter_mut().zip(delta.iter()) {
+            *value += step;
+        }
+        // A limited step was not the Newton update the test is about.
+        if residual_ok && update_ok && peak_step <= options.step_limit {
             return DcResult {
                 converged: true,
                 state,
@@ -558,42 +783,33 @@ pub fn solve_dc<E: Evaluator>(
                 residual_inf,
             };
         }
-        if !system.solve_neg_rhs(DC_PIVOT_TOLERANCE) {
-            return DcResult {
-                converged: false,
-                state,
-                iterations: iteration + 1,
-                residual_inf,
-            };
-        }
-        let peak_step = system
-            .residual
-            .iter()
-            .fold(0.0f64, |peak, value| peak.max(value.abs()));
-        if !peak_step.is_finite() {
-            return DcResult {
-                converged: false,
-                state,
-                iterations: iteration + 1,
-                residual_inf,
-            };
-        }
-        if peak_step > options.step_limit {
-            let scale = options.step_limit / peak_step;
-            for value in &mut system.residual {
-                *value *= scale;
+    }
+    failed(state, options.max_iterations, residual_inf)
+}
+
+/// Per unknown, whether it is a flow (see [`DcOptions`]): every branch
+/// current, plus each device unknown its evaluator declares a flow.
+fn unknown_is_flow<const N: usize, E: Evaluator<N>>(
+    circuit: &CircuitProblem,
+    devices: &[Device<N>],
+    evaluator: &E,
+) -> Vec<bool> {
+    let mut flow: Vec<bool> = (0..circuit.size)
+        .map(|index| index >= circuit.node_count)
+        .collect();
+    let slots = evaluator.flow_slots();
+    for device in devices {
+        for (slot, &is_flow) in slots.iter().enumerate() {
+            let term = device.terms[slot];
+            if is_flow
+                && term.kind == 0
+                && let Some(entry) = flow.get_mut(term.reference)
+            {
+                *entry = true;
             }
         }
-        for (value, delta) in state.iter_mut().zip(&system.residual) {
-            *value += delta;
-        }
     }
-    DcResult {
-        converged: false,
-        state,
-        iterations: options.max_iterations,
-        residual_inf,
-    }
+    flow
 }
 
 fn fixed_grid_step_coefficients(times: &[f64], sample: usize, gear2: bool) -> Option<[f64; 3]> {
@@ -821,40 +1037,49 @@ pub struct AdaptiveResult {
     pub profile: Profile,
 }
 
+/// Weighted RMS of the projected correction over the node unknowns, skipping
+/// the sorted `excluded` ones (see `Problem::lte_excluded`).
 fn projected_lte_wrms(
     correction: &[f64],
     state: &[f64],
     previous: &[f64],
     node_count: usize,
+    excluded: &[usize],
     reltol: f64,
     voltage_abstol: f64,
 ) -> f64 {
-    let controlled_count = node_count
+    let node_count = node_count
         .min(correction.len())
         .min(state.len())
         .min(previous.len());
-    if controlled_count == 0 {
-        return f64::INFINITY;
-    }
+    let mut skip = excluded.iter().copied().peekable();
     let mut sum = 0.0;
-    for index in 0..controlled_count {
+    let mut controlled_count = 0usize;
+    for index in 0..node_count {
+        if skip.next_if_eq(&index).is_some() {
+            continue;
+        }
         let scale = (reltol * state[index].abs().max(previous[index].abs()) + voltage_abstol)
             .max(ADAPTIVE_SCALE_FLOOR);
         let normalized = correction[index] / scale;
         sum += normalized * normalized;
+        controlled_count += 1;
+    }
+    if controlled_count == 0 {
+        return f64::INFINITY;
     }
     (sum / controlled_count as f64).sqrt()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stamp_adaptive_candidate_system(
+fn stamp_adaptive_candidate_system<const N: usize>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     state: &[f64],
     input_now: &[f64],
-    evaluations: &[Evaluation],
-    previous_charges: &[[f64; 4]],
-    previous2_charges: &[[f64; 4]],
+    evaluations: &[Evaluation<N>],
+    previous_charges: &[[f64; N]],
+    previous2_charges: &[[f64; N]],
     coefficients: [f64; 3],
     history: &HistoryTerms,
     history2: &HistoryTerms,
@@ -877,7 +1102,7 @@ fn stamp_adaptive_candidate_system(
         .zip(evaluations.iter().copied())
         .enumerate()
     {
-        for terminal_row in 0..4 {
+        for terminal_row in 0..N {
             let Some(row) = device.rows[terminal_row] else {
                 continue;
             };
@@ -889,12 +1114,11 @@ fn stamp_adaptive_candidate_system(
                 let Some(column) = *column else {
                     continue;
                 };
-                let offset = terminal_row * 4 + terminal_col;
                 system.add_jacobian(
                     row,
                     column,
-                    evaluation.conductance[offset]
-                        + coefficients[0] * evaluation.capacitance[offset],
+                    evaluation.conductance[terminal_row][terminal_col]
+                        + coefficients[0] * evaluation.capacitance[terminal_row][terminal_col],
                 );
             }
         }
@@ -912,15 +1136,15 @@ fn stamp_adaptive_candidate_system(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn charge_defect_lte(
+fn charge_defect_lte<const N: usize>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     state: &[f64],
     previous_state: &[f64],
-    evaluations: &[Evaluation],
-    charges1: &[[f64; 4]],
-    charges2: &[[f64; 4]],
-    charges3: &[[f64; 4]],
+    evaluations: &[Evaluation<N>],
+    charges1: &[[f64; N]],
+    charges2: &[[f64; N]],
+    charges3: &[[f64; N]],
     history_now: &HistoryTerms,
     history1: &HistoryTerms,
     history2: &HistoryTerms,
@@ -943,7 +1167,7 @@ fn charge_defect_lte(
         .zip(evaluations.iter().copied())
         .enumerate()
     {
-        for terminal in 0..4 {
+        for terminal in 0..N {
             let Some(row) = device.rows[terminal] else {
                 continue;
             };
@@ -982,6 +1206,7 @@ fn charge_defect_lte(
         state,
         previous_state,
         circuit.node_count,
+        &circuit.lte_excluded,
         options.reltol,
         options.voltage_abstol,
     );
@@ -1042,22 +1267,22 @@ impl NewtonBudget<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn solve_adaptive_candidate<E: Evaluator>(
+fn solve_adaptive_candidate<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     evaluator_indices: &[usize],
     state: &mut [f64],
-    previous_charges: &[[f64; 4]],
-    previous2_charges: &[[f64; 4]],
+    previous_charges: &[[f64; N]],
+    previous2_charges: &[[f64; N]],
     input_now: &[f64],
     coefficients: [f64; 3],
     history: &HistoryTerms,
     history2: &HistoryTerms,
     options: Options,
     budget: Option<NewtonBudget<'_>>,
-    terminal_batch: &mut [[f64; 4]],
-    evaluation_batch: &mut [Evaluation],
+    terminal_batch: &mut [[f64; N]],
+    evaluation_batch: &mut [Evaluation<N>],
     system: &mut DenseSystem,
     pivots: &mut [usize],
     profile: &mut Profile,
@@ -1132,9 +1357,9 @@ fn solve_adaptive_candidate<E: Evaluator>(
     false
 }
 
-pub fn solve_fixed_grid<E: Evaluator>(
+pub fn solve_fixed_grid<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     initial: &[f64],
     times: &[f64],
@@ -1158,9 +1383,9 @@ pub fn solve_fixed_grid<E: Evaluator>(
 /// `spec` (see [`crate::bsim_recording`]) and returns them filled, one row per
 /// grid sample.
 #[allow(clippy::too_many_arguments)]
-pub fn solve_fixed_grid_recording<E: Evaluator>(
+pub fn solve_fixed_grid_recording<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     initial: &[f64],
     times: &[f64],
@@ -1170,7 +1395,7 @@ pub fn solve_fixed_grid_recording<E: Evaluator>(
 ) -> (Result, Recording) {
     let mut recording = Recording::new(spec, circuit, devices, times.len());
     if validate_fixed_grid_input(circuit, devices, initial, times, inputs).is_err()
-        || spec.validate(devices.len(), inputs.rows()).is_err()
+        || spec.validate(devices.len(), N, inputs.rows()).is_err()
     {
         return (
             Result {
@@ -1244,15 +1469,15 @@ pub fn solve_fixed_grid_recording<E: Evaluator>(
 /// against the new stimulus in one pass. The SAR conversion loop does exactly
 /// that between bit decisions.
 #[derive(Clone, Debug)]
-pub struct FixedGridCarry {
-    charge1: Vec<[f64; 4]>,
-    charge2: Vec<[f64; 4]>,
+pub struct FixedGridCarry<const N: usize> {
+    charge1: Vec<[f64; N]>,
+    charge2: Vec<[f64; N]>,
     converged_streak: usize,
     failures: usize,
     first_failure: Option<usize>,
 }
 
-impl FixedGridCarry {
+impl<const N: usize> FixedGridCarry<N> {
     /// Steps that exhausted their Newton budget so far.
     pub fn failures(&self) -> usize {
         self.failures
@@ -1265,10 +1490,10 @@ impl FixedGridCarry {
 }
 
 /// Per-transient scratch reused by every step of a fixed-grid solve.
-pub struct FixedGridWorkspace {
+pub struct FixedGridWorkspace<const N: usize> {
     evaluator_indices: Vec<usize>,
-    terminal_batch: Vec<[f64; 4]>,
-    evaluation_batch: Vec<Evaluation>,
+    terminal_batch: Vec<[f64; N]>,
+    evaluation_batch: Vec<Evaluation<N>>,
     system: DenseSystem,
     state: Vec<f64>,
     input_now: Vec<f64>,
@@ -1281,14 +1506,14 @@ pub struct FixedGridWorkspace {
     pub recording: Recording,
 }
 
-impl FixedGridWorkspace {
-    pub fn new(circuit: &CircuitProblem, devices: &[Device]) -> Self {
+impl<const N: usize> FixedGridWorkspace<N> {
+    pub fn new(circuit: &CircuitProblem, devices: &[Device<N>]) -> Self {
         Self {
             evaluator_indices: devices
                 .iter()
                 .map(|device| device.evaluator_index)
                 .collect(),
-            terminal_batch: vec![[0.0; 4]; devices.len()],
+            terminal_batch: vec![[0.0; N]; devices.len()],
             evaluation_batch: vec![Evaluation::default(); devices.len()],
             system: DenseSystem::new_auto(circuit.size),
             state: vec![0.0; circuit.size],
@@ -1307,17 +1532,17 @@ impl FixedGridWorkspace {
 /// Returns `None` when the compact model rejects that point, which is the
 /// `first_failure: Some(0)` outcome of a whole-grid solve.
 #[allow(clippy::too_many_arguments)]
-pub fn begin_fixed_grid<E: Evaluator>(
+pub fn begin_fixed_grid<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
-    workspace: &mut FixedGridWorkspace,
+    workspace: &mut FixedGridWorkspace<N>,
     start_time: f64,
     initial: &[f64],
     initial_inputs: &[f64],
     options: Options,
     profile: &mut Profile,
-) -> Option<FixedGridCarry> {
+) -> Option<FixedGridCarry<N>> {
     workspace.state.clear();
     workspace.state.extend_from_slice(initial);
     if !evaluate_devices(
@@ -1337,8 +1562,8 @@ pub fn begin_fixed_grid<E: Evaluator>(
         return None;
     }
     let mut carry = FixedGridCarry {
-        charge1: vec![[0.0; 4]; devices.len()],
-        charge2: vec![[0.0; 4]; devices.len()],
+        charge1: vec![[0.0; N]; devices.len()],
+        charge2: vec![[0.0; N]; devices.len()],
         converged_streak: 1,
         failures: 0,
         first_failure: None,
@@ -1381,10 +1606,10 @@ pub fn begin_fixed_grid<E: Evaluator>(
 /// past a grid point and then resumes from it must put the model back where a
 /// solve stopping at that point would have left it — otherwise the next step
 /// starts from a different warm start and lands a ULP away.
-pub fn resync_evaluator<E: Evaluator>(
-    devices: &[Device],
+pub fn resync_evaluator<const N: usize, E: Evaluator<N>>(
+    devices: &[Device<N>],
     evaluator: &mut E,
-    workspace: &mut FixedGridWorkspace,
+    workspace: &mut FixedGridWorkspace<N>,
     state: &[f64],
     inputs: &[f64],
     options: Options,
@@ -1409,17 +1634,17 @@ pub fn resync_evaluator<E: Evaluator>(
 /// must already hold the trajectory `carry` was captured at. Returns whether
 /// every step completed; `carry` carries the failure bookkeeping either way.
 #[allow(clippy::too_many_arguments)]
-pub fn advance_fixed_grid<E: Evaluator>(
+pub fn advance_fixed_grid<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
-    workspace: &mut FixedGridWorkspace,
+    workspace: &mut FixedGridWorkspace<N>,
     states: &mut [Vec<f64>],
     times: &[f64],
     inputs: Waveforms<'_>,
     options: Options,
     samples: core::ops::Range<usize>,
-    carry: &mut FixedGridCarry,
+    carry: &mut FixedGridCarry<N>,
     profile: &mut Profile,
 ) -> bool {
     let FixedGridWorkspace {
@@ -1474,21 +1699,9 @@ pub fn advance_fixed_grid<E: Evaluator>(
             input_previous2.clone_from(input_previous);
             &states[sample - 1]
         };
-        if !fill_history_terms(
-            circuit,
-            &mut [],
-            &states[sample - 1],
-            input_previous,
-            0,
-            history,
-        ) || !fill_history_terms(
-            circuit,
-            &mut [],
-            history2_state,
-            input_previous2,
-            0,
-            history2,
-        ) {
+        if !fill_history_terms(circuit, &states[sample - 1], input_previous, history)
+            || !fill_history_terms(circuit, history2_state, input_previous2, history2)
+        {
             if options.profile {
                 profile.failed_steps.push(sample);
             }
@@ -1537,7 +1750,7 @@ pub fn advance_fixed_grid<E: Evaluator>(
                     .zip(evaluation_batch.iter().copied())
                     .enumerate()
                 {
-                    for terminal_row in 0..4 {
+                    for terminal_row in 0..N {
                         let Some(row) = device.rows[terminal_row] else {
                             continue;
                         };
@@ -1550,12 +1763,12 @@ pub fn advance_fixed_grid<E: Evaluator>(
                             let Some(column) = *column else {
                                 continue;
                             };
-                            let offset = terminal_row * 4 + terminal_col;
                             system.add_jacobian(
                                 row,
                                 column,
-                                evaluation.conductance[offset]
-                                    + coefficients[0] * evaluation.capacitance[offset],
+                                evaluation.conductance[terminal_row][terminal_col]
+                                    + coefficients[0]
+                                        * evaluation.capacitance[terminal_row][terminal_col],
                             );
                         }
                     }
@@ -1665,9 +1878,9 @@ pub fn advance_fixed_grid<E: Evaluator>(
 }
 
 /// Adaptive variable-step Gear2 using a charge-history defect LTE estimate.
-pub fn solve_adaptive_gear2<E: Evaluator>(
+pub fn solve_adaptive_gear2<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     initial: &[f64],
     source_times: &[f64],
@@ -1690,9 +1903,9 @@ pub fn solve_adaptive_gear2<E: Evaluator>(
 /// [`solve_adaptive_gear2`] that hands every accepted sample to the recorders
 /// in `spec` (see [`crate::bsim_recording`]); one row per accepted sample.
 #[allow(clippy::too_many_arguments)]
-pub fn solve_adaptive_gear2_recording<E: Evaluator>(
+pub fn solve_adaptive_gear2_recording<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     initial: &[f64],
     source_times: &[f64],
@@ -1701,7 +1914,10 @@ pub fn solve_adaptive_gear2_recording<E: Evaluator>(
     spec: &RecordSpec,
 ) -> (AdaptiveResult, Recording) {
     let mut recording = Recording::new(spec, circuit, devices, source_times.len());
-    let result = if spec.validate(devices.len(), source_inputs.rows()).is_err() {
+    let result = if spec
+        .validate(devices.len(), N, source_inputs.rows())
+        .is_err()
+    {
         AdaptiveResult {
             completed: false,
             times: Vec::new(),
@@ -1730,9 +1946,9 @@ pub fn solve_adaptive_gear2_recording<E: Evaluator>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn solve_adaptive_gear2_impl<E: Evaluator>(
+fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     initial: &[f64],
     source_times: &[f64],
@@ -1820,7 +2036,7 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
         .iter()
         .map(|device| device.evaluator_index)
         .collect();
-    let mut terminal_batch = vec![[0.0; 4]; devices.len()];
+    let mut terminal_batch = vec![[0.0; N]; devices.len()];
     let mut evaluation_batch = vec![Evaluation::default(); devices.len()];
     let mut candidate = current.clone();
     // Sparse above the threshold like the fixed-grid path. The factor-once /
@@ -1853,7 +2069,7 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
             profile,
         };
     }
-    let mut current_charges: Vec<[f64; 4]> = evaluation_batch
+    let mut current_charges: Vec<[f64; N]> = evaluation_batch
         .iter()
         .map(|evaluation| evaluation.charges)
         .collect();
@@ -1984,7 +2200,7 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
             } else {
                 None
             };
-            let mid_charges: Vec<[f64; 4]> = mid_evaluations
+            let mid_charges: Vec<[f64; N]> = mid_evaluations
                 .iter()
                 .map(|evaluation| evaluation.charges)
                 .collect();
@@ -2043,6 +2259,7 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
                 &candidate,
                 &current,
                 circuit.node_count,
+                &circuit.lte_excluded,
                 options.reltol,
                 options.voltage_abstol,
             );
@@ -2341,13 +2558,13 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
 mod tests {
     use super::*;
 
-    fn linear_evaluation(terminals: [f64; 4]) -> Evaluation {
+    fn linear_evaluation(terminals: [f64; 4]) -> Evaluation<4> {
         let current = terminals[0] - terminals[2];
-        let mut conductance = [0.0; 16];
-        conductance[0] = 1.0;
-        conductance[2] = -1.0;
-        conductance[8] = -1.0;
-        conductance[10] = 1.0;
+        let mut conductance = [[0.0; 4]; 4];
+        conductance[0][0] = 1.0;
+        conductance[0][2] = -1.0;
+        conductance[2][0] = -1.0;
+        conductance[2][2] = 1.0;
         Evaluation {
             currents: [current, 0.0, -current, 0.0],
             conductance,
@@ -2357,8 +2574,8 @@ mod tests {
 
     struct LinearEvaluator;
 
-    impl Evaluator for LinearEvaluator {
-        fn evaluate(&mut self, _index: usize, terminals: [f64; 4]) -> Option<Evaluation> {
+    impl Evaluator<4> for LinearEvaluator {
+        fn evaluate(&mut self, _index: usize, terminals: [f64; 4]) -> Option<Evaluation<4>> {
             Some(linear_evaluation(terminals))
         }
     }
@@ -2372,8 +2589,8 @@ mod tests {
         last: f64,
     }
 
-    impl Evaluator for WarmStartEvaluator {
-        fn evaluate(&mut self, _index: usize, terminals: [f64; 4]) -> Option<Evaluation> {
+    impl Evaluator<4> for WarmStartEvaluator {
+        fn evaluate(&mut self, _index: usize, terminals: [f64; 4]) -> Option<Evaluation<4>> {
             let mut evaluation = linear_evaluation(terminals);
             evaluation.currents[0] += 1e-3 * self.last;
             evaluation.currents[2] -= 1e-3 * self.last;
@@ -2386,8 +2603,8 @@ mod tests {
         calls: usize,
     }
 
-    impl Evaluator for BatchOnlyEvaluator {
-        fn evaluate(&mut self, _index: usize, _terminals: [f64; 4]) -> Option<Evaluation> {
+    impl Evaluator<4> for BatchOnlyEvaluator {
+        fn evaluate(&mut self, _index: usize, _terminals: [f64; 4]) -> Option<Evaluation<4>> {
             panic!("fixed-grid transient fell back to scalar device evaluation")
         }
 
@@ -2395,7 +2612,7 @@ mod tests {
             &mut self,
             indices: &[usize],
             terminals: &[[f64; 4]],
-            evaluations: &mut [Evaluation],
+            evaluations: &mut [Evaluation<4>],
         ) -> BatchStatus {
             assert_eq!(indices.len(), terminals.len());
             assert_eq!(indices.len(), evaluations.len());
@@ -2410,11 +2627,10 @@ mod tests {
         }
     }
 
-    fn linear_problem() -> (CircuitProblem, Vec<Device>) {
+    fn linear_problem() -> (CircuitProblem, Vec<Device<4>>) {
         let circuit = CircuitProblem {
             node_count: 1,
             size: 1,
-            devices: Vec::new(),
             resistors: Vec::new(),
             capacitors: Vec::new(),
             current_sources: Vec::new(),
@@ -2424,6 +2640,7 @@ mod tests {
             vcvs: Vec::new(),
             cccs: Vec::new(),
             ccvs: Vec::new(),
+            lte_excluded: Vec::new(),
         };
         let rail = Term {
             kind: 2,
@@ -2447,6 +2664,67 @@ mod tests {
         (circuit, devices)
     }
 
+    /// A 1 nA source into 1 GOhm. The old test compared the KCL residual
+    /// (amperes) with a voltage tolerance, so 1e-9 A at 0 V passed as
+    /// converged; the residual must meet `iabstol` and the update `vabstol`.
+    #[test]
+    fn dc_converges_a_high_impedance_node_by_its_own_units() {
+        let mut circuit = rc_problem();
+        circuit.resistors[0].conductance = 1e-9;
+        circuit.current_sources[0].value = 1e-9;
+        let options = DcOptions {
+            max_iterations: 20,
+            reltol: DcOptions::SPECTRE_RELTOL,
+            vabstol: DcOptions::SPECTRE_VABSTOL,
+            iabstol: DcOptions::SPECTRE_IABSTOL,
+            step_limit: 10.0,
+            gmin: 0.0,
+        };
+        let devices: [Device<4>; 0] = [];
+        let result = solve_dc(
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &[0.0],
+            &[],
+            options,
+        );
+        assert!(result.converged);
+        assert!((result.state[0] - 1.0).abs() < 1e-12, "{}", result.state[0]);
+        // One step to the root, one more to see the update vanish.
+        assert_eq!(result.iterations, 2);
+
+        // A step cut by `step_limit` is never the accepted update.
+        let limited = solve_dc(
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &[0.0],
+            &[],
+            DcOptions {
+                step_limit: 0.4,
+                ..options
+            },
+        );
+        assert!(limited.converged);
+        assert!((limited.state[0] - 1.0).abs() < 1e-12);
+        assert_eq!(limited.iterations, 4);
+
+        // Invalid tolerances are refused rather than read as "never converge".
+        let refused = solve_dc(
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &[0.0],
+            &[],
+            DcOptions {
+                iabstol: 0.0,
+                ..options
+            },
+        );
+        assert!(!refused.converged && refused.iterations == 0);
+    }
+
     fn rc_problem() -> CircuitProblem {
         use crate::transient::{Capacitor, CurrentSource, Resistor};
 
@@ -2463,7 +2741,6 @@ mod tests {
         CircuitProblem {
             node_count: 1,
             size: 1,
-            devices: Vec::new(),
             resistors: vec![Resistor {
                 a: node,
                 b: ground,
@@ -2489,6 +2766,7 @@ mod tests {
             vcvs: Vec::new(),
             cccs: Vec::new(),
             ccvs: Vec::new(),
+            lte_excluded: Vec::new(),
         }
     }
 
@@ -2786,9 +3064,9 @@ mod tests {
             )
             .unwrap();
             let advance = |evaluator: &mut WarmStartEvaluator,
-                           workspace: &mut FixedGridWorkspace,
+                           workspace: &mut FixedGridWorkspace<4>,
                            states: &mut Vec<Vec<f64>>,
-                           carry: &mut FixedGridCarry,
+                           carry: &mut FixedGridCarry<4>,
                            profile: &mut Profile,
                            range: core::ops::Range<usize>| {
                 assert!(advance_fixed_grid(
@@ -2859,7 +3137,7 @@ mod tests {
     #[test]
     fn a_degenerate_source_interval_does_not_stall_the_adaptive_start() {
         let circuit = rc_problem();
-        let devices: Vec<Device> = Vec::new();
+        let devices: Vec<Device<4>> = Vec::new();
         // 2e-11 appears twice, one ULP apart, exactly as the TSMC28 MDAC deck's
         // clock edge does against its own uniform sample there.
         let edge = 2e-11f64;
@@ -2972,7 +3250,7 @@ mod tests {
         assert_eq!(result.profile.bsim_evaluations, evaluator.calls);
         assert_eq!(
             recording.device_history.unwrap().currents,
-            vec![[1.0, 0.0, -1.0, 0.0], [0.0; 4]]
+            vec![1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         );
     }
 
@@ -3216,18 +3494,19 @@ mod tests {
         assert_eq!(result.states.len(), result.times.len());
         assert_eq!(result.inputs.len(), result.times.len());
         let history = recording.device_history.as_ref().unwrap();
-        assert_eq!(history.currents.len(), result.times.len() * devices.len());
-        assert_eq!(history.charges.len(), result.times.len() * devices.len());
+        let width = devices.len() * 4;
+        assert_eq!(history.currents.len(), result.times.len() * width);
+        assert_eq!(history.charges.len(), result.times.len() * width);
         // Terminal sums from the same solve equal the history-based
         // reconstruction with the accepted coefficients.
         let sums = recording.terminal_sinks.as_ref().unwrap();
         for k in 0..result.times.len() {
             let [a0, a1, a2] = result.coefficients[k];
-            let q = |j: usize| history.charges[j][0];
+            let q = |j: usize| history.charges[j * width];
             let expected = if k == 0 {
-                history.currents[0][0]
+                history.currents[0]
             } else {
-                history.currents[k][0]
+                history.currents[k * width]
                     + (a0 * q(k) + a1 * q(k - 1) + a2 * q(if k > 1 { k - 2 } else { 0 }))
             };
             assert_eq!(sums.values[k], -expected, "sample {k}");
@@ -3341,7 +3620,7 @@ mod tests {
         let correction = [1e-7, 1.0e-3];
         let state = [0.5, 1.0e-3];
         let previous = [0.5, -1.0e-3];
-        let error = projected_lte_wrms(&correction, &state, &previous, 1, 1e-4, 1e-6);
+        let error = projected_lte_wrms(&correction, &state, &previous, 1, &[], 1e-4, 1e-6);
 
         assert!(error < ADAPTIVE_ACCEPT_WRMS);
     }

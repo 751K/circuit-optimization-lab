@@ -53,14 +53,14 @@ use devices::{
 };
 use lti::{LtiProblem, dense_neg_solve, mna_term_values};
 use pdk::PyCompiledPdk;
-use periodic::{PeriodicLinearizationProblem, periodic_fold_psd, periodic_hb_blocks};
+use periodic::{periodic_fold_psd, periodic_hb_blocks};
 use spice::{
     ParameterCycleError, SpiceElaborationError, SpiceExpressionError, SpiceScope, SpiceSyntaxError,
     UnknownSymbolError, spice_elaborate, spice_elaborate_instance, spice_eval, spice_logical_lines,
     spice_parse_assignments, spice_parse_library, spice_parse_library_text, spice_parse_number,
     spice_select_sections,
 };
-use transient::{Bsim4TransientProblem, OtftTransientProblem, integration_rows};
+use transient::{CircuitProblem, DeviceTransientProblem, integration_rows};
 
 /// Touch both path-dependency crates so the workspace link is real, not
 /// nominal. Returns a deterministic scalar the Python tests can pin.
@@ -112,10 +112,9 @@ fn circuitopt_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(periodic_fold_psd, m)?)?;
     m.add_class::<OtftModel>()?;
     m.add_class::<Bsim4Device>()?;
-    m.add_class::<OtftTransientProblem>()?;
-    m.add_class::<Bsim4TransientProblem>()?;
+    m.add_class::<CircuitProblem>()?;
+    m.add_class::<DeviceTransientProblem>()?;
     m.add_class::<LtiProblem>()?;
-    m.add_class::<PeriodicLinearizationProblem>()?;
     // SPICE expression engine parity surface.
     m.add(
         "SpiceExpressionError",

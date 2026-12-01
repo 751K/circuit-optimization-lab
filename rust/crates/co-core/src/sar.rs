@@ -15,7 +15,7 @@
 //!     re-interpolated onto the expanded grid, and the solved trajectory is
 //!     down-sampled back to the original grid before the comparator read.
 //!   * the transient itself is `bsim_transient::solve_fixed_grid` — the same
-//!     kernel the Python rust-engine path calls through `Bsim4TransientProblem`.
+//!     kernel the Python rust-engine path calls through `DeviceTransientProblem`.
 //!   * the comparator decision reads `np.interp(decision_time, tgrid, vout)` and
 //!     applies the `high_means_clear` polarity, exactly as `run_sar_conversion`.
 //!
@@ -398,9 +398,9 @@ fn interp_bracket(tgrid: &[f64], x: f64) -> (usize, bool) {
 /// handful of steps that bracket the comparator read and are then re-solved
 /// against the updated stimulus.
 #[allow(clippy::too_many_arguments)]
-pub fn run_conversion<E: Evaluator>(
+pub fn run_conversion<const N: usize, E: Evaluator<N>>(
     circuit: &CircuitProblem,
-    devices: &[Device],
+    devices: &[Device<N>],
     evaluator: &mut E,
     cfg: &SarConfig,
     v0: &[f64],
@@ -434,7 +434,7 @@ pub fn run_conversion<E: Evaluator>(
     // Only a recorded trajectory records; re-solved samples around each
     // decision overwrite their rows.
     if record_trajectory {
-        if record.validate(devices.len(), n_rows).is_err() {
+        if record.validate(devices.len(), N, n_rows).is_err() {
             return None;
         }
         workspace.recording = bsim_transient::Recording::new(record, circuit, devices, exp_n);

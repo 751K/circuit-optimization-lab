@@ -325,7 +325,7 @@ def build_sar_batch(spec, cfg: Mapping | None = None, *,
     # gear2, maxit=max(30,40), vtol=1e-8, step_limit=min(5.0,0.25), gmin=1e-12.
     newton = [1.0, 40.0, _SAR_NEWTON_VTOL, 0.25, 1e-12]
 
-    circuit = core.OtftTransientProblem(passive_problem_spec(plan))
+    circuit = core.CircuitProblem(passive_problem_spec(plan))
     template = core.CompiledSarConversion({
         "circuit": circuit,
         "bsim_devices": bsim_devices,

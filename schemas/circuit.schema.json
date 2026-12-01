@@ -489,14 +489,9 @@
         "tgrid": {"$ref": "#/$defs/timeGrid"},
         "tstab_periods": {"type": "integer", "minimum": 0},
         "max_step": {"$ref": "#/$defs/positiveNumber"},
-        "flat_max_step": {"$ref": "#/$defs/positiveNumber"},
-        "max_retry_subdivisions": {"type": "integer", "minimum": 0},
         "newton_maxit": {"type": "integer", "minimum": 1},
         "newton_step_limit": {"$ref": "#/$defs/positiveNumber"},
         "newton_vtol": {"$ref": "#/$defs/positiveNumber"},
-        "fallback_full_jacobian": {"type": "boolean"},
-        "fallback_least_squares": {"type": "boolean"},
-        "fallback_tol": {"$ref": "#/$defs/positiveNumber"},
         "max_shooting_iters": {"type": "integer", "minimum": 0},
         "residual_tol": {"$ref": "#/$defs/positiveNumber"},
         "fd_step": {"$ref": "#/$defs/positiveNumber"},
@@ -541,7 +536,6 @@
         "td_integration": {"type": "string", "enum": ["gear2", "be"]},
         "td_n_period_samples": {"type": "integer", "minimum": 2},
         "pacmag": {"type": "number"},
-        "rail_margin": {"type": ["number", "null"]},
         "cache_linearization": {"type": "boolean"},
         "cache_forcing": {"type": "boolean"},
         "compute_condition": {"type": ["boolean", "null"]},
@@ -587,16 +581,10 @@
         "tstop": {"$ref": "#/$defs/positiveNumber"},
         "n_points": {"type": "integer", "minimum": 2},
         "max_step": {"$ref": "#/$defs/positiveNumber"},
-        "flat_max_step": {"$ref": "#/$defs/positiveNumber"},
-        "max_retry_subdivisions": {"type": "integer", "minimum": 0},
         "newton_maxit": {"type": "integer", "minimum": 1},
         "newton_step_limit": {"$ref": "#/$defs/positiveNumber"},
         "newton_vtol": {"$ref": "#/$defs/positiveNumber"},
-        "fallback_full_jacobian": {"type": "boolean"},
-        "fallback_least_squares": {"type": "boolean"},
-        "fallback_tol": {"$ref": "#/$defs/positiveNumber"},
         "profile": {"type": "boolean"},
-        "rail_margin": {"type": "number"},
         "integration_method": {"type": "string", "enum": ["gear2", "be"]},
         "bsim_final_load_tolerance": {
           "type": "number",
@@ -612,8 +600,6 @@
           "minimum": 0.0,
           "maximum": 1.0
         },
-        "be_rerun_on_step_failures": {"type": "boolean"},
-        "gear2_be_fallback": {"type": "boolean"},
         "cap_mode": {"type": "string", "enum": ["charge", "q", "qstamp", "q-stamp", "average", "avg", "trapezoid", "trap"]},
         "cap_mode_id": {"type": "integer", "minimum": 0, "maximum": 1},
         "noise": {
@@ -665,8 +651,7 @@
               {"$ref": "#/$defs/currentInputTuple"}
             ]
           }
-        },
-        "signed_devices": {"type": "array", "items": {"$ref": "#/$defs/name"}}
+        }
       }
     },
     "waveform": {

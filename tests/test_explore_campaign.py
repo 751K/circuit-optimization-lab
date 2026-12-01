@@ -10,6 +10,11 @@ os.environ.setdefault("CIRCUIT_ENGINE", "rust")
 import numpy as np
 import pytest
 
+# The engine's DC converges by Spectre's reltol = 1e-3 rule, so two paths
+# that each solve DC from a different start land within that tolerance of the
+# root, not on identical bits. 1e-6 bounds the metric spread this leaves.
+DC_RTOL = 1e-6
+
 pytest.importorskip("circuitopt_core")
 
 import circuitopt._campaign_sweep as campaign_sweep
@@ -41,7 +46,7 @@ def _assert_metric_parity(native, scalar, keys):
         right = float(scalar["metrics"][key])
         if np.isnan(left) and np.isnan(right):
             continue
-        assert left == pytest.approx(right, rel=1e-12, abs=1e-15), key
+        assert left == pytest.approx(right, rel=DC_RTOL, abs=1e-15), key
 
 
 def test_sky130_explore_campaign_matches_scalar_with_candidate_bias(monkeypatch):
@@ -97,7 +102,7 @@ def test_sky130_explore_campaign_preserves_lazy_noise(monkeypatch):
         if left["noise_evaluated"]:
             left_out = left["metrics"]["measurements"]["integrated_output_noise"]["value"]
             right_out = right["metrics"]["measurements"]["integrated_output_noise"]["value"]
-            assert left_out == pytest.approx(right_out, rel=1e-12)
+            assert left_out == pytest.approx(right_out, rel=DC_RTOL)
 
 
 def test_compiled_explore_has_no_python_solver_or_device_callback(monkeypatch):

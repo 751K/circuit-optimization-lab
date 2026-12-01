@@ -12,7 +12,7 @@
 //!
 //! Result (a dict with one entry per requested recorder):
 //!
-//! * `"device_currents"`, `"device_charges"`: `(samples, devices, 4)`;
+//! * `"device_currents"`, `"device_charges"`: `(samples, devices, nodes)`;
 //! * `"terminal_sums"`: `(samples, columns)`;
 //! * `"linearization"`: `{"G", "C", "Gin", "Cin"}` as packed
 //!   `(values (samples, nnz), index (nnz,) flat row-major, rows, cols)` plus,
@@ -80,10 +80,11 @@ pub fn parse_record_spec(record: Option<&Bound<'_, PyDict>>) -> PyResult<RecordS
 pub fn checked_record_spec(
     record: Option<&Bound<'_, PyDict>>,
     devices: usize,
+    nodes: usize,
     inputs: usize,
 ) -> PyResult<RecordSpec> {
     let spec = parse_record_spec(record)?;
-    spec.validate(devices, inputs)
+    spec.validate(devices, nodes, inputs)
         .map_err(PyValueError::new_err)?;
     Ok(spec)
 }
@@ -121,17 +122,16 @@ fn rows_array<'py>(
 
 fn history_array<'py>(
     py: Python<'py>,
-    rows: Vec<[f64; 4]>,
+    values: Vec<f64>,
     samples: usize,
     devices: usize,
+    nodes: usize,
     name: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    Ok(
-        Array3::from_shape_vec((samples, devices, 4), rows.into_flattened())
-            .map_err(|e| PyRuntimeError::new_err(format!("{name}: {e}")))?
-            .into_pyarray(py)
-            .into_any(),
-    )
+    Ok(Array3::from_shape_vec((samples, devices, nodes), values)
+        .map_err(|e| PyRuntimeError::new_err(format!("{name}: {e}")))?
+        .into_pyarray(py)
+        .into_any())
 }
 
 /// A filled [`Recording`] (already `finish`ed to `samples` rows) as a dict.
@@ -142,14 +142,28 @@ pub fn recording_dict<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     if let Some(history) = recording.device_history {
-        let devices = history.devices;
+        let (devices, nodes) = (history.devices, history.nodes);
         out.set_item(
             "device_currents",
-            history_array(py, history.currents, samples, devices, "device currents")?,
+            history_array(
+                py,
+                history.currents,
+                samples,
+                devices,
+                nodes,
+                "device currents",
+            )?,
         )?;
         out.set_item(
             "device_charges",
-            history_array(py, history.charges, samples, devices, "device charges")?,
+            history_array(
+                py,
+                history.charges,
+                samples,
+                devices,
+                nodes,
+                "device charges",
+            )?,
         )?;
     }
     if let Some(sinks) = recording.terminal_sinks {
@@ -163,7 +177,7 @@ pub fn recording_dict<'py>(
         if lin.noise_frequency.is_some() {
             if !lin.noise_ok {
                 return Err(PyRuntimeError::new_err(
-                    "BSIM4 device noise evaluation failed during the transient",
+                    "device noise evaluation failed during the transient",
                 ));
             }
             item.set_item(

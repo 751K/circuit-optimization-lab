@@ -35,7 +35,7 @@ use co_core::transient;
 use crate::convert::{
     TermRecord, core_error, optional_field, optional_index, required, rows_into_array2, term,
 };
-use crate::transient::{OtftTransientProblem, RustBsimEvaluator};
+use crate::transient::{CircuitProblem, RustBsimEvaluator};
 
 /// Per-device frozen card: create/setup parameters for one native handle.
 #[derive(Clone, Debug)]
@@ -49,7 +49,7 @@ struct DeviceCard {
 /// Immutable SAR conversion template shared by every trial of a batch.
 pub struct SarTemplate {
     circuit: transient::Problem,
-    devices: Vec<bsim_transient::Device>,
+    devices: Vec<bsim_transient::Device<4>>,
     cards: Vec<DeviceCard>,
     config: SarConfig,
     v0: Vec<f64>,
@@ -104,13 +104,13 @@ impl GuardEvaluator {
     }
 }
 
-impl bsim_transient::Evaluator for GuardEvaluator {
+impl bsim_transient::Evaluator<4> for GuardEvaluator {
     fn evaluate(
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation> {
-        <RustBsimEvaluator as bsim_transient::Evaluator>::evaluate(
+    ) -> Option<bsim_transient::Evaluation<4>> {
+        <RustBsimEvaluator as bsim_transient::Evaluator<4>>::evaluate(
             &mut self.evaluator,
             index,
             terminals,
@@ -121,9 +121,9 @@ impl bsim_transient::Evaluator for GuardEvaluator {
         &mut self,
         indices: &[usize],
         terminals: &[[f64; 4]],
-        evaluations: &mut [bsim_transient::Evaluation],
+        evaluations: &mut [bsim_transient::Evaluation<4>],
     ) -> bsim_transient::BatchStatus {
-        <RustBsimEvaluator as bsim_transient::Evaluator>::evaluate_batch(
+        <RustBsimEvaluator as bsim_transient::Evaluator<4>>::evaluate_batch(
             &mut self.evaluator,
             indices,
             terminals,
@@ -574,7 +574,7 @@ impl PyCompiledSarConversion {
         let state_width = template.circuit.size;
         let input_count = template.config.roles.len();
         let spec =
-            crate::recording::checked_record_spec(record, template.devices.len(), input_count)?;
+            crate::recording::checked_record_spec(record, template.devices.len(), 4, input_count)?;
         let conversions = py
             .detach(move || evaluate_trial_conversions(template, trial, workers, Some(spec)))
             .map_err(PyValueError::new_err)?;
@@ -644,9 +644,8 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
     let circuit_obj = spec
         .get_item("circuit")?
         .ok_or_else(|| PyKeyError::new_err("circuit"))?;
-    let circuit_ref = circuit_obj.extract::<PyRef<'_, OtftTransientProblem>>()?;
-    let mut circuit = circuit_ref.problem.clone();
-    circuit.devices.clear();
+    let circuit_ref = circuit_obj.extract::<PyRef<'_, CircuitProblem>>()?;
+    let circuit = circuit_ref.problem.clone();
     if !circuit.validate() {
         return Err(PyValueError::new_err("invalid SAR conversion circuit"));
     }

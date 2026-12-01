@@ -49,7 +49,6 @@ PSS_KWARGS = dict(
     charge_injection=False,
     tstab_periods=1,
     n_points=121,
-    fallback_least_squares=False,
     corner=CORNER,
 )
 PAC_KWARGS = dict(
@@ -178,7 +177,7 @@ def summarize_pac(pac):
         "pac_cache_after": pac.get("_bench_cache_after", {}),
         "pac_period_runs": int(pac.get("pac_period_runs", 0)),
         "pac_state_size": int(pac.get("pac_state_size", 0)),
-        "pac_internal_gate1_states": int(pac.get("pac_internal_gate1_states", 0)),
+        "pac_device_internal_states": int(pac.get("pac_device_internal_states", 0)),
         "pac_td_integration": str(pac.get("pac_td_integration", "")),
         "pac_td_samples": int(pac.get("pac_td_samples", 0)),
         "pac_td_boundary_mode": str(pac.get("pac_td_boundary_mode", "")),
@@ -214,8 +213,8 @@ def summarize_pnoise(pn):
         "pnoise_rust_hb_used": bool(pn.get("pnoise_rust_hb_used", False)),
         "pnoise_rust_fold_used": bool(pn.get("pnoise_rust_fold_used", False)),
         "pnoise_state_size": int(pn.get("pnoise_state_size", 0)),
-        "pnoise_internal_gate1_states": int(
-            pn.get("pnoise_internal_gate1_states", 0)),
+        "pnoise_device_internal_states": int(
+            pn.get("pnoise_device_internal_states", 0)),
         "irn_uV_band": float(pn.get("irn_uV_band", np.nan)),
         "out_uV_band": float(pn.get("out_uV_band", np.nan)),
         "pnoise_linearization_time_s": float(

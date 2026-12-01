@@ -42,8 +42,15 @@ def _rail_for_bulk(topo, bias, device, source_node):
     return matches[0] if len(matches) == 1 else None
 
 
-def source_power(topo, bias, node_vals, devices, branch_currents) -> dict:
-    """DC power delivered by every explicit rail, from terminal/branch currents."""
+def source_power(topo, bias, node_vals, devices, branch_currents,
+                 terminal_currents=None) -> dict:
+    """DC power delivered by every explicit rail, from terminal/branch currents.
+
+    ``terminal_currents`` ``{device: [d, g, s, bulk]}`` gives devices whose
+    currents the engine already evaluated at this operating point (internal
+    nodes included); they are used as is.
+    """
+    terminal_currents = terminal_currents or {}
     rail_values = {
         name: float(value) for name, value in topo.rail_values(bias).items()
     }
@@ -58,7 +65,12 @@ def source_power(topo, bias, node_vals, devices, branch_currents) -> dict:
         vs = topo.node_v(source, node_vals, bias)
         vd = topo.node_v(drain, node_vals, bias)
         vg = topo.node_v(gate, node_vals, bias)
-        if getattr(dev, "HAS_TERMINAL_LINEARIZATION", False):
+        if name in terminal_currents:
+            d_i, g_i, s_i, _b = (float(v) for v in terminal_currents[name])
+            add(drain, d_i)
+            add(gate, g_i)
+            add(source, s_i)
+        elif getattr(dev, "HAS_TERMINAL_LINEARIZATION", False):
             try:
                 currents = np.asarray(
                     dev.get_terminal_currents(vs, vd, vg), float)

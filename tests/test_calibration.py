@@ -67,14 +67,16 @@ def test_calibration_chopper_matches_cadence(case):
 SC_LPF = "calibration/sc_lpf"
 
 
-def test_sc_lpf_calibration_uses_two_stage_average_gear2_default():
+def test_sc_lpf_calibration_uses_two_stage_adaptive_gear2_default():
     metadata = json.loads(Path(SC_LPF, "metadata.json").read_text())
     solver = metadata["solver"]
     assert solver["integration_method"] == "gear2"
     assert solver["adaptive"] is True
     assert solver["n_points"] >= 201
     assert solver["final_n_points"] >= 3201
-    assert solver["cap_mode"] == "average"
+    # The OTFT caps follow the Verilog-A C(V)*ddt(V) form; there is no
+    # capacitance-operator choice left to pin.
+    assert "cap_mode" not in solver
     assert solver["pnoise_n_period_samples"] >= 512
     assert solver["pnoise_max_sideband"] >= 20
 

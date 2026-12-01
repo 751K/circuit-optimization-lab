@@ -1,11 +1,7 @@
 """OTFT scalar-model consistency tests.
 
-History: these validated the Python/numba ``_impl`` kernels against the OO model
-formulas. The ``_impl`` kernels were removed in v2.0.0 (R7) — they live on as
-the compiled reference oracle (``circuitopt_core.OtftModel(..., reference=True)``,
-selected in production by ``pmos_tft_model.otft_reference_mode``) — so the same
-checks now pin the production and reference compiled modes against each other
-and against finite differences of the public model API.
+The compiled scalar model (``circuitopt_core.OtftModel``) is pinned against
+finite differences of the public model API.
 """
 import numpy as np
 import pytest
@@ -22,63 +18,6 @@ requires_rust_otft = pytest.mark.skipif(
     circuitopt_core is None or not hasattr(circuitopt_core, "OtftModel"),
     reason="circuitopt_core OtftModel is not installed",
 )
-
-
-def _reference_model(t):
-    p = t.get_otft_params()
-    values = [
-        p.Vfb, p.Vss, p.Lc, p.lambda_, p.contact_scale, p.channel_exponent,
-        p.current_scale, p.inv_Rleak, p.two_over_pi, p.cap_cgs1, p.cap_cgd1,
-        p.cap_half_wl_ci, p.cap_cgs3_base, p.cap_cgd3_base, p.k1,
-        p.gate_leak_g,
-    ]
-    return circuitopt_core.OtftModel(values, reference=True)
-
-
-@requires_rust_otft
-def test_eval_currents_production_matches_reference_oracle():
-    """Production (powi Vt) and the reference oracle (libm-pow Vt) agree to
-    ~1e-14 at production operating points — the same tolerance the retired
-    rust-vs-``_impl`` comparison used."""
-    t = PMOS_TFT(W=61365, L=61)
-    ref_model = _reference_model(t)
-    points = [
-        (36.32147406780545, 29.07917946549335, 30.65),
-        (29.07917946549335, 0.0, 5.5217968040937),
-        (38.08434178857114, 5.5217968040937, 29.07917946549335),
-        (40.0, 36.32147406780545, 9.84),
-    ]
-    for Vs, Vd, Vg in points:
-        Vs1, Vd1 = t.get_op(Vs, Vd, Vg)
-        got = np.array(t._eval_currents(Vs, Vd, Vg, Vs1, Vd1), float)
-        ref = np.array(ref_model.eval_currents(Vs, Vd, Vg, Vs1, Vd1), float)
-        np.testing.assert_allclose(got, ref, rtol=1e-14, atol=1e-24)
-
-
-@requires_rust_otft
-def test_capacitances_production_matches_reference_oracle():
-    """Production reads (Cgss, Cgdd) off ``capacitance_charges``; the reference
-    oracle uses the standalone capacitance equation. They agree to 1e-14."""
-    t = PMOS_TFT(W=61365, L=61)
-    ref_model = _reference_model(t)
-    Vs, Vd, Vg = 36.32147406780545, 29.07917946549335, 30.65
-    Vs1, Vd1 = t.get_op(Vs, Vd, Vg)
-    got = ref_model.capacitances_pair(Vs, Vd, Vg, Vs1, Vd1)
-    ref = t._capacitances_from_op(Vs, Vd, Vg, Vs1, Vd1)
-    np.testing.assert_allclose(got, ref, rtol=1e-14, atol=1e-24)
-
-
-@requires_rust_otft
-def test_capacitance_charges_production_matches_reference_oracle():
-    t = PMOS_TFT(W=61365, L=61)
-    ref_model = _reference_model(t)
-    Vs, Vd, Vg = 36.32147406780545, 29.07917946549335, 30.65
-    Vs1, Vd1 = t.get_op(Vs, Vd, Vg)
-    got = np.array(ref_model.capacitance_charges(Vs, Vd, Vg, Vs1, Vd1), float)
-    ref = np.array(t._capacitance_charges_from_op(Vs, Vd, Vg, Vs1, Vd1), float)
-    np.testing.assert_allclose(got, ref, rtol=1e-14, atol=1e-24)
-    np.testing.assert_allclose(got[2:], t._capacitances_from_op(Vs, Vd, Vg, Vs1, Vd1),
-                               rtol=1e-14, atol=1e-24)
 
 
 def test_capacitance_branch_charge_local_derivative_matches_capacitance():
@@ -118,12 +57,6 @@ def test_capacitance_components_and_channel_charge_are_pdk_scaled():
     assert t.estimate_channel_charge(Vs, Vd, Vg) > 0.0
 
 
-# (v2.0.0) test_numba_kernel_matches_python_impl_when_enabled,
-# test_additional_numba_kernels_match_python_impl_when_enabled and
-# test_pnoise_numba_kernels_match_reference_when_enabled were removed in R6
-# (numba JIT deleted; comparisons became tautologies). In R7 the interpreted
-# ``_impl`` kernels themselves were removed; the compiled reference oracle
-# (OtftModel(reference=True)) carries their equations and is pinned above.
 
 
 def test_get_ss_params_analytic_path_matches_finite_difference():
@@ -145,31 +78,6 @@ def test_get_ss_params_analytic_path_matches_finite_difference():
     np.testing.assert_allclose(fast["gds"], gds_fd, rtol=1e-5, atol=1e-12)
     np.testing.assert_allclose(fast["Cgs"], Cgs_fd, rtol=1e-14, atol=1e-24)
     np.testing.assert_allclose(fast["Cgd"], Cgd_fd, rtol=1e-14, atol=1e-24)
-
-
-@requires_rust_otft
-def test_production_terminal_derivatives_match_reference_oracle():
-    """Production analytic-Jacobian terminal derivatives vs the reference
-    oracle's finite-difference-from-base derivatives (hh=1e-3, hx=1e-6) —
-    the same pairing the retired ``_impl`` A/B established."""
-    t = PMOS_TFT(W=1000, L=20)
-    prod_model = t._get_rust_model()
-    ref_model = _reference_model(t)
-    points = [
-        (40.0, 0.0, 20.0),
-        (36.32147406780545, 29.07917946549335, 30.65),
-        (29.07917946549335, 0.0, 5.5217968040937),
-        (38.08434178857114, 5.5217968040937, 29.07917946549335),
-        (32.0, 31.7, 40.0),
-    ]
-    for Vs, Vd, Vg in points:
-        Vs1, Vd1 = t.get_op(Vs, Vd, Vg)
-        got = prod_model.terminal_derivatives(
-            Vs, Vd, Vg, Vs1, Vd1, True, True, True, 1e-3)
-        ref = ref_model.terminal_derivatives(
-            Vs, Vd, Vg, Vs1, Vd1, True, True, True, 1e-3)
-        assert got[0] == ref[0]
-        np.testing.assert_allclose(got[1:], ref[1:], rtol=1e-7, atol=1e-17)
 
 
 @requires_rust_otft

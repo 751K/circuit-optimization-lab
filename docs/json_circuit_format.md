@@ -602,8 +602,7 @@ periodic transient dispatch.
             "rise": 20e-6, "fall": 20e-6}
   },
   "node_inputs": {"VIN": "vin", "CLK": "clk"},
-  "current_inputs": [{"p": "VDD", "q": "OUT", "input": "iqinj"}],
-  "signed_devices": ["SW1", "SW2"]
+  "current_inputs": [{"p": "VDD", "q": "OUT", "input": "iqinj"}]
 }
 ```
 
@@ -745,7 +744,6 @@ periodic inputs get edge breakpoints inserted before the adaptive run.
 | `adaptive_iabstol` | see `adaptive_config.py` | Absolute current error tolerance. |
 | `adaptive_max_steps` | see `adaptive_config.py` | Step-count ceiling. |
 | `adaptive_h0` | — | Initial step size. |
-| `cap_mode` | `"charge"` | Capacitance operator. Only `"charge"` (id 0) and `"average"` (id 1) and their documented aliases are accepted. |
 
 #### Native BSIM transient
 

@@ -1,21 +1,23 @@
 //! AFE OTFT campaign evaluator (rewrite step R5-C).
 //!
-//! Composes the native `otft` device kernels, the dense `mna` solver, and the
-//! complex `lti` MNA into a single per-candidate device-build -> DC -> AC ->
-//! noise pipeline, driven by the device-agnostic [`crate::campaign`] engine.
-//! Every metric mirrors the frozen Python scalar path
-//! (`ac_solver.ac_solve` / `noise_solver.noise_analysis` / `corners.metrics`)
-//! with the same kernels the Python "rust" engine already dispatches to, so a
-//! shared DC operating point yields bit-identical AC/noise metrics.
+//! Composes the Verilog-A OTFT (`otft_va`), the shared engine's DC solve
+//! (`bsim_transient::solve_dc`, internal nodes included), and the complex `lti`
+//! MNA into a single per-candidate device-build -> DC -> AC -> noise pipeline,
+//! driven by the device-agnostic [`crate::campaign`] engine. Every metric
+//! mirrors the Python scalar path (`ac_solver.ac_solve` /
+//! `noise_solver.noise_analysis` / `corners.metrics`), which solves the same
+//! equations through the same engine, so a shared DC operating point yields
+//! the same AC/noise metrics.
 //!
 //! Only the AFE topology is required here (no external C dependency), which
 //! makes it the reference vertical for parity. Silicon PDK families plug the
 //! same engine in from `co-py` where the BSIM4 host is available.
 
+use crate::bsim_transient::{DcOptions, Device, SettleOptions, settle_internal_unknowns, solve_dc};
 use crate::campaign::{
     CandidateEvaluator, CandidateOutcome, band_rms, bw_from_gain, unity_gain_freq,
 };
-use crate::{lti, mna, otft};
+use crate::{lti, mna, otft, otft_va, transient};
 
 /// AT4000TG fixed model constants (the `PMOS_TFT` construction defaults). Only
 /// geometry, `nf`, and the corner/mismatch shifts vary per candidate.
@@ -63,17 +65,6 @@ pub enum BiasTerm {
     Candidate(usize),
 }
 
-impl BiasTerm {
-    #[inline]
-    fn eval(self, x: &[f64], bias: &[f64]) -> Option<f64> {
-        match self {
-            BiasTerm::Solved(i) => x.get(i).copied(),
-            BiasTerm::Rail(v) => Some(v),
-            BiasTerm::Candidate(i) => bias.get(i).copied(),
-        }
-    }
-}
-
 /// Immutable per-device topology template (candidate-invariant).
 #[derive(Clone, Debug)]
 pub struct DeviceTemplate {
@@ -82,6 +73,7 @@ pub struct DeviceTemplate {
     pub dc_g: BiasTerm,
     pub dc_s: BiasTerm,
     pub di: Option<usize>,
+    pub gi: Option<usize>,
     pub si: Option<usize>,
     // AC small-signal terminals (kind 0 node / kind 2 fixed).
     pub ac_d: mna::Term,
@@ -114,7 +106,8 @@ pub struct OtftTemplate {
     pub band_lo: f64,
     pub band_hi: f64,
     pub gmin: f64,
-    pub dc_tol: f64,
+    /// DC convergence `[reltol, vabstol, iabstol]` (see `DcOptions`).
+    pub dc_tolerances: [f64; 3],
     /// Cold-solve DC guess vectors (from `topo.dc_guess_vectors(bias)`).
     pub dc_guesses: Vec<Vec<f64>>,
     /// Output node pair for the latch metric `|V0 - V1|`, if two outputs.
@@ -257,7 +250,6 @@ fn build_device(geom: &DeviceGeom, c: &OtftConstants) -> BuiltDevice {
         cap_cgd3_base,
         k1,
         gate_leak_g,
-        reference: false,
     };
     BuiltDevice {
         params,
@@ -268,93 +260,88 @@ fn build_device(geom: &DeviceGeom, c: &OtftConstants) -> BuiltDevice {
     }
 }
 
-#[inline]
-fn inf_norm(v: &[f64]) -> f64 {
-    v.iter().fold(0.0, |acc, x| acc.max(x.abs()))
+/// Unknowns each Verilog-A OTFT adds after the circuit's nodes.
+const INTERNAL: usize = otft_va::NODES - 3;
+
+fn node(reference: usize) -> mna::Term {
+    mna::Term {
+        kind: 0,
+        reference,
+        value: 0.0,
+    }
 }
 
-/// Internal-node OP `(Vs1, Vd1)` via the warm/cold Newton, mirroring
-/// `PMOS_TFT._solve_internal` cold path (cold seed then a robust guess sweep,
-/// with the Rust `newton_internal_fast` standing in for the scipy fallback).
-fn solve_internal(bd: &BuiltDevice, vs: f64, vd: f64, vg: f64) -> Option<(f64, f64)> {
-    let cold = (vs - 0.01 * (vs - vd), vd + 0.01 * (vs - vd));
-    let r = otft::newton_internal_fast(&bd.params, vs, vd, vg, cold.0, cold.1, 1e-12, 40);
-    if r.converged {
-        return Some((r.vs1, r.vd1));
-    }
-    let guesses = [
-        (vs - 0.01 * (vs - vd), vd + 0.01 * (vs - vd)),
-        (vs, vd),
-        ((vs + vd) / 2.0, (vs + vd) / 2.0),
-        (vs, vs),
-        (vd, vd),
-    ];
-    for (x0s, x0d) in guesses {
-        let r = otft::newton_internal_fast(&bd.params, vs, vd, vg, x0s, x0d, 1e-12, 40);
-        if r.converged {
-            return Some((r.vs1, r.vd1));
+impl BiasTerm {
+    /// The engine term: a solved node, a fixed rail, or the candidate's bias
+    /// slot read as an input.
+    fn engine_term(self) -> mna::Term {
+        match self {
+            BiasTerm::Solved(index) => node(index),
+            BiasTerm::Rail(value) => mna::Term {
+                kind: 2,
+                reference: 0,
+                value,
+            },
+            BiasTerm::Candidate(index) => mna::Term {
+                kind: 1,
+                reference: index,
+                value: 0.0,
+            },
         }
     }
-    None
 }
 
-/// Signed DC drain current `get_Idc = -I_d1_d`, or `None` if the internal solve
-/// fails.
-fn get_idc(bd: &BuiltDevice, vs: f64, vd: f64, vg: f64) -> Option<f64> {
-    let (vs1, vd1) = solve_internal(bd, vs, vd, vg)?;
-    let currents = otft::eval_currents(&bd.params, vs, vd, vg, vs1, vd1);
-    Some(-currents[2])
-}
-
-/// Small-signal `(gm, gds, cgs, cgd)` at a bias — mirror of
-/// `PMOS_TFT.get_ss_params` (analytic terminal derivatives with a finite-diff
-/// fallback under the small-current guard).
-fn ss_params(
-    bd: &BuiltDevice,
-    vs: f64,
-    vd: f64,
-    vg: f64,
-) -> Option<(f64, f64, f64, f64, f64, f64, f64)> {
-    let (vs1, vd1) = solve_internal(bd, vs, vd, vg)?;
-    let currents = otft::eval_currents(&bd.params, vs, vd, vg, vs1, vd1);
-    let idc0 = -currents[2];
-    let cc = otft::capacitance_charges(&bd.params, vs, vd, vg, vs1, vd1);
-    let (cgs, cgd) = (cc[2], cc[3]);
-    if idc0.abs() < 1e-10 {
-        // Pure central-difference fallback on get_Idc (h = 1e-3).
-        let h = 1e-3;
-        let gm = (get_idc(bd, vs, vd, vg + h)? - get_idc(bd, vs, vd, vg - h)?) / (2.0 * h);
-        let gds = (get_idc(bd, vs, vd + h, vg)? - get_idc(bd, vs, vd - h, vg)?) / (2.0 * h);
-        return Some((gm, gds, cgs, cgd, vs1, vd1, idc0));
+impl OtftTemplate {
+    /// The candidate-invariant engine problem: the circuit with every OTFT's
+    /// internal unknowns inserted after its nodes, and the devices over them.
+    fn engine_layout(&self) -> (transient::Problem, Vec<Device<{ otft_va::NODES }>>) {
+        let outer = transient::Problem {
+            node_count: self.n_nodes,
+            size: self.n_aug,
+            resistors: Vec::new(),
+            capacitors: Vec::new(),
+            current_sources: Vec::new(),
+            dynamic_current_sources: Vec::new(),
+            vccs: Vec::new(),
+            voltage_sources: Vec::new(),
+            vcvs: Vec::new(),
+            cccs: Vec::new(),
+            ccvs: Vec::new(),
+            lte_excluded: Vec::new(),
+        };
+        let circuit = outer.with_internal_unknowns(INTERNAL * self.devices.len());
+        let devices = self
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(k, dev)| {
+                let base = self.n_nodes + INTERNAL * k;
+                let mut terms = [node(0); otft_va::NODES];
+                let mut rows = [None; otft_va::NODES];
+                terms[otft_va::D] = dev.dc_d.engine_term();
+                terms[otft_va::G] = dev.dc_g.engine_term();
+                terms[otft_va::S] = dev.dc_s.engine_term();
+                rows[otft_va::D] = dev.di;
+                rows[otft_va::G] = dev.gi;
+                rows[otft_va::S] = dev.si;
+                for slot in 3..otft_va::NODES {
+                    terms[slot] = node(base + slot - 3);
+                    rows[slot] = Some(base + slot - 3);
+                }
+                Device {
+                    terms,
+                    rows,
+                    evaluator_index: k,
+                }
+            })
+            .collect();
+        (circuit, devices)
     }
-    let jac = otft::residual_pair_jac_internal(&bd.params, vs, vd, vg, vs1, vd1);
-    let idc0b = jac[1] - (vs1 - vd1) / 0.1;
-    let (ok, gm_neg, gds_neg) = otft::terminal_derivatives_from_jac(
-        &bd.params,
-        vs,
-        vd,
-        vg,
-        vs1,
-        vd1,
-        jac[0],
-        jac[1],
-        idc0b,
-        [jac[2], jac[3], jac[4], jac[5]],
-        true,
-        true,
-        false,
-        1e-3,
-    );
-    if ok && gm_neg.is_finite() && gds_neg.is_finite() {
-        return Some((-gm_neg, -gds_neg, cgs, cgd, vs1, vd1, idc0));
-    }
-    let h = 1e-3;
-    let gm = (get_idc(bd, vs, vd, vg + h)? - get_idc(bd, vs, vd, vg - h)?) / (2.0 * h);
-    let gds = (get_idc(bd, vs, vd + h, vg)? - get_idc(bd, vs, vd - h, vg)?) / (2.0 * h);
-    Some((gm, gds, cgs, cgd, vs1, vd1, idc0))
 }
 
-/// The AFE OTFT batch evaluator.
+/// The AFE OTFT batch evaluator: the shared engine's DC solve on the
+/// Verilog-A device, then its small-signal blocks in the LTI system — the same
+/// equations `ac_solve` / `noise_analysis` solve for this circuit.
 pub struct OtftEvaluator<'a> {
     pub template: &'a OtftTemplate,
     pub candidates: &'a [OtftCandidate],
@@ -364,120 +351,91 @@ pub struct OtftEvaluator<'a> {
 }
 
 impl<'a> OtftEvaluator<'a> {
-    /// KCL residual (length `n_aug`) at node vector `x`, gmin on node rows.
-    fn residual(&self, built: &[BuiltDevice], x: &[f64], bias: &[f64]) -> Option<Vec<f64>> {
+    /// A circuit-sized state from the circuit's own unknowns: internal nodes
+    /// seeded from their terminals, then settled at DC with the terminals held.
+    fn expand(
+        &self,
+        devices: &[Device<{ otft_va::NODES }>],
+        evaluator: &mut otft_va::OtftEvaluator<'_>,
+        outer: &[f64],
+        bias: &[f64],
+    ) -> Vec<f64> {
         let t = self.template;
-        let mut res = vec![0.0; t.n_aug];
-        for (dev, bd) in t.devices.iter().zip(built) {
-            let vs = dev.dc_s.eval(x, bias)?;
-            let vd = dev.dc_d.eval(x, bias)?;
-            let vg = dev.dc_g.eval(x, bias)?;
-            // Id = kcl_sign(+1) * abs(get_Idc); a failed internal solve -> 1e-18.
-            let i = match get_idc(bd, vs, vd, vg) {
-                Some(v) => v.abs(),
-                None => 1e-18,
-            };
-            if let Some(di) = dev.di {
-                res[di] += i;
-            }
-            if let Some(si) = dev.si {
-                res[si] -= i;
-            }
-        }
-        for k in 0..t.n_nodes {
-            res[k] -= x[k] * t.gmin;
-        }
-        Some(res)
-    }
-
-    /// Damped Newton on the node system from one guess. Returns `(x, iters)` on
-    /// convergence (∞-norm residual < `dc_tol`).
-    fn newton(&self, built: &[BuiltDevice], x0: &[f64], bias: &[f64]) -> Option<(Vec<f64>, usize)> {
-        let t = self.template;
-        let n = t.n_aug;
-        let mut x = x0.to_vec();
-        let maxit = 200usize;
-        for it in 0..maxit {
-            let r = self.residual(built, &x, bias)?;
-            let rnorm = inf_norm(&r);
-            if rnorm < t.dc_tol {
-                return Some((x, it));
-            }
-            // Forward-difference Jacobian (row-major n*n).
-            let mut jac = vec![0.0; n * n];
-            for col in 0..n {
-                let h = 1e-6 * x[col].abs().max(1.0);
-                let mut xp = x.clone();
-                xp[col] += h;
-                let rp = self.residual(built, &xp, bias)?;
-                for row in 0..n {
-                    jac[row * n + col] = (rp[row] - r[row]) / h;
-                }
-            }
-            let mut rhs = r.clone();
-            if !mna::solve_dense_neg_rhs_in_place(&mut jac, &mut rhs) {
-                return None;
-            }
-            // rhs now holds dx = J^{-1}(-r). Backtracking line search.
-            let mut alpha = 1.0;
-            let mut accepted = false;
-            for _ in 0..24 {
-                let xt: Vec<f64> = x.iter().zip(&rhs).map(|(xi, d)| xi + alpha * d).collect();
-                if xt.iter().all(|v| v.is_finite()) {
-                    let rt = self.residual(built, &xt, bias)?;
-                    if inf_norm(&rt) < rnorm {
-                        x = xt;
-                        accepted = true;
-                        break;
-                    }
-                }
-                alpha *= 0.5;
-            }
-            if !accepted {
-                for k in 0..n {
-                    x[k] += rhs[k];
-                }
-                if !x.iter().all(|v| v.is_finite()) {
-                    return None;
+        let extra = INTERNAL * devices.len();
+        let mut state = Vec::with_capacity(t.n_aug + extra);
+        state.extend_from_slice(&outer[..t.n_nodes]);
+        state.resize(t.n_nodes + extra, 0.0);
+        state.extend_from_slice(&outer[t.n_nodes..]);
+        for device in devices {
+            for (internal, terminal) in [
+                (otft_va::D1, otft_va::D),
+                (otft_va::S1, otft_va::S),
+                (otft_va::G1, otft_va::G),
+            ] {
+                if let (Some(row), Some(value)) = (
+                    device.rows[internal],
+                    device.terms[terminal].resolve(&state, bias),
+                ) {
+                    state[row] = value;
                 }
             }
         }
-        let r = self.residual(built, &x, bias)?;
-        if inf_norm(&r) < t.dc_tol {
-            Some((x, maxit))
+        let mut settled = state.clone();
+        if settle_internal_unknowns(
+            devices,
+            evaluator,
+            &mut settled,
+            bias,
+            t.n_nodes..t.n_nodes + extra,
+            SettleOptions {
+                gmin: t.gmin,
+                ..SettleOptions::default()
+            },
+        ) {
+            settled
         } else {
-            None
+            state
         }
     }
 
-    /// DC operating point for one candidate.
+    /// DC operating point (the full engine state) for one candidate.
     fn solve_dc(
         &self,
         cand: &OtftCandidate,
-        built: &[BuiltDevice],
+        circuit: &transient::Problem,
+        devices: &[Device<{ otft_va::NODES }>],
+        evaluator: &mut otft_va::OtftEvaluator<'_>,
     ) -> Result<(Vec<f64>, usize, bool), String> {
         let t = self.template;
+        if let Some(seed) = &cand.seed
+            && seed.len() != t.n_aug
+        {
+            return Err(format!("seed length {} != n_aug {}", seed.len(), t.n_aug));
+        }
         if let (true, Some(seed)) = (cand.trust_seed_as_op, &cand.seed) {
-            if seed.len() != t.n_aug {
-                return Err(format!("seed length {} != n_aug {}", seed.len(), t.n_aug));
-            }
-            return Ok((seed.clone(), 0, true));
+            return Ok((self.expand(devices, evaluator, seed, &cand.bias), 0, true));
         }
-        let mut guesses: Vec<Vec<f64>> = Vec::new();
-        if let Some(seed) = &cand.seed {
-            if seed.len() != t.n_aug {
-                return Err(format!("seed length {} != n_aug {}", seed.len(), t.n_aug));
-            }
-            guesses.push(seed.clone());
-        }
+        let rail_span = cand
+            .bias
+            .iter()
+            .fold(1.0f64, |acc, value| acc.max(value.abs()));
+        let [reltol, vabstol, iabstol] = t.dc_tolerances;
+        let options = DcOptions {
+            max_iterations: 200,
+            reltol,
+            vabstol,
+            iabstol,
+            step_limit: (rail_span / 4.0).max(0.25),
+            gmin: t.gmin,
+        };
         let default_guesses = cand.dc_guesses.as_ref().unwrap_or(&t.dc_guesses);
-        for g in default_guesses {
-            guesses.push(g.clone());
-        }
-        for (gi, g) in guesses.iter().enumerate() {
-            if let Some((x, iters)) = self.newton(built, g, &cand.bias) {
+        let guesses = cand.seed.iter().chain(default_guesses.iter());
+        for (gi, guess) in guesses.enumerate() {
+            let initial = self.expand(devices, evaluator, guess, &cand.bias);
+            let result = solve_dc(circuit, devices, evaluator, &initial, &cand.bias, options);
+            if result.converged {
                 let from_seed = gi == 0 && cand.seed.is_some();
-                return Ok((x, iters, from_seed));
+                return Ok((result.state, result.iterations, from_seed));
             }
         }
         Err("DC did not converge from any guess".to_string())
@@ -525,48 +483,59 @@ impl CandidateEvaluator for OtftEvaluator<'_> {
             .iter()
             .map(|g| build_device(g, &t.consts))
             .collect();
+        let params: Vec<otft::Params> = built.iter().map(|bd| bd.params).collect();
+        let mut evaluator = otft_va::OtftEvaluator {
+            params: &params,
+            noise: &[],
+        };
+        let (circuit, devices) = t.engine_layout();
 
-        // 2. DC operating point.
-        let (dc_op, dc_iterations, dc_from_seed) = self.solve_dc(cand, &built)?;
+        // 2. DC operating point on the Verilog-A device (internal nodes solved
+        // by the circuit Newton).
+        let (state, dc_iterations, dc_from_seed) =
+            self.solve_dc(cand, &circuit, &devices, &mut evaluator)?;
+        let extra = INTERNAL * devices.len();
+        let mut dc_op = Vec::with_capacity(t.n_aug);
+        dc_op.extend_from_slice(&state[..t.n_nodes]);
+        dc_op.extend_from_slice(&state[t.n_nodes + extra..]);
 
-        // 3. Per-device small-signal params at the DC bias.
-        let mut mos = Vec::with_capacity(t.devices.len());
-        let mut internal = Vec::with_capacity(t.devices.len());
-        let mut terminal_currents = Vec::with_capacity(t.devices.len());
-        for (dev, bd) in t.devices.iter().zip(&built) {
-            let vs = dev
-                .dc_s
-                .eval(&dc_op, &cand.bias)
-                .ok_or_else(|| format!("candidate {index}: source bias is missing"))?;
-            let vd = dev
-                .dc_d
-                .eval(&dc_op, &cand.bias)
-                .ok_or_else(|| format!("candidate {index}: drain bias is missing"))?;
-            let vg = dev
-                .dc_g
-                .eval(&dc_op, &cand.bias)
-                .ok_or_else(|| format!("candidate {index}: gate bias is missing"))?;
-            let (gm, gds, cgs, cgd, vs1, vd1, idc) = ss_params(bd, vs, vd, vg)
-                .ok_or_else(|| format!("candidate {index}: small-signal solve failed"))?;
-            mos.push(lti::MosDevice {
-                drain: dev.ac_d,
-                gate: dev.ac_g,
-                source: dev.ac_s,
-                gm,
-                gds,
-                cgs,
-                cgd,
+        // 3. Every device evaluated once at the operating point: its dense
+        // small-signal block over its terminals and internal unknowns (which
+        // follow the circuit's own in the LTI system).
+        let size = t.n_aug + extra;
+        let mut dense = Vec::with_capacity(devices.len());
+        let mut device_values = Vec::with_capacity(devices.len());
+        let mut terminal_currents = Vec::with_capacity(devices.len());
+        for (k, (dev, device)) in t.devices.iter().zip(&devices).enumerate() {
+            let mut values = [0.0; otft_va::NODES];
+            for (slot, term) in device.terms.iter().enumerate() {
+                values[slot] = term
+                    .resolve(&state, &cand.bias)
+                    .ok_or_else(|| format!("candidate {index}: device bias is missing"))?;
+            }
+            let evaluation = otft_va::evaluate(&params[k], values)
+                .ok_or_else(|| format!("candidate {index}: small-signal evaluation failed"))?;
+            let mut terms = vec![dev.ac_d, dev.ac_g, dev.ac_s];
+            terms.extend((0..INTERNAL).map(|j| node(t.n_aug + INTERNAL * k + j)));
+            dense.push(lti::DenseDevice {
+                terms,
+                conductance: evaluation.conductance.iter().flatten().copied().collect(),
+                capacitance: evaluation.capacitance.iter().flatten().copied().collect(),
             });
-            internal.push((vs, vd, vg, vs1, vd1));
-            let current = idc.abs();
-            terminal_currents.push([-current, 0.0, current, 0.0]);
+            terminal_currents.push([
+                evaluation.currents[otft_va::D],
+                evaluation.currents[otft_va::G],
+                evaluation.currents[otft_va::S],
+                0.0,
+            ]);
+            device_values.push(values);
         }
 
         // 4. Assemble and solve the small-signal MNA (AC).
         let problem = lti::Problem {
-            size: t.n_aug,
-            dense_devices: Vec::new(),
-            mos_devices: mos,
+            size,
+            dense_devices: dense,
+            mos_devices: Vec::new(),
             capacitors: t
                 .ac_caps
                 .iter()
@@ -612,29 +581,30 @@ impl CandidateEvaluator for OtftEvaluator<'_> {
         let bw_hz = bw_from_gain(&t.freqs, &gains);
         let ugf_hz = unity_gain_freq(&t.freqs, &gains);
 
-        // 5. Noise: transposed LTI solve reused from the same system. Skipped on
-        // the AC-only prefilter path (irn_uV = NaN).
+        // 5. Noise: transposed LTI solve reused from the same system, with the
+        // device's own `I(s,d)` noise statements at its operating point.
+        // Skipped on the AC-only prefilter path (irn_uV = NaN).
         let (irn_uv, orn_v) = if self.compute_noise {
+            let mut sense = t.sense.clone();
+            sense.resize(size, 0.0);
             let tvec = if inner_parallel {
-                system.solve_transpose_parallel(&t.freqs, &t.sense)
+                system.solve_transpose_parallel(&t.freqs, &sense)
             } else {
-                system.solve_transpose_serial(&t.freqs, &t.sense)
+                system.solve_transpose_serial(&t.freqs, &sense)
             }
             .ok_or_else(|| format!("candidate {index}: noise transpose solve singular"))?;
 
             let nfreq = t.freqs.len();
             let mut out_psd = vec![0.0; nfreq];
-            for ((dev, bd), (vs, vd, vg, vs1, vd1)) in
-                t.devices.iter().zip(&built).zip(internal.iter().copied())
-            {
+            for ((dev, bd), values) in t.devices.iter().zip(&built).zip(&device_values) {
                 // Drain-current noise PSD split at 1 Hz, then 1/f scaled.
                 let (s_th, s_fl1) = otft::noise_psd(
                     &bd.params,
-                    vs,
-                    vd,
-                    vg,
-                    vs1,
-                    vd1,
+                    values[otft_va::S],
+                    values[otft_va::D],
+                    values[otft_va::G],
+                    values[otft_va::S1],
+                    values[otft_va::D1],
                     bd.temperature,
                     bd.ci,
                     bd.w_m,
@@ -716,6 +686,7 @@ mod tests {
                 dc_g: BiasTerm::Candidate(0),
                 dc_s: BiasTerm::Candidate(1),
                 di: Some(0),
+                gi: None,
                 si: None,
                 ac_d: mna::Term {
                     kind: 0,
@@ -755,7 +726,11 @@ mod tests {
             band_lo: 1.0,
             band_hi: 1000.0,
             gmin: 1e-12,
-            dc_tol: 1e-10,
+            dc_tolerances: [
+                DcOptions::SPECTRE_RELTOL,
+                DcOptions::SPECTRE_VABSTOL,
+                DcOptions::SPECTRE_IABSTOL,
+            ],
             dc_guesses: vec![vec![20.0], vec![30.0]],
             latch_nodes: None,
         }

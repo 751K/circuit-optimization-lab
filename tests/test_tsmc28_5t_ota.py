@@ -105,8 +105,12 @@ def test_native_5t_ota_periodic_noise_uses_terminal_matrix_path():
     # node-index adjoints only); the retired numba fold key is gone (R7).
     assert "pnoise_numba_fold_used" not in pnoise
     assert pnoise["pnoise_rust_fold_used"] is False
+    # The periodic path linearizes the engine's own re-run of the orbit. This
+    # static "orbit" is ac_solve's DC point, which the engine's DC accepts on a
+    # KCL residual below 1e-10 A; the high-impedance output then sits ~1e-6 V
+    # from the exact equilibrium the re-run settles to.
     np.testing.assert_allclose(
-        pnoise["out_psd"], noise["out_psd"], rtol=2e-6)
+        pnoise["out_psd"], noise["out_psd"], rtol=2e-5)
 
 
 @pytest.mark.ngspice_oracle

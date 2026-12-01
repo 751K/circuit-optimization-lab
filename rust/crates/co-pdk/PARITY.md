@@ -196,7 +196,8 @@ drive semantics.
     "vin_norm": float,
     "freqs": [floats],
     "band": [f_lo, f_hi],
-    "gmin": float, "dc_tol": float,
+    "gmin": float,
+    "dc_tolerances"?: [reltol, vabstol, iabstol],        # default Spectre [1e-3, 1e-6, 1e-12]
     "dc_guesses": [[floats length n_aug], ...],         # topo.dc_guess_vectors(bias)
     "latch_nodes": (idx0, idx1) | None,
   },
@@ -238,7 +239,7 @@ circuit JSON; marshalled once):
 {
   "pdk": "freepdk45" | "sky130" | "tsmc28",
   "root": <CompiledPdk root, see the PDK table above>,
-  "circuit": OtftTransientProblem(passive_problem_spec(plan)),  # passive MNA circuit
+  "circuit": CircuitProblem(passive_problem_spec(plan)),  # passive MNA circuit
   "n_aug": int,
   "bias_names": ["VDD", "VCM", "VB", ...],
   "bias_defaults": [floats in matching slot order],
@@ -250,8 +251,9 @@ circuit JSON; marshalled once):
   "resistor_noise": [ (a_term, b_term, R_ohms), ... ],          # 4kT/R at shared device temperature
   "output_weights", "sense", "vin_norm", "freqs", "band",
   "dc_guesses": [[floats length n_aug], ...],
-  "dc_options": [max_iterations, voltage_tolerance, step_limit, gmin],
-      # ac_solver values: [100, min(dc_tol, 1e-10), max(0.25, rail_span/4), 1e-12]
+  "dc_options": [max_iterations, step_limit, gmin],
+      # ac_solver values: [100, max(0.25, rail_span/4), 1e-12]
+  "dc_tolerances"?: [reltol, vabstol, iabstol],   # default Spectre [1e-3, 1e-6, 1e-12]
   "latch_nodes": (idx0, idx1) | None,
 }
 ```
@@ -273,7 +275,7 @@ from the instance card; multiply the model `u0` when non-unity; error if `u0`
 is absent) → `co_bsim4` `create(polarity, temp_K)` / `set_model*` /
 `set_instance*` / `setup` (the `_NativeDevice.__init__` sequence; fresh handles
 per candidate, freed on drop) → `bsim_transient::solve_dc` (the exact kernel
-Python's rust engine calls through `Bsim4TransientProblem.solve_dc`) → one
+Python's rust engine calls through `DeviceTransientProblem.solve_dc`) → one
 `eval_vp` per device at the op (the raw 4×4 G/C are
 `get_terminal_linearization`, and the eval biases the handle for the noise
 call — the evaluate-then-noise order `noise_solver` requires) → dense-device

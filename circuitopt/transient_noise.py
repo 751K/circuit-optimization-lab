@@ -310,13 +310,6 @@ def run_transient_noise(call: dict, transient_fn) -> dict:
         current_inputs.append({"p": p, "q": q, "input": key})
         currents[key] = {"source": name, "port": k, "p": p, "q": q}
 
-    edge_mask = call.get("edge_mask")
-    if edge_mask is not None:
-        edge_mask = np.asarray(edge_mask, dtype=bool)
-        if len(edge_mask) != len(tgrid):
-            raise ValueError("edge_mask length must match tgrid")
-        call["edge_mask"] = np.isin(merged, tgrid[edge_mask])
-
     call.update(tgrid=merged, inputs=new_inputs, current_inputs=current_inputs)
     result = transient_fn(**call)
     # The transient solves its own start point; report how far it is from the

@@ -358,6 +358,8 @@ version.py + `test_versioning.py` 机制守护。GitHub-Release-only 的发布�
 - 新增 `co-core::periodic`：HB 稠密块装配、标量 cyclostationary PSD fold、
   OTFT 轨道线性化和保留 `gate1` 状态的动态电容交叉项均由 Rust 执行，运算顺序
   对齐原 `_impl` 参考核。PyO3 入口借用只读 C-contiguous NumPy 数组并释放 GIL。
+- （2026-12-01 更新：`PeriodicLinearizationProblem` 和 OTFT 轨道线性化已删除，
+  PSS/PAC/PNoise 的轨道小信号改由瞬态引擎的线性化记录提供；下面一条是 R4 时的状态。）
 - PAC 问题采用不可变 `PeriodicLinearizationProblem`。除 OTFT 原生参数 ABI 外，
   还支持每采样点四端口 G/C 数据，使 FreePDK45、SKY130、TSMC28 的 BSIM 器件
   只在 Python 模型层求端口线性化，端口映射、驱动列和矩阵盖章统一由 Rust 完成。

@@ -33,6 +33,7 @@ type CampDeviceRecord = (
     TermRecord,
     TermRecord,
     TermRecord,
+    i64,
 );
 type CampCapRecord = (TermRecord, TermRecord, f64);
 
@@ -147,6 +148,7 @@ fn build_otft_template(spec: &Bound<'_, PyDict>) -> PyResult<otft_campaign::Otft
             dc_g: bias_term(record.1),
             dc_s: bias_term(record.2),
             di: optional_index(record.3)?,
+            gi: optional_index(record.8)?,
             si: optional_index(record.4)?,
             ac_d: term(record.5),
             ac_g: term(record.6),
@@ -183,7 +185,7 @@ fn build_otft_template(spec: &Bound<'_, PyDict>) -> PyResult<otft_campaign::Otft
         band_lo: band[0],
         band_hi: band[1],
         gmin: required(spec, "gmin")?,
-        dc_tol: required(spec, "dc_tol")?,
+        dc_tolerances: crate::convert::dc_tolerances(spec)?,
         dc_guesses: required(spec, "dc_guesses")?,
         latch_nodes: optional_field(spec, "latch_nodes")?,
     })

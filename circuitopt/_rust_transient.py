@@ -1,31 +1,9 @@
-"""Private Python-to-Rust transient topology bridge.
-
-The public transient marshal remains the single place that resolves device
-models, rails, waveform inputs, and MNA branch indices.  This module only
-serializes that compiled context into the immutable representation consumed by
-``circuitopt_core``.
+"""Serialize a ``CompiledTopology`` plan into ``circuitopt_core.CircuitProblem``
+records (linear elements, sources, controlled sources). Devices are added by the
+caller: ``DeviceTransientProblem`` for transient/DC, the campaign templates for
+compiled campaigns.
 """
 from __future__ import annotations
-
-
-_PARAMETER_FIELDS = (
-    "p_Vfb",
-    "p_Vss",
-    "p_Lc",
-    "p_lambda",
-    "p_contact_scale",
-    "p_exponent",
-    "p_current_scale",
-    "p_inv_Rleak",
-    "p_two_over_pi",
-    "p_cap_cgs1",
-    "p_cap_cgd1",
-    "p_cap_half_wl_ci",
-    "p_cap_cgs3_base",
-    "p_cap_cgd3_base",
-    "p_k1",
-    "p_gate_leak_g",
-)
 
 
 def _optional_index(value):
@@ -53,7 +31,6 @@ def passive_problem_spec(plan, dynamic_sources=(), term_record=None):
     return {
         "node_count": int(plan.n),
         "size": int(plan.n_aug),
-        "devices": [],
         "resistors": [
             (encode(item.a_node, item.a), encode(item.b_node, item.b),
              _optional_index(item.ai), _optional_index(item.bi), float(item.g))
@@ -104,34 +81,3 @@ def passive_problem_spec(plan, dynamic_sources=(), term_record=None):
             for item in plan.ccvs
         ],
     }
-
-
-def transient_problem_spec(ctx):
-    """Return the canonical Rust topology record for a ``_TransientCtx``."""
-    plan = ctx.plan
-    params = tuple(getattr(ctx, name) for name in _PARAMETER_FIELDS)
-
-    devices = []
-    for pos, item in enumerate(plan.devices):
-        devices.append((
-            _term_record(item.d),
-            _term_record(item.g),
-            _term_record(item.s),
-            _optional_index(item.di),
-            _optional_index(item.gi),
-            _optional_index(item.si),
-            bool(ctx.dev_use_abs[pos]),
-            [float(values[pos]) for values in params],
-        ))
-
-    dynamic_sources = zip(ctx.dyn_pi, ctx.dyn_qi, ctx.dyn_input_idx, strict=True)
-    spec = passive_problem_spec(plan, dynamic_sources)
-    spec["devices"] = devices
-    return spec
-
-
-def build_otft_transient_problem(ctx):
-    """Construct the compiled Rust transient problem for ``ctx``."""
-    import circuitopt_core
-
-    return circuitopt_core.OtftTransientProblem(transient_problem_spec(ctx))

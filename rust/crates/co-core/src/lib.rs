@@ -4,6 +4,7 @@
 //! dense MNA/GEPP, circuit Newton, fixed and adaptive transient integration,
 //! complex LTI solves, and the BSIM4 fixed-grid orchestration used by `co-py`.
 
+pub mod autodiff;
 pub mod bsim_recording;
 pub mod bsim_transient;
 pub mod campaign;
@@ -14,6 +15,7 @@ pub mod ltv_noise;
 pub mod mna;
 pub mod otft;
 pub mod otft_campaign;
+pub mod otft_va;
 pub mod periodic;
 pub mod sar;
 pub mod sparse;

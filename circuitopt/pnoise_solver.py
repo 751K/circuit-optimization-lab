@@ -36,12 +36,11 @@ from .device_factory import (
 from .noise_solver import band_rms, noise_analysis
 from .run_contract import ModelEvaluationError, SimulationInvalid
 from .pac_solver import (
-    _conversion_charge_caps,
+    _engine_orbit_linearization,
     _freeze_kwargs,
     _freeze_nf,
     _freeze_sizes,
     _is_constant_wave,
-    _rust_pac_linearization,
     pac_solve,
 )
 from . import diagnostics
@@ -763,13 +762,10 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
     }
     devices = list(topo.devices)
     gated_noise = set(gds_noise_devices or ())
-    # Spectre PNoise linearizes the Verilog-A small-signal C(V)*ddt(V) operator
-    # (not the local transient Q-stamp companion used to integrate the PSS orbit);
-    # the charge fold under-counts the hard-switched chopper noise by ~20%. The
-    # operator choice goes through the SAME decision helper as PAC (single source
-    # of truth): with internal gate-state retention it returns False (C(V)*ddt(V)).
-    internal_gate_states = True
-    charge_caps = _conversion_charge_caps(pss_result, internal_gate_states)
+    # The orbit record comes from the engine, where a Verilog-A device's
+    # C(V)*ddt(V) is carried by its explicit ddt unknowns: C is the derivative
+    # of the integrated charge, so the conversion is the charge form.
+    charge_caps = True
     if not switch_noise_conductance_gated:
         gated_noise = set()
     keep = set(noise_devices) if noise_devices is not None else None
@@ -782,7 +778,7 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         return rails[node]
 
     lin_key = (
-        "pnoise_lin_gate1_terminal_noise_v2",
+        "pnoise_engine_terminal_noise_v1",
         tuple(topo.solved),
         tuple(topo.devices),
         tuple(topo.resistors),
@@ -792,8 +788,6 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         _freeze_sizes(all_sizes),
         _freeze_nf(all_nf),
         _freeze_kwargs(corner or {}),
-        "charge_caps" if charge_caps else "cvddt_caps",
-        bool(internal_gate_states),
         tuple(sorted(gated_noise)),
         bool(switch_noise_conductance_gated),
     )
@@ -806,7 +800,7 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         Cf = lin["Cf"]
         all_noise_sources = lin["noise_sources"]
         n_state = int(lin.get("n_state", Gf.shape[1]))
-        n_gate1 = int(lin.get("n_gate1", max(0, n_state - n)))
+        n_internal = int(lin.get("n_internal", max(0, n_state - n)))
         noise_failure_count = int(lin.get("noise_failure_count", 0))
         noise_failure_devices = tuple(lin.get("noise_failure_devices", ()))
         noise_failure_reason = str(lin.get("noise_failure_reason", ""))
@@ -814,13 +808,11 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         dev_inst = build_devices(all_sizes, nf=all_nf, corner=corner, topo=topo,
                                  model_types=model_types,
                                  device_kwargs=device_kwargs)
-        Gt, Ct, _gdrive, _cdrive, n_gate1 = _rust_pac_linearization(
-            all_sizes, all_nf, corner, topo, tbias, t_uniform,
-            node_wave, input_wave, node_inputs, (),
-            charge_caps=charge_caps,
-            internal_gate_states=internal_gate_states,
-            dev_inst=dev_inst,
-        )
+        Gt, Ct, _gdrive, _cdrive, n_internal, orbit_noise = (
+            _engine_orbit_linearization(
+                all_sizes, all_nf, tbias, pss_result, N, noise=True))
+        orbit_noise_row = {
+            name: k for k, name in enumerate(orbit_noise["devices"])}
         n_state = Gt.shape[1]
         Sth = np.zeros((len(devices), N))
         Sfl = np.zeros((len(devices), N))
@@ -919,14 +911,13 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
                             name, "periodic terminal-noise evaluation", exc
                         ) from exc
                 else:
-                    try:
-                        S_th, S_fl1 = dev_inst[name].get_noise_psd(
-                            Vs, Vd, Vg, frequency=1.0
-                        )
-                    except Exception as exc:
-                        raise ModelEvaluationError(
-                            name, "periodic noise-PSD evaluation", exc
-                        ) from exc
+                    # The device's own noise statements at the engine's orbit
+                    # state (internal nodes included).
+                    row = orbit_noise_row[name]
+                    S_th = orbit_noise["white"][row, m]
+                    # Squared back: Mflf below folds sqrt(Sfl), which is then
+                    # the cell-averaged modulation amplitude.
+                    S_fl1 = orbit_noise["flicker_amplitude"][row, m] ** 2
                 Sth[j, m] = max(float(S_th), 0.0)
                 Sfl[j, m] = max(float(S_fl1), 0.0)
 
@@ -971,7 +962,7 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
                 "Cf": Cf,
                 "noise_sources": all_noise_sources,
                 "n_state": int(n_state),
-                "n_gate1": int(n_gate1),
+                "n_internal": int(n_internal),
                 "noise_failure_count": int(noise_failure_count),
                 "noise_failure_devices": tuple(sorted(noise_failure_devices)),
                 "noise_failure_reason": str(noise_failure_reason),
@@ -1354,7 +1345,7 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         "pnoise_cache_enabled": bool(cache_linearization),
         "pnoise_hb_size": int(nb * n_state),
         "pnoise_state_size": int(n_state),
-        "pnoise_internal_gate1_states": int(n_gate1),
+        "pnoise_device_internal_states": int(n_internal),
         "pnoise_hb_solve_count": int(hb_solve_count),
         "pnoise_noise_source_count": int(len(noise_sources)),
         "pnoise_terminal_noise_source_count": int(sum(

@@ -13,20 +13,12 @@ keeps all device/capacitance behavior identical to transient analysis.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import wraps
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import numpy as np
 
-from .ac_mna import branch_incidence, stamp_adm, stamp_dense_lti, stamp_mos_lti
 from .ac_solver import ac_solve
-from .device_factory import (
-    apply_silicon_corner,
-    build_devices,
-    dev_nf,
-    get_ss_params,
-    resolve_binding,
-)
+from .device_factory import resolve_binding
 from .adaptive_config import resolve_adaptive_config
 from .topology import AFE_TOPO
 from .transient_solver import transient
@@ -34,18 +26,6 @@ from . import diagnostics
 
 if TYPE_CHECKING:
     from .device_factory import CircuitBinding
-
-
-def _r3_periodic_reference_context(function):
-    """Keep OTFT orbit setup on the compiled reference oracle (root selection)."""
-    @wraps(function)
-    def wrapped(*args, **kwargs):
-        from .pmos_tft_model import otft_reference_mode
-
-        with otft_reference_mode():
-            return function(*args, **kwargs)
-
-    return wrapped
 
 
 def _finite_component_max(a):
@@ -64,150 +44,52 @@ def _finite_component_max(a):
     return out
 
 
-def _shooting_monodromy(tr, topo, sizes, nf, bias, inputs, node_inputs,
-                        dev_inst, gmin=1e-12, integration_method="be"):
-    """Analytic one-period monodromy d(x_end)/d(x0) from the orbit small signal.
+def _shooting_monodromy(tr, n_nodes, n_aug):
+    """Exact one-period monodromy d(x_end)/d(x0) of the engine's own orbit.
 
-    Replicates the transient's step linearization on the converged PSS
-    trajectory.  For backward-Euler the per-step map is A_m = (G_m + C_m/h_m)^{-1}
-    (C_m/h_m) and Phi = prod_m A_m.  For gear2/BDF2 the step is a 2-history
-    recurrence, so the monodromy is built on the augmented state [x_m; x_{m-1}]:
-    M_m = [[-B1, -B2], [I, 0]] with B1 = J^{-1}(a1 C/h), B2 = J^{-1}(a2 C/h),
-    J = G + a0 C/h (step 1 is backward-Euler self-start); d(x_end)/d(x0) is the
-    top n rows of (prod M_m)[A_1; I].  Either way the shooting Jacobian is Phi-I,
-    built in one orbit pass instead of n_state finite-difference period runs.
+    ``tr["linearization"]`` holds the ``G``/``C`` the integrator converged on
+    at every accepted sample and the scaled ``[a0, a1, a2]`` it used, so the
+    discrete step it actually took linearizes to
+
+        (G_k + a0 C_k) dx_k = -(a1 C_{k-1} dx_{k-1} + a2 C_{k-2} dx_{k-2})
+
+    (``a2 = 0`` on a backward-Euler or self-start step). Propagating that over
+    the period gives the shooting Jacobian without re-evaluating a device,
+    identically for every device family. The shooting state is the circuit's
+    ``n_nodes`` node voltages; at the period start a device's internal
+    unknowns are settled from its terminals, so their initial perturbation is
+    ``-G_ii^-1 G_io`` of the first sample.
     """
-    t = np.asarray(tr["t"], float)
-    nodes = tr["nodes"]
-    inputs = tr.get("inputs", inputs)
-    N = len(t)
-    n = topo.n
-    nbr = topo.n_branches                       # ideal voltage-source branch unknowns
-    idx = topo.idx
-    rails = topo.rail_values(bias)
-    all_branch_sources = list(topo.vsources) + list(topo.vcvs) + list(topo.ccvs)
-    Binc = branch_incidence(all_branch_sources, idx, n) if nbr else None
+    lin = tr.get("linearization")
+    if lin is None:
+        raise ValueError("period transient carries no linearization")
+    G, C = lin["G"], lin["C"]
+    coef = np.asarray(lin["coefficients"], dtype=float)
+    steps, size = G.shape[0], G.rows
+    n = int(n_nodes)
+    # Device-internal unknowns sit between the nodes and the branch currents.
+    internal = list(range(n, n + size - int(n_aug)))
 
-    def term(node):
-        return ("n", idx[node]) if node in idx else ("v", 0.0)
-
-    def term_value(node, m):
-        if node in idx:
-            return nodes[node][m]
-        if node in node_inputs:
-            return inputs[node_inputs[node]][m]
-        return rails[node]
-
-    G0 = np.zeros((n, n)); C0 = np.zeros((n, n))
-    rg = np.zeros(n); rc = np.zeros(n)
-    for a, b, cap in topo.cap_list():
-        stamp_adm(C0, rc, term(a), term(b), cap)
-    for _, a, b, R in topo.resistors:
-        stamp_adm(G0, rg, term(a), term(b), 1.0 / R)
-    for k in range(n):
-        G0[k, k] += gmin
-
-    # Native BSIM4 devices: the whole orbit in one batched call per device.
-    from .device_batch import has_native_batch
-
-    orbit_lin = {}
-    for name, d, g, s in topo.devices:
-        dev = dev_inst[name]
-        if getattr(dev, "HAS_TERMINAL_LINEARIZATION", False) and has_native_batch(dev):
-            bias_m = np.array([[term_value(x, m) for x in (s, d, g)] for m in range(N)])
-            batch = dev.evaluate_batch(bias_m[:, 0], bias_m[:, 1], bias_m[:, 2])
-            orbit_lin[name] = (batch.conductance, batch.capacitance)
-
-    def _GC(m):
-        G = G0.copy(); C = C0.copy()
-        for name, d, g, s in topo.devices:
-            Vs = term_value(s, m); Vd = term_value(d, m); Vg = term_value(g, m)
-            dev = dev_inst[name]
-            if getattr(dev, "HAS_TERMINAL_LINEARIZATION", False):
-                if name in orbit_lin:
-                    G4, C4 = orbit_lin[name][0][m], orbit_lin[name][1][m]
-                else:
-                    G4, C4 = dev.get_terminal_linearization(Vs, Vd, Vg)
-                stamp_dense_lti(
-                    G, C, rg, rc,
-                    (term(d), term(g), term(s), ("v", 0.0)),
-                    G4, C4,
-                )
-            else:
-                p = get_ss_params(sizes[name][0], sizes[name][1], Vs, Vd, Vg,
-                                  nf=dev_nf(nf, name), dev_inst=dev)
-                stamp_mos_lti(G, C, rg, rc, term(d), term(g), term(s),
-                               p["gm"], p["gds"], p["Cgs"], p["Cgd"])
-        return G, C
-
-    def _solve(J, B):
+    P = np.zeros((size, n))
+    P[:n] = np.eye(n)
+    if internal:
+        G0 = G[0]
+        P[internal] = -np.linalg.solve(
+            G0[np.ix_(internal, internal)], G0[np.ix_(internal, range(n))])
+    charges = [C[0] @ P, None]                  # C_{k-1} dx_{k-1}, C_{k-2} dx_{k-2}
+    for k in range(1, steps):
+        a0, a1, a2 = coef[k]
+        Ck = C[k]
+        rhs = -a1 * charges[0]
+        if a2 != 0.0 and charges[1] is not None:
+            rhs = rhs - a2 * charges[1]
+        J = G[k] + a0 * Ck
         try:
-            return np.linalg.solve(J, B)
+            P = np.linalg.solve(J, rhs)
         except np.linalg.LinAlgError:
-            return np.linalg.lstsq(J, B, rcond=None)[0]
-
-    def _bsolve(Jnode, B):
-        """Node-space step operator ``inv([[Jnode, Binc],[Binc^T, 0]])[:n, :n] @ B``.
-
-        Ideal voltage sources add one branch-current unknown each. The branch current is
-        algebraic (no capacitor -> zero row/col in C, so it never enters the C/h
-        propagation), hence the exact node-voltage monodromy is the node block of the
-        bordered per-step solve. With no sources (Binc is None) this is just _solve."""
-        if Binc is None:
-            return _solve(Jnode, B)
-        Jaug = np.zeros((n + nbr, n + nbr))
-        Jaug[:n, :n] = Jnode
-        Jaug[:n, n:] = Binc
-        Jaug[n:, :n] = Binc.T
-        rhs = np.zeros((n + nbr, n))
-        rhs[:n] = B
-        return _solve(Jaug, rhs)[:n]
-
-    gear2 = str(integration_method).lower() in ("gear2", "bdf2")
-    if not gear2:
-        phi = np.eye(n)
-        for m in range(1, N):
-            h = float(t[m] - t[m - 1])
-            if h <= 0.0:
-                continue
-            G, C = _GC(m)
-            Ch = C / h
-            phi = _bsolve(G + Ch, Ch) @ phi
-        return phi
-
-    # gear2/BDF2: augmented 2n-state monodromy on [x_m; x_{m-1}].
-    # The per-step BDF rows come from the compiled core so every engine walks
-    # the same BE-start / variable-BDF2 / ratio>2-fallback family; a BE row is
-    # recognizable by its exactly-zero a2 (a gear2 row has a2 = rho^2/(1+rho)).
-    import circuitopt_core
-
-    rows = np.asarray(
-        circuitopt_core.integration_rows(
-            np.asarray(t, float), integration_method="gear2", scaled=False),
-        dtype=float,
-    )
-    eye = np.eye(n)
-    P = None                                    # 2n x n  (maps dx0 -> [dx_m; dx_{m-1}])
-    for m in range(1, N):
-        h = float(t[m] - t[m - 1])
-        if h <= 0.0:
-            continue
-        G, C = _GC(m)
-        Ch = C / h
-        a0, a1, a2 = rows[m]
-        if P is None or a2 == 0.0:              # BE self-start / large-ratio step
-            A1 = _bsolve(G + Ch, Ch)            # a0=1, a1=-1, a2=0
-            if P is None:
-                P = np.vstack([A1, eye])
-            else:
-                P = np.vstack([A1 @ P[:n], P[:n]])
-        else:
-            J = G + a0 * Ch
-            B1 = _bsolve(J, a1 * Ch)
-            B2 = _bsolve(J, a2 * Ch)
-            top = -(B1 @ P[:n]) - (B2 @ P[n:])
-            P = np.vstack([top, P[:n]])
-    return P[:n] if P is not None else np.eye(n)
+            P = np.linalg.lstsq(J, rhs, rcond=None)[0]
+        charges = [Ck @ P, charges[0]]
+    return P[:n]
 
 
 def _make_period_grid(period, tgrid, n_points):
@@ -399,7 +281,6 @@ class _PSSPeriodRunner:
         if self.adaptive_grid_frozen:
             kw = dict(self.transient_kwargs)
             kw["adaptive"] = False
-            kw["edge_mask"] = None
             return self.frozen_tgrid, self.frozen_inputs, kw
         return self.tgrid, self.inputs, self.transient_kwargs
 
@@ -468,7 +349,6 @@ class _PSSPeriodRunner:
             return None
         kw = dict(self.transient_kwargs)
         kw["adaptive"] = False
-        kw["edge_mask"] = None
         self.period_runs += 1
         tr = transient(self.sizes, self.bias, self.frozen_tgrid, V0=x,
                        profile=bool(profile), inputs=self.frozen_inputs, **kw)
@@ -563,6 +443,9 @@ def _finalize_pss_result(cur, runner, stepper, *, converged,
         final_inputs = _resample_inputs(
             runner.inputs, runner.tgrid, np.asarray(tr["t"], float), runner.period)
     result = dict(tr)
+    # The per-sample record only feeds the shooting Jacobian; PAC/PNoise take
+    # their own from the orbit, so it stays out of the public result.
+    result.pop("linearization", None)
     warmup_period_runs = (
         int(warmup_runner.period_runs) if warmup_runner is not None else 0)
     final_period_runs = int(runner.period_runs)
@@ -593,12 +476,10 @@ def _finalize_pss_result(cur, runner, stepper, *, converged,
                    for key, val in final_inputs.items()},
         "node_inputs": dict(tk["node_inputs"] or {}),
         "current_inputs": tuple(tk["current_inputs"] or ()),
-        "signed_devices": tuple(tk["signed_devices"] or ()),
         "model_types": tk.get("model_types"),
         "device_kwargs": tk.get("device_kwargs"),
         "transient_max_step": tk["max_step"],
-        "transient_flat_max_step": tk["flat_max_step"],
-        "rail_margin": tk["rail_margin"],
+        "integration_method": tk["integration_method"],
         "corner": tk["corner"],
         # ``adaptive`` describes the returned orbit. In two-stage mode the
         # adaptive solver supplied the warm start, while this trajectory is the
@@ -669,7 +550,6 @@ class _PSSShootingStepper:
 
         self.jac = None
         self.jac_age = 0
-        self.mono_dev_inst = None
         self.shooting_jacobian_evals = 0
         self.shooting_jacobian_reuses = 0
         self.dominant_multiplier = float("nan")
@@ -697,25 +577,7 @@ class _PSSShootingStepper:
         if self.analytic_jacobian and (
                 not self.adaptive or self.runner.adaptive_grid_frozen):
             try:
-                if self.mono_dev_inst is None:
-                    transient_kwargs = self.runner.transient_kwargs
-                    device_kwargs, corner = apply_silicon_corner(
-                        transient_kwargs.get("model_types"),
-                        transient_kwargs.get("device_kwargs"),
-                        transient_kwargs.get("corner"),
-                    )
-                    self.mono_dev_inst = build_devices(
-                        self.sizes,
-                        nf=self.nf,
-                        corner=corner,
-                        topo=self.topo,
-                        model_types=transient_kwargs.get("model_types"),
-                        device_kwargs=device_kwargs,
-                    )
-                phi = _shooting_monodromy(
-                    tr, self.topo, self.sizes, self.nf, self.bias, self.inputs,
-                    self.node_inputs, self.mono_dev_inst,
-                    integration_method=self.integration_method)
+                phi = _shooting_monodromy(tr, self.topo.n, self.topo.n_aug)
                 jac = phi - np.eye(self.topo.n)
                 self.dominant_multiplier = _dominant_multiplier(phi)
                 self.shooting_jacobian_evals += 1
@@ -898,7 +760,6 @@ class _PSSShootingStepper:
         )
 
 
-@_r3_periodic_reference_context
 def pss_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float],
               period: float, *, topo: Any = None,
               nf: int | Mapping[str, int] | None = None, tgrid: np.ndarray | None = None,
@@ -910,11 +771,8 @@ def pss_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
               model_types: Mapping[str, str] | None = None,
               device_kwargs: Mapping[str, Mapping[str, Any]] | None = None,
               V0: Any = None, tstab_periods: int = 0, max_step: float | None = None,
-              flat_max_step: float | None = None,
-              max_retry_subdivisions: int = 0, newton_maxit: int = 30,
+              newton_maxit: int = 30,
               newton_step_limit: float = 5.0, newton_vtol: float = 1e-8,
-              fallback_full_jacobian: bool = False, fallback_least_squares: bool = False,
-              fallback_tol: float = 1e-9, signed_devices: Any = None,
               residual_tol: float = 1e-7,
               max_shooting_iters: int = 8, fd_step: float = 1e-5,
               min_damping: float = 1.0 / 64.0,
@@ -922,11 +780,9 @@ def pss_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
               analytic_jacobian: bool = True,
               rail_margin: float = 0.5, check_periodic_inputs: bool = True,
               input_periodic_tol: float = 1e-9, profile: bool = False,
-              edge_mask: Any = None,
               integration_method: str = "gear2",
               physical_factor: float = 2.0, max_stabilization_periods: int = 200,
-              levenberg_marquardt: bool = True, cap_mode: Any = None,
-              cap_mode_id: Any = None,
+              levenberg_marquardt: bool = True,
               adaptive: bool = False, adaptive_reltol: float = 1e-4,
               adaptive_vabstol: float = 1e-6,
               adaptive_iabstol: float = 1e-12, adaptive_max_steps: int = 200000,
@@ -982,12 +838,6 @@ def pss_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         check_periodic=bool(check_periodic_inputs),
         periodic_tol=float(input_periodic_tol),
     )
-    if edge_mask is not None:
-        edge_mask = np.asarray(edge_mask, dtype=bool)
-        if len(edge_mask) != len(tgrid):
-            raise ValueError("edge_mask length must match tgrid")
-
-    step_fallback_tol = min(float(fallback_tol), 0.1 * float(residual_tol))
     transient_kwargs = dict(
         topo=topo,
         node_inputs=node_inputs,
@@ -997,25 +847,15 @@ def pss_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         model_types=model_types,
         device_kwargs=device_kwargs,
         max_step=max_step,
-        flat_max_step=flat_max_step,
-        max_retry_subdivisions=max_retry_subdivisions,
         newton_maxit=newton_maxit,
         newton_step_limit=newton_step_limit,
         newton_vtol=newton_vtol,
-        fallback_full_jacobian=fallback_full_jacobian,
-        fallback_least_squares=fallback_least_squares,
-        fallback_tol=step_fallback_tol,
-        signed_devices=signed_devices,
-        rail_margin=rail_margin,
-        edge_mask=edge_mask,
         integration_method=integration_method,
         adaptive=bool(adaptive),
         adaptive_config=adaptive_config,
-        cap_mode=cap_mode,
-        cap_mode_id=cap_mode_id,
-        # Shooting manages its own convergence per period; never let a single
-        # period silently fall back to a BE orbit mid-iteration.
-        be_rerun_on_step_failures=False,
+        # The analytic shooting Jacobian is built from the integrator's own
+        # per-sample linearization of the period.
+        linearize=True if analytic_jacobian else None,
     )
 
     x = _initial_vector(sizes, bias, topo, nf, V0, corner=corner,
@@ -1062,9 +902,6 @@ def pss_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         final_inputs = _resample_inputs(inputs, tgrid, final_tgrid, period)
         final_transient_kwargs = dict(transient_kwargs)
         final_transient_kwargs["adaptive"] = False
-        # The warmup edge mask belongs to the source grid. The deterministic
-        # final grid already contains every caller-selected event breakpoint.
-        final_transient_kwargs["edge_mask"] = None
         runner = _PSSPeriodRunner(
             sizes=sizes,
             bias=bias,
