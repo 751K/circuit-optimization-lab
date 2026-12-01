@@ -13,7 +13,9 @@
 //! makes it the reference vertical for parity. Silicon PDK families plug the
 //! same engine in from `co-py` where the BSIM4 host is available.
 
-use crate::bsim_transient::{DcOptions, Device, SettleOptions, settle_internal_unknowns, solve_dc};
+use crate::bsim_transient::{
+    DcOptions, Device, Homotopy, SettleOptions, settle_internal_unknowns, solve_dc_homotopy,
+};
 use crate::campaign::{
     CandidateEvaluator, CandidateOutcome, band_rms, bw_from_gain, unity_gain_freq,
 };
@@ -429,16 +431,25 @@ impl<'a> OtftEvaluator<'a> {
             gmin: t.gmin,
         };
         let default_guesses = cand.dc_guesses.as_ref().unwrap_or(&t.dc_guesses);
-        let guesses = cand.seed.iter().chain(default_guesses.iter());
-        for (gi, guess) in guesses.enumerate() {
-            let initial = self.expand(devices, evaluator, guess, &cand.bias);
-            let result = solve_dc(circuit, devices, evaluator, &initial, &cand.bias, options);
-            if result.converged {
-                let from_seed = gi == 0 && cand.seed.is_some();
-                return Ok((result.state, result.iterations, from_seed));
+        let starts: Vec<Vec<f64>> = cand
+            .seed
+            .iter()
+            .chain(default_guesses.iter())
+            .map(|guess| self.expand(devices, evaluator, guess, &cand.bias))
+            .collect();
+        let homotopy = Homotopy {
+            gmin_stepping: true,
+            source_stepping: true,
+        };
+        match solve_dc_homotopy(
+            circuit, devices, evaluator, &starts, &cand.bias, options, homotopy,
+        ) {
+            Some(found) => {
+                let from_seed = found.start == Some(0) && cand.seed.is_some();
+                Ok((found.result.state, found.result.iterations, from_seed))
             }
+            None => Err("DC did not converge from any guess".to_string()),
         }
-        Err("DC did not converge from any guess".to_string())
     }
 }
 

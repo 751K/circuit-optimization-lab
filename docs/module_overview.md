@@ -52,8 +52,8 @@ circuitopt/
   pmos_tft_model.py    AT4000TG PMOS-OTFT compact-model implementation.
   ac_mna.py            MNA stamping primitives.
   ac_solver.py         Pure AC small-signal solver: DC operating point + AC response (ac_solve).
-  dc_solver.py         DC solve fallback (bounded least squares) + AFE-specific symmetric DC
-                        seeding/continuation heuristics.
+  dc_solver.py         DC helpers for circuits the engine does not carry (residual test,
+                        bounded least squares) + the is_afe_topology check.
   noise_solver.py      Noise propagation and input-referred noise analysis.
   transient_solver.py  Time-domain transient solver.
   transient_noise.py   Transient noise: random source currents injected into a transient.
@@ -237,7 +237,7 @@ ngspice_device.py      <- device_model, ngspice_char; optional scipy at runtime
 ngspice_render.py      <- device_factory, freepdk45_model, ngspice_process, toolchain
 ngspice_ac.py          <- device_factory, ngspice_char, ngspice_render
 ngspice_transient.py   <- device_factory, ngspice_char, ngspice_render
-dc_solver.py           <- device_factory, topology
+dc_solver.py           <- topology
 ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_contract, topology
 noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
 transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
@@ -514,13 +514,17 @@ Provides the low-level MNA stamping primitives used by the small-signal solvers:
 Solves the DC operating point and AC response:
 
 - `ac_solve(sizes, bias, freqs, corner=None, x0_guess=None, topo=AFE_TOPO, nf=None)`
-- The DC root is the shared engine's (`DeviceTransientProblem.solve_dc`).
-  BSIM4 devices search the basin on the engine directly. The Verilog-A OTFT
-  keeps the calibrated basin search below (symmetric seeds, source-ramp and
-  gmin continuation, the physicality and symmetry guards); the engine then takes
-  the root inside the basin it found. If even that fails, a source-stepping
-  continuation retries (`solver_fallback="source_stepping"`); an explicit caller
-  seed is never rescued this way.
+- The DC root comes from the shared engine's Spectre-style search
+  (`DeviceTransientProblem.solve_dc_homotopy`) for every device family it
+  carries (BSIM4, the Verilog-A OTFT): Newton from each starting point (the
+  seed, else the topology's `dc_guesses`), then gmin stepping from each
+  (1e-3 S down a decade at a time to `gmin`), then source stepping from zero
+  (every rail, EMF, current source and input ramped 0 -> 1). An explicit caller
+  seed probes one basin, so it gets Newton and gmin stepping only, never the
+  source ramp back to the power-up root. The campaigns run the same search, so
+  a cold campaign and `ac_solve` land on the same root. The topology residual
+  search (`fsolve`, bounded least squares) remains only for circuits the engine
+  does not carry and as BSIM4's last resort.
 - Small signal: devices with their own terminal linearization (BSIM4) stamp
   their 4x4 `G`/`C`. Every other device (the OTFT) is evaluated once by the
   engine at the solved state (`device_small_signal`): an 8x8 block over its
@@ -532,24 +536,19 @@ Solves the DC operating point and AC response:
 - Supports both global process corners and per-device mismatch maps.
 - Uses topology metadata for output sensing, load capacitance, and AC input drive.
 
-The DC solve includes robustness handling for physical branch selection, symmetric operating points,
-and rail-bounded node solutions — implemented in `dc_solver.py` and called from here. `ac_solver.py`
+There are no circuit-specific DC heuristics left: the AFE's symmetric seeds, source ramp and
+physicality/symmetry guards worked around the condensed OTFT model and are gone with it. `ac_solver.py`
 itself is now a pure AC small-signal module: `ac_solve` plus the `bw_from_gain` bandwidth helper. It
 no longer carries the device-factory or DC-seeding code it used to.
 
 ### `dc_solver.py`
 
-DC operating-point solving support that used to live inline in `ac_solver.py`, split out because it
-mixes two different concerns:
+DC helpers for circuits the device engine does not carry:
 
-- **`bounded_least_squares_dc(...)`** / **`dc_residual_ok(...)`** — a generic last-resort DC solve:
-  a bounded least-squares fallback used when the primary Newton/`fsolve` path fails to converge, plus
-  the residual-acceptance check that gates it.
-- **`symmetric_seed(...)`** / **`symmetric_continuation(...)`** / **`is_afe_topology(...)`** /
-  **`is_pairwise_symmetric_afe(...)`** / **`_AFE_SYMMETRIC_PAIRS`** — a circuit-specific seeding
-  heuristic for the AFE topology only, **not** general solver logic. It selects the physical
-  (Spectre-matching) symmetric power-up branch for that one circuit. Keeping it in its own module
-  keeps `ac_solver.py`'s generic solve free of per-circuit branches.
+- **`bounded_least_squares_dc(...)`** / **`dc_residual_ok(...)`** — the topology residual search's
+  last resort and its acceptance check, for circuits the engine does not carry (and BSIM4's final
+  fallback).
+- **`is_afe_topology(...)`** — a structural AFE check other modules use.
 
 ### `noise_solver.py`
 
@@ -1024,8 +1023,7 @@ solvers, filters by constraints, and Pareto-selects the trade-off front.
 - Metrics: `gain_dB`, `bw_Hz`, `irn_uV`, `power_uW` (the sum of solved source
   branch voltage-current products), and `area` (sum of per-device `g_area`).
 - A variable's `targets` can drive several keys at once, keeping matched pairs
-  (M7=M8, ...) identical so the AFE's symmetric DC continuation stays on the
-  physical branch.
+  (M7=M8, ...) identical.
 - Results export to CSV and JSONL; a CLI runs `python -m circuitopt.explore <config.json>`.
 - Silicon corner routing (`SKY130_CORNERS`/`SILICON_CORNERS`/`apply_silicon_corner`) now lives in
   `device_factory.py`; `explore.py` imports it from there rather than defining it.

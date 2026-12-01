@@ -42,7 +42,7 @@ circuitopt/
   pmos_tft_model.py    AT4000TG PMOS-OTFT 紧凑模型实现。
   ac_mna.py            MNA stamp 原语。
   ac_solver.py         纯 AC 小信号求解器：DC 工作点 + AC 响应（ac_solve）。
-  dc_solver.py         DC 求解 fallback（有界最小二乘）+ AFE 专用对称 DC seeding/续流启发式。
+  dc_solver.py         引擎不覆盖的电路用的 DC 辅助（残差判定、有界最小二乘）+ is_afe_topology 判定。
   noise_solver.py      噪声传播与等价输入噪声分析。
   transient_solver.py  时域瞬态求解器。
   transient_noise.py   瞬态噪声：把随机噪声电流注入瞬态仿真。
@@ -224,7 +224,7 @@ ngspice_device.py      <- device_model, ngspice_char; 运行时可选 scipy
 ngspice_render.py      <- device_factory, freepdk45_model, ngspice_process, toolchain
 ngspice_ac.py          <- device_factory, ngspice_char, ngspice_render
 ngspice_transient.py   <- device_factory, ngspice_char, ngspice_render
-dc_solver.py           <- device_factory, topology
+dc_solver.py           <- topology
 ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_contract, topology
 noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
 transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
@@ -476,11 +476,13 @@ frequency"` 键（若某个非标准写入器只给出裸 `"fundamental"` 拼法
 求解 DC 工作点和 AC 响应：
 
 - `ac_solve(sizes, bias, freqs, corner=None, x0_guess=None, topo=AFE_TOPO, nf=None)`
-- 直流根取自共享引擎（`DeviceTransientProblem.solve_dc`）。BSIM4 器件直接在引擎上
-  搜索吸引域；Verilog-A OTFT 保留下面那套经过校准的选支流程（对称种子、源斜坡和
-  gmin 连续法、物理性与对称性保护），再由引擎在选中的吸引域里求出根。仍然失败时，
-  用源步进连续法重试（`solver_fallback="source_stepping"`）；调用方显式给出的种子
-  不会被这样“救回来”。
+- 引擎覆盖的所有器件族（BSIM4、Verilog-A OTFT）的直流根都来自共享引擎按 Spectre 方式
+  做的搜索（`DeviceTransientProblem.solve_dc_homotopy`）：先从每个起点（种子，否则拓扑的
+  `dc_guesses`）做 Newton，再从每个起点做 gmin 步进（从 1e-3 S 每次降一个数量级到
+  `gmin`），最后从零开始做源步进（所有电源轨、EMF、电流源和输入从 0 斜坡到 1）。调用方
+  显式给出的种子是在探测某一个吸引域，所以只做 Newton 和 gmin 步进，不会被源斜坡拉回上电时
+  的根。campaign 用的是同一套搜索，所以冷启动的 campaign 和 `ac_solve` 落在同一个根上。拓扑
+  残差搜索（`fsolve`、有界最小二乘）只留给引擎不覆盖的电路，以及作为 BSIM4 的最后手段。
 - 小信号：自带端口线性化的器件（BSIM4）直接盖 4x4 的 `G`/`C`；其余器件（OTFT）
   由引擎在解出的状态上求值一次（`device_small_signal`），得到覆盖其端口和内部未知量
   的 8x8 块，内部未知量排在电路自身未知量之后（标签 `<器件>:<节点>`）。电源功耗用同一次
@@ -489,20 +491,17 @@ frequency"` 键（若某个非标准写入器只给出裸 `"fundamental"` 拼法
 - 同时支持全局工艺角和逐器件 mismatch 映射。
 - 使用拓扑元数据确定输出、负载电容和 AC 输入驱动。
 
-DC 求解包含物理支路选择、对称工作点和 rail 有界节点解的鲁棒性处理——实现在 `dc_solver.py` 里，
-由这里调用。`ac_solver.py` 本身现在是纯 AC 小信号模块：`ac_solve` 加上带宽辅助函数
+这里已经没有针对具体电路的 DC 启发式：AFE 的对称种子、源斜坡以及物理性/对称性保护都是为凝聚
+OTFT 模型打的补丁，随凝聚模型一起删掉了。`ac_solver.py` 本身现在是纯 AC 小信号模块：`ac_solve` 加上带宽辅助函数
 `bw_from_gain`；不再承载器件工厂或 DC seeding 代码。
 
 ### `dc_solver.py`
 
-DC 工作点求解支持代码——以前内嵌在 `ac_solver.py` 里，现在拆出来，因为它混杂着两类不同的关注点：
+服务于引擎不覆盖的电路的 DC 辅助代码：
 
-- **`bounded_least_squares_dc(...)`** / **`dc_residual_ok(...)`** — 通用的最后手段 DC 求解：当主
-  Newton/`fsolve` 路径不收敛时使用的有界最小二乘 fallback，以及门控它的残差判定。
-- **`symmetric_seed(...)`** / **`symmetric_continuation(...)`** / **`is_afe_topology(...)`** /
-  **`is_pairwise_symmetric_afe(...)`** / **`_AFE_SYMMETRIC_PAIRS`** — 只针对 AFE 拓扑的电路专用
-  seeding 启发式，**不是**通用求解器逻辑。它为这一个电路选出物理上（匹配 Spectre）的对称上电支路。
-  单独放一个模块能让 `ac_solver.py` 的通用求解保持不含逐电路分支。
+- **`bounded_least_squares_dc(...)`** / **`dc_residual_ok(...)`** — 拓扑残差搜索的最后手段及其
+  收敛判定，用于引擎不覆盖的电路（也是 BSIM4 的最终 fallback）。
+- **`is_afe_topology(...)`** — 供其他模块使用的 AFE 结构判定。
 
 ### `noise_solver.py`
 
@@ -872,7 +871,7 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   偏置和可选 NF 都走同一条 JSON 路径；探索层不再接受旧的 `builtin_topology` 配置。
 - 采样方式为 `lhs`（拉丁超立方）或 `random`，使用带种子的 RNG 保证可重复性。
 - 指标：`gain_dB`、`bw_Hz`、`irn_uV`、`power_uW`（所有已求解电源支路的电压电流乘积之和）和 `area`（各器件 `g_area` 之和）。
-- 变量的 `targets` 可以同时驱动多个键值，保持匹配对（M7=M8, …）一致，使 AFE 的对称 DC 续流保持在物理支路上。
+- 变量的 `targets` 可以同时驱动多个键值，保持匹配对（M7=M8, …）一致。
 - 结果导出为 CSV 和 JSONL；CLI 运行 `python -m circuitopt.explore <config.json>`。
 - 硅 corner 路由（`SKY130_CORNERS`/`SILICON_CORNERS`/`apply_silicon_corner`）现在在
   `device_factory.py` 里；`explore.py` 从那里 import，而不是自己定义。

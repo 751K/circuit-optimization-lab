@@ -1,6 +1,6 @@
 {
   "env": {
-    "commit": "aa4f82d5c391e2f2b2c64375a45366e81d81da31",
+    "commit": "59fa6416f7bf81e5d2d0e30357b961989fccf748",
     "machine": "arm64",
     "numpy": "2.5.4",
     "platform": "macOS-27.2.1-arm64-arm-64bit",
@@ -8,7 +8,7 @@
     "scipy": "1.18.1"
   },
   "files": {
-    "tests/golden/engine_parity/circuits/afe_explore--ac-noise.json": "3617af5910675810257ce9e35761507958a1dfdd6e2b512bcc7934430386ccf3",
+    "tests/golden/engine_parity/circuits/afe_explore--ac-noise.json": "1c5829119f1a20126948d3c568ea539f19902a6d946cf52bf64c236f99f224d0",
     "tests/golden/engine_parity/circuits/freepdk45_5t_ota--ac-noise-transient.json": "ec9b03424633f4b58efb30a777a6150d229bb7a4f1b2c6bd07adbf265e317d90",
     "tests/golden/engine_parity/circuits/periodic_rc--ac-noise-pss-pac-pnoise.json": "27769eae07ec1728acbd661e857eb8ac9ed1696e56141f6065fdb59e2a0670db",
     "tests/golden/engine_parity/circuits/sky130_5t_ota--ac-noise.json": "1d26b77ec938adf1cf6946281e4d73a20d7fd0967f350f1d66b353540a16d6c8",
@@ -183,10 +183,10 @@
     "tsmc28hpcp|pmos|W2L0.1NF2|ff|T233.15: ok",
     "tsmc28hpcp|pmos|W2L0.1NF2|ff|T300.15: ok",
     "tsmc28hpcp|pmos|W2L0.1NF2|ff|T398.15: ok",
-    "circuit afe_explore.json [ac,noise]: ok (0.2s)",
-    "circuit freepdk45_5t_ota.json [ac,noise,transient]: ok (0.2s)",
-    "circuit sky130_5t_ota.json [ac,noise]: ok (0.2s)",
-    "circuit tsmc28hpcp_5t_ota.json [ac,noise]: ok (0.4s)",
-    "circuit periodic_rc.json [ac,noise,pss,pac,pnoise]: ok (0.2s)"
+    "circuit afe_explore.json [ac,noise]: ok (0.3s)",
+    "circuit freepdk45_5t_ota.json [ac,noise,transient]: ok (0.3s)",
+    "circuit sky130_5t_ota.json [ac,noise]: ok (0.3s)",
+    "circuit tsmc28hpcp_5t_ota.json [ac,noise]: ok (0.5s)",
+    "circuit periodic_rc.json [ac,noise,pss,pac,pnoise]: ok (0.3s)"
   ]
 }

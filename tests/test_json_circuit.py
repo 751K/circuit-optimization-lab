@@ -499,21 +499,47 @@ def test_binding_default_dc_seed_falls_back_to_the_declared_guesses():
     assert np.isfinite(bound["gains"]).all()
 
 
-def test_explicit_dc_seed_is_never_rescued_by_the_declared_guesses():
+def test_explicit_dc_seed_is_never_rescued_by_the_declared_guesses(monkeypatch):
     # The other side of that boundary. latch_screen probes a specific basin with
-    # a deliberately split operating point, and reads a failure to converge as
-    # evidence about the design. If an explicit seed fell back to the declared
-    # guesses it would silently recover to the nominal root and the screen would
-    # report every design as robust.
-    from circuitopt.run_contract import SimulationInvalid
+    # a deliberately split operating point. If an explicit seed fell back to the
+    # declared guesses, or to the source ramp from zero, it would silently
+    # recover to the power-up root. So the engine's DC search gets the seed as
+    # its only starting point and no source stepping (gmin stepping from the
+    # seed stays in the seed's basin); a cold solve gets every declared guess
+    # and the full search.
+    import circuitopt.compact_models.bsim4.rust_transient as rust_transient
 
+    searches = []
+    build = rust_transient.build_device_problem
+
+    class Recording:
+        def __init__(self, problem):
+            self._problem = problem
+
+        def __getattr__(self, name):
+            return getattr(self._problem, name)
+
+        def solve_dc_homotopy(self, guesses, inputs, **kwargs):
+            searches.append((guesses, kwargs))
+            return self._problem.solve_dc_homotopy(guesses, inputs, **kwargs)
+
+    monkeypatch.setattr(rust_transient, "build_device_problem",
+                        lambda *a, **k: Recording(build(*a, **k)))
     spec = load_circuit_json("examples/afe_explore.json")
     freqs = np.logspace(0, 4, 11)
-    failing_seed = spec.topology.dc_guesses[0]
+    seed = spec.topology.dc_guesses[0]
 
-    with pytest.raises(SimulationInvalid):
-        ac_solve(spec.sizes, spec.bias, freqs, topo=spec.topology,
-                 nf=spec.nf, x0_guess=failing_seed)
+    ac_solve(spec.sizes, spec.bias, freqs, topo=spec.topology, nf=spec.nf,
+             x0_guess=seed)
+    (guesses, kwargs), = searches
+    assert guesses == [list(map(float, spec.topology.guess_vector(seed)))]
+    assert kwargs["source_stepping"] is False
+
+    searches.clear()
+    ac_solve(spec.sizes, spec.bias, freqs, topo=spec.topology, nf=spec.nf)
+    (guesses, kwargs), = searches
+    assert len(guesses) == len(spec.topology.dc_guess_vectors(spec.bias))
+    assert kwargs["source_stepping"] is True
 
 
 def test_retired_transient_knobs_are_rejected():

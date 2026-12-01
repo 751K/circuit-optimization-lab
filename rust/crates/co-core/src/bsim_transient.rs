@@ -787,6 +787,226 @@ pub fn solve_dc<const N: usize, E: Evaluator<N>>(
     failed(state, options.max_iterations, residual_inf)
 }
 
+/// Which continuation methods [`solve_dc_homotopy`] may fall back to once
+/// plain Newton fails from every starting point.
+#[derive(Clone, Copy, Debug)]
+pub struct Homotopy {
+    /// Re-solve each starting point with a large node-to-ground conductance
+    /// and walk it down a decade at a time to the target `gmin`. It stays in
+    /// the starting point's basin, so it is safe for a seed that chooses one.
+    pub gmin_stepping: bool,
+    /// Ramp every independent source from zero to its value, tracking the
+    /// power-up solution. It ignores the starting points, so a caller probing
+    /// one basin with a seed turns it off.
+    pub source_stepping: bool,
+}
+
+/// How [`solve_dc_homotopy`] reached its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DcMethod {
+    Newton,
+    GminStepping,
+    SourceStepping,
+}
+
+impl DcMethod {
+    pub fn name(self) -> &'static str {
+        match self {
+            DcMethod::Newton => "newton",
+            DcMethod::GminStepping => "gmin_stepping",
+            DcMethod::SourceStepping => "source_stepping",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HomotopyResult {
+    pub result: DcResult,
+    pub method: DcMethod,
+    /// The starting point the root came from; `None` for source stepping,
+    /// which starts from zero.
+    pub start: Option<usize>,
+}
+
+/// Largest node-to-ground conductance gmin stepping starts from.
+const GMIN_STEPPING_START: f64 = 1e-3;
+/// Source stepping's first ramp increment, its cap, and the smallest
+/// increment before it gives up.
+const SOURCE_STEP_INITIAL: f64 = 0.1;
+const SOURCE_STEP_MAX: f64 = 0.5;
+const SOURCE_STEP_MIN: f64 = 1e-4;
+/// Ramp solves source stepping may spend before it gives up.
+const SOURCE_STEP_BUDGET: usize = 1000;
+
+/// The DC operating point the way Spectre looks for it: Newton from each
+/// starting point in order; then, if every one fails, gmin stepping from each
+/// starting point; then source stepping from zero. Every stage is the same
+/// [`solve_dc`] with its own convergence test, so a root reached by
+/// continuation is converged exactly like one Newton found directly.
+/// `iterations` in the result counts every Newton iteration spent.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_dc_homotopy<const N: usize, E: Evaluator<N>>(
+    circuit: &CircuitProblem,
+    devices: &[Device<N>],
+    evaluator: &mut E,
+    starts: &[Vec<f64>],
+    inputs: &[f64],
+    options: DcOptions,
+    homotopy: Homotopy,
+) -> Option<HomotopyResult> {
+    let mut spent = 0usize;
+    let finish = |result: DcResult, method, start, spent: usize| {
+        Some(HomotopyResult {
+            result: DcResult {
+                iterations: spent,
+                ..result
+            },
+            method,
+            start,
+        })
+    };
+    for (index, start) in starts.iter().enumerate() {
+        let result = solve_dc(circuit, devices, evaluator, start, inputs, options);
+        spent += result.iterations;
+        if result.converged {
+            return finish(result, DcMethod::Newton, Some(index), spent);
+        }
+    }
+    if homotopy.gmin_stepping && options.gmin < GMIN_STEPPING_START {
+        'starts: for (index, start) in starts.iter().enumerate() {
+            let mut state = start.clone();
+            let mut decade = 0;
+            loop {
+                // 1e-3, 1e-4, ... down to the target; the last step is the
+                // target itself (which may be zero).
+                let step_gmin = GMIN_STEPPING_START * 10f64.powi(-decade);
+                let gmin = if step_gmin <= options.gmin * (1.0 + 1e-9) || step_gmin < 1e-12 {
+                    options.gmin
+                } else {
+                    step_gmin
+                };
+                let result = solve_dc(
+                    circuit,
+                    devices,
+                    evaluator,
+                    &state,
+                    inputs,
+                    DcOptions { gmin, ..options },
+                );
+                spent += result.iterations;
+                if !result.converged {
+                    continue 'starts;
+                }
+                if gmin == options.gmin {
+                    return finish(result, DcMethod::GminStepping, Some(index), spent);
+                }
+                state = result.state;
+                decade += 1;
+            }
+        }
+    }
+    if homotopy.source_stepping {
+        let mut state = vec![0.0; circuit.size];
+        let mut level = 0.0f64;
+        let mut step = SOURCE_STEP_INITIAL;
+        let mut first = true;
+        for _ in 0..SOURCE_STEP_BUDGET {
+            let target = if first { 0.0 } else { (level + step).min(1.0) };
+            let (scaled_circuit, scaled_devices, scaled_inputs) =
+                scale_sources(circuit, devices, inputs, target);
+            let result = solve_dc(
+                &scaled_circuit,
+                &scaled_devices,
+                evaluator,
+                &state,
+                &scaled_inputs,
+                options,
+            );
+            spent += result.iterations;
+            if result.converged {
+                if target == 1.0 {
+                    return finish(result, DcMethod::SourceStepping, None, spent);
+                }
+                state = result.state;
+                level = target;
+                if !first {
+                    step = (step * 2.0).min(SOURCE_STEP_MAX);
+                }
+                first = false;
+            } else if first {
+                break;
+            } else {
+                step *= 0.5;
+                if step < SOURCE_STEP_MIN {
+                    break;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The circuit with every independent source scaled by `level`: fixed-value
+/// terminals (rails), voltage-source EMFs, current sources and the waveform
+/// inputs. Element values and controlled-source gains are untouched.
+fn scale_sources<const N: usize>(
+    circuit: &CircuitProblem,
+    devices: &[Device<N>],
+    inputs: &[f64],
+    level: f64,
+) -> (CircuitProblem, Vec<Device<N>>, Vec<f64>) {
+    let term = |value: Term| {
+        if value.kind == 2 {
+            Term {
+                value: value.value * level,
+                ..value
+            }
+        } else {
+            value
+        }
+    };
+    let mut out = circuit.clone();
+    for item in &mut out.resistors {
+        item.a = term(item.a);
+        item.b = term(item.b);
+    }
+    for item in &mut out.capacitors {
+        item.a = term(item.a);
+        item.b = term(item.b);
+    }
+    for item in &mut out.current_sources {
+        item.value *= level;
+    }
+    for item in &mut out.vccs {
+        item.cp = term(item.cp);
+        item.cn = term(item.cn);
+    }
+    for item in &mut out.voltage_sources {
+        item.a = term(item.a);
+        item.b = term(item.b);
+        item.emf *= level;
+    }
+    for item in &mut out.vcvs {
+        item.a = term(item.a);
+        item.b = term(item.b);
+        item.cp = term(item.cp);
+        item.cn = term(item.cn);
+    }
+    for item in &mut out.ccvs {
+        item.a = term(item.a);
+        item.b = term(item.b);
+    }
+    let devices = devices
+        .iter()
+        .map(|device| Device {
+            terms: device.terms.map(term),
+            ..*device
+        })
+        .collect();
+    let inputs = inputs.iter().map(|value| value * level).collect();
+    (out, devices, inputs)
+}
+
 /// Per unknown, whether it is a flow (see [`DcOptions`]): every branch
 /// current, plus each device unknown its evaluator declares a flow.
 fn unknown_is_flow<const N: usize, E: Evaluator<N>>(
@@ -2723,6 +2943,69 @@ mod tests {
             },
         );
         assert!(!refused.converged && refused.iterations == 0);
+    }
+
+    /// Source stepping needs no starting point: it ramps the 1 mA source
+    /// from zero into the 1 kOhm load. Newton from a good start wins first.
+    #[test]
+    fn dc_homotopy_ramps_sources_and_prefers_newton() {
+        let circuit = rc_problem();
+        let options = DcOptions {
+            max_iterations: 20,
+            reltol: DcOptions::SPECTRE_RELTOL,
+            vabstol: DcOptions::SPECTRE_VABSTOL,
+            iabstol: DcOptions::SPECTRE_IABSTOL,
+            step_limit: 10.0,
+            gmin: 0.0,
+        };
+        let homotopy = Homotopy {
+            gmin_stepping: true,
+            source_stepping: true,
+        };
+        let devices: [Device<4>; 0] = [];
+        let ramped = solve_dc_homotopy(
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &[],
+            &[],
+            options,
+            homotopy,
+        )
+        .unwrap();
+        assert_eq!(ramped.method, DcMethod::SourceStepping);
+        assert_eq!(ramped.start, None);
+        assert!((ramped.result.state[0] - 1.0).abs() < 1e-12);
+
+        let direct = solve_dc_homotopy(
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &[vec![0.0]],
+            &[],
+            options,
+            homotopy,
+        )
+        .unwrap();
+        assert_eq!(direct.method, DcMethod::Newton);
+        assert_eq!(direct.start, Some(0));
+
+        // Without source stepping and no start there is nothing to try.
+        assert!(
+            solve_dc_homotopy(
+                &circuit,
+                &devices,
+                &mut LinearEvaluator,
+                &[],
+                &[],
+                options,
+                Homotopy {
+                    source_stepping: false,
+                    ..homotopy
+                },
+            )
+            .is_none()
+        );
     }
 
     fn rc_problem() -> CircuitProblem {

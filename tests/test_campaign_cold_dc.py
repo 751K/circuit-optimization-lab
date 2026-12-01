@@ -1,25 +1,20 @@
 """R5-D prerequisite behaviour gates: cold-DC root selection + tsmc28 0-bin.
 
-The compiled campaign's circuit Newton (numeric Jacobian + backtracking) is *not*
-a bit-for-bit reproduction of the frozen scipy ``fsolve`` (MINPACK hybrd) guard
-cascade. R5-C proved bit-exact parity only when the campaign is *seeded* from the
-Python operating point. Before R5-D routes cold corner/sweep workflows through
-the campaign, these gates pin the campaign's **cold** (no-seed) behaviour against
-the frozen scalar path:
+The campaign and the scalar path now run the same DC search on the same engine
+(``solve_dc_homotopy``: Newton from each guess, gmin stepping, source stepping).
+These gates pin the campaign's **cold** (no-seed) behaviour against the scalar
+path:
 
 1. **Silicon (freepdk45 / sky130 / tsmc28)** — the BSIM4 5T OTAs are monostable,
    so a cold campaign solve reaches the *same physical branch* as the cold scalar
    path: convergence-rate identical, worst node agreement well inside the 1e-3 V
    calibration DC tolerance. Silicon cold sweeps are therefore safe to route.
 
-2. **AFE OTFT** — multistable (the cross-coupled latch). A cold circuit Newton can
-   select a *different branch* than ``fsolve`` (observed tens of volts apart), so
-   this is a **flagged** divergence: convergence-rate still matches, seeding from
-   the scalar op reproduces it to the DC tolerance (``dc_from_seed``), and a non-converging
+2. **AFE OTFT** — the cold campaign reaches the scalar path's root on every
+   sampled design and corner (the "different branch" the condensed ``fsolve``
+   chain used to report was the condensed model's own). Seeding from the scalar
+   op reproduces it to the DC tolerance (``dc_from_seed``), and a non-converging
    candidate is flagged ``{ok: False}`` — there is **no silent root substitution**.
-   Consequently an AFE size-sweep may only be routed through the campaign when a
-   consistent DC seed is supplied (``corners.mismatch_mc`` seeds from the nominal
-   op); a cold AFE corner sweep stays on the scalar reference.
 
 3. **tsmc28 0-bin convention** — a geometry whose per-finger width (``w / nf``)
    selects zero delivery bins is rejected *identically* by both engines
@@ -157,12 +152,10 @@ def _afe_sizes(rng):
             for n, (w, l) in _AFE_SIZES.items()}
 
 
-def test_afe_cold_dc_convergence_parity_but_branch_flagged():
-    """Cold AFE convergence rate matches the scalar path. Both now run the same
-    engine on the Verilog-A device, but the scalar path picks its basin with
-    the calibrated seed chain and the cold campaign does not, so the roots are
-    only reported here -- which is *why* the AFE family is still routed through
-    the campaign only when seeded (see corners.mismatch_mc)."""
+def test_afe_cold_dc_matches_the_scalar_root():
+    """Cold AFE: the campaign and the scalar path run the same engine DC search
+    on the Verilog-A device, so they converge on the same designs to the same
+    root."""
     camp = AfeOtftCampaign(_AFE_BIAS, _AFE_FREQS, band=(0.05, 100.0))
     solved = list(CompiledTopology(AFE_TOPO, _AFE_BIAS).solved)
     rng = np.random.default_rng(0)
@@ -184,6 +177,7 @@ def test_afe_cold_dc_convergence_parity_but_branch_flagged():
           f"both={both} worst_branch_dV={worst_dv:.3e}")
     assert camp_conv == scalar_conv           # convergence-rate parity holds
     assert both > 0
+    assert worst_dv <= 1e-6                   # same root, to the DC tolerance
 
 
 def test_afe_seeded_dc_reproduces_the_op_no_silent_root_substitution():

@@ -12,9 +12,7 @@ from .device_factory import (dev_corner, dev_nf, is_per_device_corner,
                              apply_silicon_corner, build_devices, get_ss_params,
                              resolve_binding)
 from .dc_solver import (DC_FALLBACK_TOL, bounded_least_squares_dc,
-                        dc_residual_ok, is_afe_topology,
-                        is_pairwise_symmetric_afe, symmetric_continuation,
-                        symmetric_seed)
+                        dc_residual_ok)
 from .topology import AFE_TOPO
 from .compiled_topology import CompiledTopology
 from . import diagnostics
@@ -230,11 +228,8 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
         x, Id, gmin, terminal_current_fun=terminal_currents,
         terminal_current_batch_fun=terminal_currents_batch)
     per_dev = is_per_device_corner(corner)
-    symmetric_fast = (x0_guess is None and not per_dev
-                      and is_pairwise_symmetric_afe(sizes, nf, topo))
     guesses = []
     nv = None
-    have_symmetric_seed = False
     if x0_guess is not None:
         # A seed was supplied (e.g. an MC/corner sweep seeded from the nominal op that
         # was itself found by continuation): trust it — it already encodes the right
@@ -253,20 +248,6 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
             # recover to the nominal root.
             guesses.extend(topo.dc_guess_vectors(bias))
     else:
-        if symmetric_fast:
-            symv = symmetric_seed(sizes, bias, Id, gmin)
-            svec = topo.guess_vector(symv) if symv is not None else None
-            if svec is not None and dc_residual_ok(residuals, svec):
-                guesses.append(svec)
-                have_symmetric_seed = True
-        if symmetric_fast and nv is None and not have_symmetric_seed:
-            # Cold solve: run source-ramp continuation on the symmetric system to land on
-            # the physical power-up branch Spectre picks (handles symmetry-broken AND
-            # degenerate multistable points). Tried before the full 6-node fallback.
-            cont = symmetric_continuation(sizes, bias, Id, gmin)
-            if cont is not None:
-                cvec = topo.guess_vector(cont)
-                guesses.append(cvec)
         guesses.extend(topo.dc_guess_vectors(bias))
 
     native_terminal_dc = any(
@@ -290,6 +271,20 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
             return np.asarray(candidate, dtype=float)
         return None
 
+    def engine_dc_search(starts):
+        """Spectre's DC search on the engine: Newton from each start, then gmin
+        stepping from each, then (unless the caller's seed picks the basin)
+        source stepping from zero. The root as a state vector, or ``None``."""
+        converged, candidate, _, _, _, _ = rust_dc_problem.solve_dc_homotopy(
+            [list(map(float, start)) for start in starts],
+            np.empty(0, dtype=float),
+            max_iterations=dc_max_iterations,
+            step_limit=max(0.25, rail_span / 4.0),
+            gmin=gmin,
+            source_stepping=not caller_seeded,
+        )
+        return np.asarray(candidate, dtype=float) if converged else None
+
     def take_engine_root(sol):
         nonlocal nv, engine_nv, engine_state
         engine_state = np.asarray(sol, dtype=float)
@@ -300,18 +295,16 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
 
     engine_nv = None
     engine_state = None
-    # Devices with their own terminal currents (BSIM4) search the basin on the
-    # engine directly. The others keep the calibrated basin search below (its
-    # seeds and guards pick Spectre's branch of a multistable circuit) and the
-    # engine then takes the root inside the basin it found.
-    if rust_dc_problem is not None and native_terminal_dc:
-        if not guesses:
-            guesses.extend(topo.dc_guess_vectors(bias))
-        for guess in guesses:
-            sol = engine_dc(guess)
-            if sol is not None:
-                take_engine_root(sol)
-                break
+    # Every device family the engine carries (BSIM4, the Verilog-A OTFT)
+    # finds its operating point there, the way Spectre does. The topology
+    # residual search below serves only circuits the engine does not carry,
+    # plus a last resort for BSIM4.
+    if rust_dc_problem is not None:
+        sol = engine_dc_search(guesses)
+        if sol is not None:
+            take_engine_root(sol)
+        elif not native_terminal_dc:
+            return require_retry_result()
     if native_terminal_dc and nv is None:
         if not guesses:
             guesses.extend(topo.dc_guess_vectors(bias))
@@ -413,49 +406,6 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
         nv = topo.node_vals(sbox)
         if not topo.in_voltage_box(nv, bias):
             return require_retry_result()
-
-    # ── PHYSICALITY GUARD ── No internal node can sit above the supply or below ground
-    # here. A solution with e.g. net20 > VDD means the tail M11 is reversed — a
-    # non-physical alternate branch Spectre never picks. Re-solve seeded strictly inside
-    # the rails and prefer an in-box solution. (Validated designs are already in-box, so
-    # this never fires for them.)
-    if is_afe_topology(topo) and not per_dev and not topo.in_voltage_box(nv, bias):
-        VDD = bias["VDD"]
-        box_guesses = ({"VOP": VDD*0.6, "VON": VDD*0.6, "VFBP": VDD*0.4, "VFBN": VDD*0.4,
-                        "NET20": VDD-4, "NET2": min(VCM+7, VDD-2)},
-                       {"VOP": VDD*0.5, "VON": VDD*0.5, "VFBP": VDD*0.3, "VFBN": VDD*0.3,
-                        "NET20": VDD-3, "NET2": VDD-5})
-        for g in box_guesses:
-            try:
-                s2, _, ier, _ = fsolve(residuals, topo.guess_vector(g),
-                                       full_output=True, xtol=1e-12, maxfev=4000)
-            except Exception as exc:
-                reraise_invalid(exc)
-                diagnostics.note("dc.box_guess_fail", exc)
-                continue
-            if (dc_residual_ok(residuals, s2, tol=DC_FALLBACK_TOL) and
-                    topo.in_voltage_box(topo.node_vals(s2), bias)):
-                nv = topo.node_vals(s2); break
-        if not topo.in_voltage_box(nv, bias):
-            box_vecs = [topo.guess_vector(g) for g in box_guesses]
-            s3 = bounded_least_squares_dc(residuals, box_vecs + guesses, topo, bias)
-            if s3 is None:
-                return require_retry_result()
-            nv = topo.node_vals(s3)
-
-    # ── SYMMETRY GUARD ── No per-device mismatch ⇒ physical op is symmetric (VOP=VON,
-    # VFBP=VFBN). If fsolve latched to a symmetry-broken root, re-solve the symmetric
-    # system seeded from the symmetrized average (right next to the physical root).
-    # Only fires on no-mismatch + clearly-asymmetric, so symmetric (validated) points
-    # are untouched.
-    if (is_afe_topology(topo) and (not per_dev) and
-            (abs(nv["VOP"] - nv["VON"]) > 1e-2 or
-             abs(nv["VFBP"] - nv["VFBN"]) > 1e-2)):
-        avg = [nv["NET2"], 0.5 * (nv["VOP"] + nv["VON"]),
-               0.5 * (nv["VFBP"] + nv["VFBN"]), nv["NET20"]]
-        symv = symmetric_seed(sizes, bias, Id, gmin, seeds=[avg])
-        if symv is not None:
-            nv = symv                             # physical symmetric branch (Spectre-matching)
 
     if rust_dc_problem is not None and nv is not engine_nv:
         # The seeding chain or a guard above found the basin on its own

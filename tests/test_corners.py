@@ -1,20 +1,19 @@
 """Lock the corner / mismatch / latch tooling (circuitopt.corners).
 
-Includes the key robustness finding: the cross-coupled positive feedback can latch
-under mismatch, the worst-case latch_screen catches it, and a weak-feedback re-size
-removes it.
+On the Verilog-A device neither the drawn nor the re-sized AFE has a latched
+equilibrium under mismatch: the worst-case latch_screen and the mismatch MC both
+return to the kicked operating point from a split seed.
 """
-import platform
-import sys
-
 import numpy as np
 import pytest
 
 import circuitopt.corners as corners_mod
 from circuitopt.corners import (
+    AFE_PAIRS,
     CORNERS,
     corner_table,
     corner_table_from_dict,
+    latch_kick_corner,
     latch_screen,
     metrics,
     mismatch_mc,
@@ -175,32 +174,36 @@ def test_pvt_axes_error_is_the_single_wording_both_surfaces_quote():
     assert "all-silicon circuit" in message
 
 
-def test_latch_screen_separates_latch_prone_from_robust(monkeypatch):
-    # worst-case differential kick: huge imbalance for the drawn design, tiny for robust
+def test_latch_screen_runs_clean_and_finds_no_second_equilibrium(monkeypatch):
+    # The screen never evaluates noise.
     monkeypatch.setattr(
         corners_mod, "noise_analysis",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("latch_screen should not evaluate noise")))
     drawn_dv = latch_screen(DRAWN["sizes"], DRAWN["bias"], nf=DRAWN["nf"], freqs=FREQS)
     robust_dv = latch_screen(ROBUST["sizes"], ROBUST["bias"], nf=ROBUST["nf"], freqs=FREQS)
-    # A latched op is O(1000) mV of output imbalance; an amplified 3σ offset is
-    # O(10) mV. 50 gives version headroom (numba/numpy builds move it by ~2×).
-    # A non-converged adversarial seed is now a conservative invalid screen
-    # (infinity), never evidence that a candidate is robust.
-    assert robust_dv < 50.0 or np.isinf(robust_dv)
-    if sys.platform == "darwin" and platform.machine() == "arm64":
-        assert drawn_dv > 100.0 or np.isinf(drawn_dv)
-    else:
-        # DRAWN rides a saddle-node bifurcation at the 3σ slow-corner kick:
-        # whether the latched equilibrium even EXISTS off the reference
-        # (Cadence-calibrated darwin-arm64) platform flips with libm/codegen
-        # ULPs — observed on x86 CI: no latched solution (dv ≈ 4 mV, both
-        # neutral and split-seeded solves). The strict detection regression is
-        # therefore pinned to the reference platform; elsewhere the screen
-        # just has to run clean and keep the robust design un-flagged.
-        # A failed adversarial solve is the conservative +inf result on every
-        # platform, including x86 CI.
-        assert not np.isnan(drawn_dv) and drawn_dv >= 0.0
+    # Every kicked and split-seeded solve converges (a failed solve would be the
+    # conservative +inf). latch_dV is |VOP - VON| in volts: under a 3-sigma kick
+    # it is the amplified offset, a few volts, well inside the 40 V rails.
+    for dv in (drawn_dv, robust_dv):
+        assert np.isfinite(dv) and 0.0 <= dv < 10.0
+
+    # Neither design has a latched equilibrium on the Verilog-A device: a seed
+    # with the outputs pulled half a rail apart returns to the kicked op. (The
+    # condensed model's "latched" roots had a feedback node 18-22 V below
+    # ground and do not exist once the R_cap2 gate leakage is modelled.)
+    split = 0.5 * max(abs(v) for v in DRAWN["bias"].values())
+    kick = latch_kick_corner("slow", AFE_PAIRS, 3.0, (1, -1, 1, 1))
+    m = metrics(DRAWN["sizes"], DRAWN["bias"], nf=DRAWN["nf"], corner=kick,
+                freqs=FREQS, include_noise=False)
+    op = m["dc_op"]
+    for sgn in (1.0, -1.0):
+        seeded = {**op, "VOP": op["VOP"] + sgn * split, "VON": op["VON"] - sgn * split}
+        m2 = metrics(DRAWN["sizes"], DRAWN["bias"], nf=DRAWN["nf"], corner=kick,
+                     x0_guess=seeded, freqs=FREQS, include_noise=False)
+        assert m2 is not None
+        for node, value in op.items():
+            assert m2["dc_op"][node] == pytest.approx(value, rel=1e-6, abs=1e-6), node
 
 
 def test_mismatch_mc_latch_rates():

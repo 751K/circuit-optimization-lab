@@ -413,24 +413,29 @@ fn solve_dc(
     for guess in default_guesses {
         guesses.push(guess.as_slice());
     }
-    for (gi, guess) in guesses.iter().enumerate() {
-        let mut evaluator = GuardEvaluator { handles };
-        let result = bsim_transient::solve_dc(
-            &template.circuit,
-            &template.dc_devices,
-            &mut evaluator,
-            guess,
-            &cand.bias,
-            template.dc_options,
-        );
-        if result.converged {
-            let from_seed = gi == 0 && cand.seed.is_some();
-            return Ok((result.state, result.iterations, from_seed));
+    let starts: Vec<Vec<f64>> = guesses.iter().map(|guess| guess.to_vec()).collect();
+    let mut evaluator = GuardEvaluator { handles };
+    let found = bsim_transient::solve_dc_homotopy(
+        &template.circuit,
+        &template.dc_devices,
+        &mut evaluator,
+        &starts,
+        &cand.bias,
+        template.dc_options,
+        bsim_transient::Homotopy {
+            gmin_stepping: true,
+            source_stepping: true,
+        },
+    );
+    match found {
+        Some(found) => {
+            let from_seed = found.start == Some(0) && cand.seed.is_some();
+            Ok((found.result.state, found.result.iterations, from_seed))
         }
+        None => Err(format!(
+            "candidate {index}: DC did not converge from any guess"
+        )),
     }
-    Err(format!(
-        "candidate {index}: DC did not converge from any guess"
-    ))
 }
 
 fn evaluate_devices_at_op(

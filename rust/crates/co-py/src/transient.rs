@@ -737,6 +737,97 @@ impl DeviceTransientProblem {
         ))
     }
 
+    /// The DC operating point the way Spectre searches for it (see
+    /// `co_core::bsim_transient::solve_dc_homotopy`): Newton from each of
+    /// `guesses` (the circuit's own unknowns) in order, then gmin stepping
+    /// from each, then source stepping from zero. Returns
+    /// `(converged, state, iterations, residual_inf, method, guess_index)`;
+    /// `method` is `"newton"`, `"gmin_stepping"` or `"source_stepping"`
+    /// (`None` when nothing converged) and `guess_index` the guess the root
+    /// came from (`None` for source stepping).
+    #[pyo3(signature = (
+        guesses, inputs, max_iterations=80,
+        reltol=bsim_transient::DcOptions::SPECTRE_RELTOL,
+        vabstol=bsim_transient::DcOptions::SPECTRE_VABSTOL,
+        iabstol=bsim_transient::DcOptions::SPECTRE_IABSTOL,
+        step_limit=0.25, gmin=1e-12, gmin_stepping=true, source_stepping=true
+    ))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn solve_dc_homotopy<'py>(
+        &self,
+        py: Python<'py>,
+        guesses: Vec<Vec<f64>>,
+        inputs: PyReadonlyArray1<'py, f64>,
+        max_iterations: usize,
+        reltol: f64,
+        vabstol: f64,
+        iabstol: f64,
+        step_limit: f64,
+        gmin: f64,
+        gmin_stepping: bool,
+        source_stepping: bool,
+    ) -> PyResult<(
+        bool,
+        Bound<'py, PyArray1<f64>>,
+        usize,
+        f64,
+        Option<&'static str>,
+        Option<usize>,
+    )> {
+        let inputs = inputs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("inputs must be a contiguous float64 array"))?;
+        let starts = guesses
+            .iter()
+            .map(|guess| self.expand(guess, inputs))
+            .collect::<PyResult<Vec<_>>>()?;
+        let circuit = self.circuit.clone();
+        let family = self.family.clone();
+        let options = bsim_transient::DcOptions {
+            max_iterations,
+            reltol,
+            vabstol,
+            iabstol,
+            step_limit,
+            gmin,
+        };
+        let homotopy = bsim_transient::Homotopy {
+            gmin_stepping,
+            source_stepping,
+        };
+        let found = py.detach(|| {
+            with_family!(family, (0.0, 0.0), |devices, evaluator| {
+                bsim_transient::solve_dc_homotopy(
+                    &circuit,
+                    &devices,
+                    &mut evaluator,
+                    &starts,
+                    inputs,
+                    options,
+                    homotopy,
+                )
+            })
+        });
+        Ok(match found {
+            Some(found) => (
+                true,
+                self.compress(&found.result.state).into_pyarray(py),
+                found.result.iterations,
+                found.result.residual_inf,
+                Some(found.method.name()),
+                found.start,
+            ),
+            None => (
+                false,
+                vec![0.0; self.outer_size].into_pyarray(py),
+                0,
+                f64::INFINITY,
+                None,
+                None,
+            ),
+        })
+    }
+
     /// Every device's small-signal matrices at a solved DC `state` (the
     /// circuit's own unknowns): internal unknowns are settled with the
     /// terminals held, then each device is evaluated once. Returns
