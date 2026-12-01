@@ -22,7 +22,7 @@
   },
   "solver": {
     "n_points": 201,
-    "final_n_points": 3201,
+    "final_n_points": 12801,
     "tstab_periods": 10,
     "residual_tol": 0.02,
     "max_shooting_iters": 20,
@@ -39,5 +39,5 @@
   "analyses": ["pac", "pnoise"],
   "reference_files": {"pac": "pac.0.pac", "pnoise": "pnoise.pnoise"},
   "tolerances": {"pac_gain_rtol": 0.05, "pac_bw_rtol": 0.08, "pnoise_out_rtol": 0.06},
-  "provenance_note": "Spectre 24.1.0.078 on flex (daraina.ele.tue.nl), 2026-06-21. pss fund=1k harms=20 tstab=50m + pac sideband-0 (pac.0.pac, VIN->VOUT) + pnoise(VOUT). Netlist generated faithful to examples/sc_lpf.py incl. ~10% clock conduction overlap. pss.td.pss kept for the steady-state VOUT level. The local calibration uses adaptive Gear2 only for stabilization, never freezes its state-dependent accepted grid, then completes shooting and returns the PAC/PNoise orbit on a deterministic 3201-point base grid augmented with every clock-edge boundary."
+  "provenance_note": "Spectre 24.1.0.078 on flex (daraina.ele.tue.nl), 2026-06-21. pss fund=1k harms=20 tstab=50m + pac sideband-0 (pac.0.pac, VIN->VOUT) + pnoise(VOUT). Netlist generated faithful to examples/sc_lpf.py incl. ~10% clock conduction overlap. pss.td.pss kept for the steady-state VOUT level. The local calibration uses adaptive Gear2 only for stabilization, never freezes its state-dependent accepted grid, then completes shooting and returns the PAC/PNoise orbit on a deterministic 12801-point base grid augmented with every clock-edge boundary. The base grid is the orbit resolution the PAC/PNoise operator sees: 3201 points read gain -0.93% / bw +0.45% / noise +1.87%; 12801 is converged (25601 moves every metric <=0.06%) at gain -0.02% / bw +0.05% / noise +1.23% (2026-12-02)."
 }

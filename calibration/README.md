@@ -63,16 +63,17 @@ HEADER by `core.psf.provenance` and copied into `metadata.json`.
 | sc_lpf | PAC gain / BW / out-noise | 0.998 / 17.02 Hz / 3.56 µV | 1.003 / 16.82 Hz / 3.48 µV | **−0.4% / +1.2% / +2.3%** |
 
 The amp (DC/AC/noise) matches Cadence to ~machine precision; the chopper PAC baseband gain
-and integrated IRN match within ~1–2% across all three corners; the SC-LPF PAC DC gain,
-−3 dB bandwidth, and integrated output noise all match within ~2.3%. Its two-stage
-calibration uses adaptive Gear2 for stabilization without freezing the accepted grid,
-then completes shooting on a deterministic 3201-point base grid augmented with every
-clock edge. PAC and PNoise consume only that final orbit. The SC-LPF PAC is computed by
-the analytic-adjoint harmonic balance (the small-signal drive on the `V_IN` ideal source couples
-into the bordered HB branch row), so it is **integration-method independent** — gear2 and BE give
-the same ~1.006 gain. (The finite-difference shooting fallback was x0-sensitive: on this stiff τ≫T
-circuit a 0.003 V gear2-vs-BE orbit difference fed a near-singular (I−Φ)⁻¹ and produced a spurious
-24× baseband gain — fixed 2026-06-22.) The local chopper run must
+and integrated IRN match within ~1% across all three corners; the SC-LPF PAC DC gain and
+−3 dB bandwidth match within ~0.05% and its integrated output noise within ~1.3%. Its
+two-stage calibration uses adaptive Gear2 for stabilization without freezing the accepted
+grid, then completes shooting on a deterministic 12801-point base grid augmented with every
+clock edge. PAC and PNoise consume only that final orbit, through the exact discrete orbit
+operator (`pss_discrete_orbit`): the operator is the transient's own accepted steps, so the
+base grid is the orbit resolution they see. At 3201 points the SC-LPF read gain −0.93% /
+bw +0.45% / noise +1.87%; 12801 is converged (25601 moves every metric ≤0.06%). (The older
+finite-difference shooting fallback was x0-sensitive: on this stiff τ≫T circuit a 0.003 V
+gear2-vs-BE orbit difference fed a near-singular (I−Φ)⁻¹ and produced a spurious 24× baseband
+gain — fixed 2026-06-22.) The local chopper run must
 use the validated solver configuration (gear2 PSS orbit, `switch_size`, `edge_time`,
 `output_filter`, settling) — captured per case in `metadata.json`'s `circuit`/`solver`
 blocks — otherwise a bare-default call mis-reports the gain by >10%.

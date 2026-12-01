@@ -73,7 +73,9 @@ def test_sc_lpf_calibration_uses_two_stage_adaptive_gear2_default():
     assert solver["integration_method"] == "gear2"
     assert solver["adaptive"] is True
     assert solver["n_points"] >= 201
-    assert solver["final_n_points"] >= 3201
+    # The discrete PAC/PNoise operator is the orbit itself: 12801 is the
+    # converged resolution (25601 moves every SC-LPF metric <= 0.06%).
+    assert solver["final_n_points"] >= 12801
     # The OTFT caps follow the Verilog-A C(V)*ddt(V) form; there is no
     # capacitance-operator choice left to pin.
     assert "cap_mode" not in solver
