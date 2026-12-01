@@ -1,7 +1,7 @@
-//! Per-sample recorders for the four-terminal compact-model transients.
+//! Per-sample recorders for the device transient engine.
 //!
-//! Every BSIM transient driver -- the fixed grid ([`super::bsim_transient::
-//! solve_fixed_grid_recording`]), adaptive Gear2 ([`super::bsim_transient::
+//! Every transient-engine driver -- the fixed grid ([`super::transient_engine::
+//! solve_fixed_grid_recording`]), adaptive Gear2 ([`super::transient_engine::
 //! solve_adaptive_gear2_recording`]) and the SAR continuation
 //! ([`crate::sar::run_conversion`]) -- hands each accepted sample to one
 //! [`Recording`] as a [`Sample`]. What gets kept is a [`RecordSpec`], not a
@@ -21,9 +21,9 @@
 //! records them again. [`Recorder::finish`] sizes every buffer to the final
 //! sample count.
 
-use crate::bsim_transient::{Device, Evaluation, Evaluator};
 use crate::mna::Term;
 use crate::transient::Problem as CircuitProblem;
+use crate::transient_engine::{Device, Evaluation, Evaluator};
 
 /// One accepted sample, as a driver hands it to the recorders.
 #[derive(Clone, Copy, Debug)]

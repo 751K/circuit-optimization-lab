@@ -1,4 +1,12 @@
-"""Charge-conserving circuit transient for native four-terminal BSIM4 devices."""
+"""Charge-conserving circuit transient on the native device engine.
+
+Every transistor family -- native BSIM4 and the Verilog-A OTFT -- and the
+transistor-free passive circuit run through :func:`transient_native` on
+``circuitopt_core.DeviceTransientProblem``. The module lives under ``bsim4``
+for historical reasons; nothing in it is BSIM4-specific beyond the BSIM4
+model-evaluation knobs (``bsim_final_load_tolerance``,
+``bsim_model_bypass_tolerance``) it forwards.
+"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -38,15 +46,15 @@ def _integration_coefficient_columns(tgrid, _method, provided):
     """Validate and split integration coefficients returned by the native solver."""
     if provided is None:
         raise RuntimeError(
-            "native BSIM4 transient did not return its integration coefficients")
+            "native transient did not return its integration coefficients")
     coefficients = np.asarray(provided, dtype=float)
     if coefficients.shape != (len(tgrid), 3):
         raise RuntimeError(
-            "native BSIM4 transient returned invalid integration coefficients: "
+            "native transient returned invalid integration coefficients: "
             f"{coefficients.shape}, expected {(len(tgrid), 3)}")
     if not np.all(np.isfinite(coefficients)):
         raise RuntimeError(
-            "native BSIM4 transient returned non-finite integration coefficients")
+            "native transient returned non-finite integration coefficients")
     return coefficients[1:, 0], coefficients[1:, 1], coefficients[1:, 2]
 
 
@@ -95,7 +103,7 @@ def native_terminal_sinks(plan, devices, topo, bias, node_inputs=None):
     then ``gate:<device>`` for transient-input gates) and ``taps`` is the
     ordered ``(device position, terminal 0..4 = d g s b, column, weight)`` list.
     The native fixed-grid solver accumulates these sums per sample itself
-    (no per-device history); :func:`assemble_native_bsim4_result` applies the
+    (no per-device history); :func:`assemble_native_result` applies the
     same taps to recorded histories, so the two agree bit for bit.
     """
     node_inputs = dict(node_inputs or {})
@@ -134,7 +142,7 @@ def native_terminal_sinks(plan, devices, topo, bias, node_inputs=None):
 
 def native_record_request(plan, devices, topo, bias, node_inputs=None, linearize=None,
                           device_history=False):
-    """The native per-sample recorder request every BSIM driver (fixed grid,
+    """The native per-sample recorder request every engine driver (fixed grid,
     adaptive Gear2, SAR continuation) takes as ``record=``.
 
     Terminal sums for the public branch currents are always requested; see
@@ -159,7 +167,7 @@ def native_record_request(plan, devices, topo, bias, node_inputs=None, linearize
     return request
 
 
-def assemble_native_bsim4_result(
+def assemble_native_result(
     *,
     plan,
     devices,
@@ -187,7 +195,7 @@ def assemble_native_bsim4_result(
 ):
     """Assemble the public transient payload from one accepted native trajectory.
 
-    Both ordinary BSIM transients and the compiled SAR continuation use this
+    Both ordinary native transients and the compiled SAR continuation use this
     single reconstruction path, so terminal-charge derivatives, source-current
     signs, legacy aliases, and power-facing branch currents stay identical.
 
@@ -455,7 +463,7 @@ def _linearization_payload(plan, times, linearization, request, coefficients):
                         "flicker": linearization["noise_flicker"]}
     return out
 
-def transient_native_bsim4(
+def transient_native(
     sizes,
     bias,
     tgrid,
@@ -488,10 +496,10 @@ def transient_native_bsim4(
     profile=False,
     linearize=None,
 ):
-    """Integrate native BSIM4 terminal currents and conserved terminal charges.
+    """Integrate native device terminal currents and conserved terminal charges.
 
-    The nonlinear residual uses the compact model's full ``(d, g, s, b)``
-    current and charge vectors. Backward Euler and variable-step BDF2 are
+    The nonlinear residual uses each compact model's full terminal current and
+    charge vectors (``(d, g, s, b)`` for BSIM4). Backward Euler and variable-step BDF2 are
     supported. BSIM internal drain/source resistance nodes are reduced by the
     native kernel at each Newton point; their poles are therefore treated
     quasi-statically while all external terminal charge is integrated.
@@ -593,7 +601,7 @@ def transient_native_bsim4(
 
     n_aug = plan.n_aug
     if V0 is None:
-        from .rust_transient import solve_bsim4_dc_rust
+        from .rust_transient import solve_native_dc
 
         rail_span = max(
             (abs(float(value)) for value in bias.values()),
@@ -610,7 +618,7 @@ def transient_native_bsim4(
         # read their waveform's first sample too: the start plan is compiled
         # with the transient's own input mapping and solved at u(t0), so the
         # first step does not begin with a jump from the bias rail value.
-        V0 = solve_bsim4_dc_rust(
+        V0 = solve_native_dc(
             CompiledTopology(topo, bias, input_keys=input_keys,
                              node_inputs=node_inputs, transient_inputs=True,
                              dc_input_values={
@@ -638,7 +646,7 @@ def transient_native_bsim4(
             )
             if ac is None:
                 raise RuntimeError(
-                    "native BSIM4 transient could not find a DC initial point")
+                    "native transient could not find a DC initial point")
             V0 = np.asarray(
                 [ac["dc_op"][name] for name in topo.solved], dtype=float)
     else:
@@ -670,7 +678,7 @@ def transient_native_bsim4(
     nnear = 0
     failed_residuals = []
     near_residuals = []
-    from .rust_transient import solve_bsim4_rust
+    from .rust_transient import solve_native_transient
 
     (
         solved_times,
@@ -681,7 +689,7 @@ def transient_native_bsim4(
         first_fail,
         native_profile,
         recording,
-    ) = solve_bsim4_rust(
+    ) = solve_native_transient(
         plan,
         devices,
         V0,
@@ -707,7 +715,7 @@ def transient_native_bsim4(
         input_matrix = solved_inputs
         requested_t = solved_times
         requested_index = np.arange(len(solved_times))
-    result = assemble_native_bsim4_result(
+    result = assemble_native_result(
         plan=plan,
         devices=devices,
         topo=topo,
@@ -733,3 +741,9 @@ def transient_native_bsim4(
         near_residuals=near_residuals,
     )
     return result
+
+
+# Deprecated aliases from when the engine was BSIM4-only; kept so external
+# callers keep working. New code uses the generic names.
+transient_native_bsim4 = transient_native
+assemble_native_bsim4_result = assemble_native_result

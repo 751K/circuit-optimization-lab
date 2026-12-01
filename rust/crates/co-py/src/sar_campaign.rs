@@ -25,12 +25,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use co_bsim4::CoBsim4;
-use co_core::bsim_transient::{self, Options};
 use co_core::campaign::{
     BatchConfig, BatchProgress, CandidateEvaluator, CandidateOutcome, evaluate_batch,
 };
 use co_core::sar::{ClockConfig, ExpandedGrid, Role, SarConfig};
 use co_core::transient;
+use co_core::transient_engine::{self, Options};
 
 use crate::convert::{
     TermRecord, core_error, optional_field, optional_index, required, rows_into_array2, term,
@@ -49,7 +49,7 @@ struct DeviceCard {
 /// Immutable SAR conversion template shared by every trial of a batch.
 pub struct SarTemplate {
     circuit: transient::Problem,
-    devices: Vec<bsim_transient::Device<4>>,
+    devices: Vec<transient_engine::Device<4>>,
     cards: Vec<DeviceCard>,
     config: SarConfig,
     v0: Vec<f64>,
@@ -78,7 +78,7 @@ impl Drop for HandleGuard {
     }
 }
 
-/// `bsim_transient::Evaluator` owning one trial's native handles (built once and
+/// `transient_engine::Evaluator` owning one trial's native handles (built once and
 /// reused across the trial's conversions — `eval_vp` recomputes from terminals
 /// and resets its per-handle scratch, so reuse is bit-identical to a fresh
 /// handle). Created, used, and dropped on one worker thread.
@@ -104,13 +104,13 @@ impl GuardEvaluator {
     }
 }
 
-impl bsim_transient::Evaluator<4> for GuardEvaluator {
+impl transient_engine::Evaluator<4> for GuardEvaluator {
     fn evaluate(
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation<4>> {
-        <RustBsimEvaluator as bsim_transient::Evaluator<4>>::evaluate(
+    ) -> Option<transient_engine::Evaluation<4>> {
+        <RustBsimEvaluator as transient_engine::Evaluator<4>>::evaluate(
             &mut self.evaluator,
             index,
             terminals,
@@ -121,9 +121,9 @@ impl bsim_transient::Evaluator<4> for GuardEvaluator {
         &mut self,
         indices: &[usize],
         terminals: &[[f64; 4]],
-        evaluations: &mut [bsim_transient::Evaluation<4>],
-    ) -> bsim_transient::BatchStatus {
-        <RustBsimEvaluator as bsim_transient::Evaluator<4>>::evaluate_batch(
+        evaluations: &mut [transient_engine::Evaluation<4>],
+    ) -> transient_engine::BatchStatus {
+        <RustBsimEvaluator as transient_engine::Evaluator<4>>::evaluate_batch(
             &mut self.evaluator,
             indices,
             terminals,
@@ -247,7 +247,7 @@ impl CandidateEvaluator for SarEvaluator<'_> {
                 &t.grid,
                 vin,
                 false,
-                &co_core::bsim_transient::RecordSpec::default(),
+                &co_core::transient_engine::RecordSpec::default(),
             )
             .ok_or_else(|| format!("trial {index}: SAR conversion failed to converge"))?;
             codes.push(conversion.code as i64);
@@ -262,7 +262,7 @@ struct SarTrajectoryEvaluator {
     ranges: Vec<core::ops::Range<usize>>,
     outer_parallel: bool,
     /// `Some` records each conversion's trajectory with these recorders.
-    record: Option<co_core::bsim_transient::RecordSpec>,
+    record: Option<co_core::transient_engine::RecordSpec>,
 }
 
 fn balanced_ranges(item_count: usize, requested_workers: usize) -> Vec<core::ops::Range<usize>> {
@@ -308,7 +308,7 @@ impl CandidateEvaluator for SarTrajectoryEvaluator {
                     self.record.is_some(),
                     self.record
                         .as_ref()
-                        .unwrap_or(&co_core::bsim_transient::RecordSpec::default()),
+                        .unwrap_or(&co_core::transient_engine::RecordSpec::default()),
                 )
                 .ok_or_else(|| format!("SAR conversion {vin_index} failed to converge"))
             })
@@ -320,7 +320,7 @@ fn evaluate_trial_conversions(
     template: Arc<SarTemplate>,
     trial: SarTrial,
     workers: usize,
-    record: Option<co_core::bsim_transient::RecordSpec>,
+    record: Option<co_core::transient_engine::RecordSpec>,
 ) -> Result<Vec<co_core::sar::Conversion>, String> {
     if trial.delvto.len() != template.cards.len() {
         return Err(format!(
@@ -422,7 +422,7 @@ impl PyCompiledSarConversion {
 
     /// Exact Gear2/BE coefficients used on the expanded integration grid.
     fn integration_coefficients(&self) -> PyResult<Vec<Vec<f64>>> {
-        bsim_transient::fixed_grid_integration_coefficients(
+        transient_engine::fixed_grid_integration_coefficients(
             &self.template.grid.times,
             self.template.config.newton.gear2,
         )
@@ -467,7 +467,7 @@ impl PyCompiledSarConversion {
                     &template.grid,
                     template.vins[vin_index],
                     false,
-                    &co_core::bsim_transient::RecordSpec::default(),
+                    &co_core::transient_engine::RecordSpec::default(),
                 )
                 .ok_or_else(|| format!("SAR conversion {vin_index} failed to converge"))
             })
@@ -477,8 +477,8 @@ impl PyCompiledSarConversion {
         result.set_item("code", conversion.code)?;
         result.set_item("grid_points", self.template.grid.times.len())?;
         result.set_item("newton_iterations", profile.newton_iterations)?;
-        result.set_item("bsim_evaluations", profile.bsim_evaluations)?;
-        result.set_item("bsim_batches", profile.bsim_batches)?;
+        result.set_item("bsim_evaluations", profile.device_evaluations)?;
+        result.set_item("bsim_batches", profile.device_batches)?;
         result.set_item("gear2_predictor_steps", profile.gear2_predictor_steps)?;
         result.set_item("failed_steps", profile.failed_steps)?;
         Ok(result)
@@ -659,7 +659,7 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
                 "each SAR BSIM device needs four terms and four rows",
             ));
         }
-        devices.push(bsim_transient::Device {
+        devices.push(transient_engine::Device {
             terms: [
                 term(terms[0]),
                 term(terms[1]),
@@ -778,7 +778,7 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
     let zero_waveform = vec![0.0; config.roles.len() * grid.times.len()];
     let waveforms = transient::Waveforms::new(&zero_waveform, config.roles.len(), grid.times.len())
         .ok_or_else(|| PyValueError::new_err("invalid SAR waveform shape"))?;
-    bsim_transient::validate_fixed_grid_input(&circuit, &devices, &v0, &grid.times, waveforms)
+    transient_engine::validate_fixed_grid_input(&circuit, &devices, &v0, &grid.times, waveforms)
         .map_err(core_error)?;
 
     Ok(SarTemplate {

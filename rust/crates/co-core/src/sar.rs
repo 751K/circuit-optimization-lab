@@ -14,7 +14,7 @@
 //!     original interval is subdivided to at most `max_step`, waveforms are
 //!     re-interpolated onto the expanded grid, and the solved trajectory is
 //!     down-sampled back to the original grid before the comparator read.
-//!   * the transient itself is `bsim_transient::solve_fixed_grid` — the same
+//!   * the transient itself is `transient_engine::solve_fixed_grid` — the same
 //!     kernel the Python rust-engine path calls through `DeviceTransientProblem`.
 //!   * the comparator decision reads `np.interp(decision_time, tgrid, vout)` and
 //!     applies the `high_means_clear` polarity, exactly as `run_sar_conversion`.
@@ -23,8 +23,8 @@
 //! codes bit-for-bit (the waveform/trajectory parity is `<= 1e-12`; a decision
 //! only differs if a comparator sample sits within that band of the threshold).
 
-use crate::bsim_transient::{self, Device, Evaluator, Options};
 use crate::transient::{Problem as CircuitProblem, Waveforms};
+use crate::transient_engine::{self, Device, Evaluator, Options};
 
 const STEP_RATIO_RTOL: f64 = 1e-12;
 
@@ -92,7 +92,7 @@ pub struct SarConfig {
     /// One entry per marshalled input row, aligned with the circuit's
     /// `input_index` wiring.
     pub roles: Vec<Role>,
-    /// Newton/integration controls for `bsim_transient::solve_fixed_grid`.
+    /// Newton/integration controls for `transient_engine::solve_fixed_grid`.
     pub newton: Options,
 }
 
@@ -341,7 +341,7 @@ pub struct Conversion {
     pub code: u64,
     pub bits: Vec<i32>,
     pub trajectory: Option<Trajectory>,
-    pub profile: bsim_transient::Profile,
+    pub profile: transient_engine::Profile,
 }
 
 /// Full accepted trajectory of a closed-loop conversion.
@@ -354,9 +354,9 @@ pub struct Trajectory {
     /// Row-major input waveforms: `n_roles * expanded_grid_len`.
     pub inputs: Vec<f64>,
     pub states: Vec<Vec<f64>>,
-    /// The recorders the caller's [`bsim_transient::RecordSpec`] asked for,
+    /// The recorders the caller's [`transient_engine::RecordSpec`] asked for,
     /// one row per expanded-grid sample.
-    pub recording: bsim_transient::Recording,
+    pub recording: transient_engine::Recording,
     pub failures: usize,
     pub first_failure: Option<usize>,
 }
@@ -408,7 +408,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
     grid: &ExpandedGrid,
     vin: f64,
     record_trajectory: bool,
-    record: &bsim_transient::RecordSpec,
+    record: &transient_engine::RecordSpec,
 ) -> Option<Conversion> {
     let n_bits = cfg.n_bits;
     let n_rows = cfg.roles.len();
@@ -430,16 +430,16 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
     let options = cfg.newton;
     let mut states = vec![vec![0.0; circuit.size]; exp_n];
     states[0].copy_from_slice(v0);
-    let mut workspace = bsim_transient::FixedGridWorkspace::new(circuit, devices);
+    let mut workspace = transient_engine::FixedGridWorkspace::new(circuit, devices);
     // Only a recorded trajectory records; re-solved samples around each
     // decision overwrite their rows.
     if record_trajectory {
         if record.validate(devices.len(), N, n_rows).is_err() {
             return None;
         }
-        workspace.recording = bsim_transient::Recording::new(record, circuit, devices, exp_n);
+        workspace.recording = transient_engine::Recording::new(record, circuit, devices, exp_n);
     }
-    let mut profile = bsim_transient::Profile::default();
+    let mut profile = transient_engine::Profile::default();
 
     // Sample 0 of the first trial's stimulus. Every trial agrees there, so the
     // initial evaluation is shared by the whole conversion.
@@ -458,7 +458,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
         render_row(row, &decisions, 0, &mut flat);
     }
     let initial_inputs = Waveforms::new(&flat, n_rows, exp_n)?.sample(0)?;
-    let mut carry = bsim_transient::begin_fixed_grid(
+    let mut carry = transient_engine::begin_fixed_grid(
         circuit,
         devices,
         evaluator,
@@ -497,7 +497,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
         // the integrator state there: the steps beyond it are solved against a
         // stimulus this bit's decision is about to invalidate.
         if resume_at > solved_upto
-            && !bsim_transient::advance_fixed_grid(
+            && !transient_engine::advance_fixed_grid(
                 circuit,
                 devices,
                 evaluator,
@@ -519,7 +519,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
         if needs_upper {
             let upper = grid.requested_index[lower + 1];
             if upper > resume_at
-                && !bsim_transient::advance_fixed_grid(
+                && !transient_engine::advance_fixed_grid(
                     circuit,
                     devices,
                     evaluator,
@@ -556,7 +556,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
             // rolling back only the host state would leave the next step reading
             // a different warm start — a ULP the latch turns into a flipped bit.
             let inputs_at_resume = waveforms.sample(resume_at)?;
-            if !bsim_transient::resync_evaluator(
+            if !transient_engine::resync_evaluator(
                 devices,
                 evaluator,
                 &mut workspace,
@@ -586,7 +586,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
         }
         let waveforms = Waveforms::new(&flat, n_rows, exp_n)?;
         if solved_upto + 1 < exp_n
-            && !bsim_transient::advance_fixed_grid(
+            && !transient_engine::advance_fixed_grid(
                 circuit,
                 devices,
                 evaluator,
@@ -607,7 +607,7 @@ pub fn run_conversion<const N: usize, E: Evaluator<N>>(
             states,
             recording: {
                 let mut recording = std::mem::take(&mut workspace.recording);
-                bsim_transient::Recorder::finish(&mut recording, exp_n);
+                transient_engine::Recorder::finish(&mut recording, exp_n);
                 recording
             },
             failures: carry.failures(),

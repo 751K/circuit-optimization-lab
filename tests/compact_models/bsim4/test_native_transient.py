@@ -118,7 +118,7 @@ def test_fixed_grid_wrapper_returns_native_integration_coefficients(monkeypatch)
     wrapper = SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=FakeLease)
     plan = SimpleNamespace(devices=[SimpleNamespace(name="M1")])
 
-    result = rust_transient.solve_bsim4_rust(
+    result = rust_transient.solve_native_transient(
         plan,
         {"M1": wrapper},
         np.asarray([0.0]),
@@ -183,7 +183,7 @@ def test_adaptive_wrapper_passes_final_load_tolerance(monkeypatch):
         h0=None,
     )
 
-    result = rust_transient.solve_bsim4_rust(
+    result = rust_transient.solve_native_transient(
         plan,
         {"M1": wrapper},
         np.asarray([0.0]),
@@ -231,7 +231,7 @@ def test_wrapper_releases_partial_handle_batch_if_leasing_fails():
     )
 
     with pytest.raises(RuntimeError, match="lease failed"):
-        rust_transient.solve_bsim4_rust(
+        rust_transient.solve_native_transient(
             plan,
             {"M1": good, "M2": bad},
             np.asarray([0.0]),
@@ -285,7 +285,7 @@ def test_fast_dc_tries_valid_guesses_and_releases_handles(monkeypatch):
         "M1": SimpleNamespace(TRANSIENT_BACKEND="bsim4_native", lease_native_solver_handle=Lease),
     }
 
-    result = rust_transient.solve_bsim4_dc_rust(
+    result = rust_transient.solve_native_dc(
         plan,
         devices,
         [
@@ -302,10 +302,10 @@ def test_fast_dc_tries_valid_guesses_and_releases_handles(monkeypatch):
 
 @pytest.mark.parametrize("value", [-1.0, 1.1e-12, np.inf, np.nan])
 def test_final_load_tolerance_rejects_unsafe_values(value):
-    from circuitopt.compact_models.bsim4.transient import transient_native_bsim4
+    from circuitopt.compact_models.bsim4.transient import transient_native
 
     with pytest.raises(ValueError, match=r"within \[0, 1e-12\] V"):
-        transient_native_bsim4(
+        transient_native(
             {},
             {},
             np.asarray([0.0, 1.0]),
@@ -316,10 +316,10 @@ def test_final_load_tolerance_rejects_unsafe_values(value):
 
 @pytest.mark.parametrize("value", [-1.0, 1.1e-8, np.inf, np.nan])
 def test_model_bypass_tolerance_rejects_unsafe_values(value):
-    from circuitopt.compact_models.bsim4.transient import transient_native_bsim4
+    from circuitopt.compact_models.bsim4.transient import transient_native
 
     with pytest.raises(ValueError, match=r"within \[0, newton_vtol\] V"):
-        transient_native_bsim4(
+        transient_native(
             {},
             {},
             np.asarray([0.0, 1.0]),
@@ -331,10 +331,10 @@ def test_model_bypass_tolerance_rejects_unsafe_values(value):
 
 @pytest.mark.parametrize("value", [-1.0, 1.5, np.inf, np.nan])
 def test_newton_error_fraction_rejects_unsafe_values(value):
-    from circuitopt.compact_models.bsim4.transient import transient_native_bsim4
+    from circuitopt.compact_models.bsim4.transient import transient_native
 
     with pytest.raises(ValueError, match=r"within \[0, 1\]"):
-        transient_native_bsim4(
+        transient_native(
             {},
             {},
             np.asarray([0.0, 1.0]),
@@ -348,10 +348,10 @@ def test_newton_error_fraction_rejects_unsafe_values(value):
 def test_newton_error_fraction_needs_the_adaptive_controller():
     # The fraction is a share of the per-node step-error budget, and only the
     # adaptive controller has one. A fixed grid would silently ignore it.
-    from circuitopt.compact_models.bsim4.transient import transient_native_bsim4
+    from circuitopt.compact_models.bsim4.transient import transient_native
 
     with pytest.raises(ValueError, match="adaptive step controller"):
-        transient_native_bsim4(
+        transient_native(
             {},
             {},
             np.asarray([0.0, 1.0]),

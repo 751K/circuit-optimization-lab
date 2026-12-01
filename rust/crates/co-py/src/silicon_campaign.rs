@@ -1,7 +1,7 @@
 //! Generic-topology silicon (BSIM4) campaign evaluator — rewrite step R5-C.
 //!
 //! Composes `co_pdk::CompiledPdk` numeric cards, `co_bsim4` device handles,
-//! `co_core::bsim_transient::solve_dc`, and the complex `lti` MNA into the
+//! `co_core::transient_engine::solve_dc`, and the complex `lti` MNA into the
 //! per-candidate device-build -> DC -> AC -> noise pipeline for the
 //! freepdk45 / sky130 / tsmc28 families, driven by `co_core::campaign`.
 //! `SiliconPrepared` splits that pipeline after forward AC so survivor-only
@@ -16,7 +16,7 @@
 //!   multiply the model's `u0`; error when `u0` is absent).
 //! * handle build: `co_bsim4::create(polarity, temp_K)` + `set_model*` +
 //!   `set_instance*` + `setup` (the `_NativeDevice.__init__` sequence).
-//! * DC: `bsim_transient::solve_dc` — the same kernel the Python rust-engine
+//! * DC: `transient_engine::solve_dc` — the same kernel the Python rust-engine
 //!   path calls through `DeviceTransientProblem.solve_dc`.
 //! * small-signal: one `eval_vp` per device at the operating point; the raw
 //!   4x4 conductance/capacitance are the `get_terminal_linearization` output
@@ -39,7 +39,7 @@ use co_bsim4::CoBsim4;
 use co_core::campaign::{
     CandidateEvaluator, CandidateOutcome, band_rms, bw_from_gain, unity_gain_freq,
 };
-use co_core::{bsim_transient, lti, mna, transient};
+use co_core::{lti, mna, transient, transient_engine};
 use co_pdk::CompiledPdk as PdkCompiled;
 
 use crate::campaign::{campaign_bias_schema, parse_campaign_bias};
@@ -92,7 +92,7 @@ pub struct SiliconTemplate {
     /// True for TSMC28: apply the `mulu0 -> u0` fold when building cards.
     pub fold_mulu0: bool,
     pub circuit: transient::Problem,
-    pub dc_devices: Vec<bsim_transient::Device<4>>,
+    pub dc_devices: Vec<transient_engine::Device<4>>,
     pub devices: Vec<DeviceStatic>,
     /// LTI element base: everything except the per-candidate dense devices.
     pub lti_base: lti::Problem,
@@ -106,7 +106,7 @@ pub struct SiliconTemplate {
     pub band_lo: f64,
     pub band_hi: f64,
     pub dc_guesses: Vec<Vec<f64>>,
-    pub dc_options: bsim_transient::DcOptions,
+    pub dc_options: transient_engine::DcOptions,
     pub latch_nodes: Option<(usize, usize)>,
 }
 
@@ -261,14 +261,14 @@ struct GuardEvaluator<'a> {
     handles: &'a [HandleGuard],
 }
 
-impl bsim_transient::Evaluator<4> for GuardEvaluator<'_> {
+impl transient_engine::Evaluator<4> for GuardEvaluator<'_> {
     fn evaluate(
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation<4>> {
+    ) -> Option<transient_engine::Evaluation<4>> {
         let handle = self.handles.get(index)?.0;
-        let mut evaluation = bsim_transient::Evaluation::<4>::default();
+        let mut evaluation = transient_engine::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp(
                 handle,
@@ -289,9 +289,9 @@ impl bsim_transient::Evaluator<4> for GuardEvaluator<'_> {
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation<4>> {
+    ) -> Option<transient_engine::Evaluation<4>> {
         let handle = self.handles.get(index)?.0;
-        let mut evaluation = bsim_transient::Evaluation::<4>::default();
+        let mut evaluation = transient_engine::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp_dc(
                 handle,
@@ -415,14 +415,14 @@ fn solve_dc(
     }
     let starts: Vec<Vec<f64>> = guesses.iter().map(|guess| guess.to_vec()).collect();
     let mut evaluator = GuardEvaluator { handles };
-    let found = bsim_transient::solve_dc_homotopy(
+    let found = transient_engine::solve_dc_homotopy(
         &template.circuit,
         &template.dc_devices,
         &mut evaluator,
         &starts,
         &cand.bias,
         template.dc_options,
-        bsim_transient::Homotopy {
+        transient_engine::Homotopy {
             gmin_stepping: true,
             source_stepping: true,
         },
@@ -444,7 +444,7 @@ fn evaluate_devices_at_op(
     handles: &[HandleGuard],
     dc_op: &[f64],
     index: usize,
-) -> Result<Vec<bsim_transient::Evaluation<4>>, String> {
+) -> Result<Vec<transient_engine::Evaluation<4>>, String> {
     let mut evaluations = Vec::with_capacity(template.devices.len());
     for (slot, (stat, handle)) in template.devices.iter().zip(handles).enumerate() {
         let dc_terms = &template.dc_devices[slot].terms;
@@ -456,7 +456,7 @@ fn evaluate_devices_at_op(
         let vd = resolve(&dc_terms[0], "drain")?;
         let vg = resolve(&dc_terms[1], "gate")?;
         let vs = resolve(&dc_terms[2], "source")?;
-        let mut evaluation = bsim_transient::Evaluation::<4>::default();
+        let mut evaluation = transient_engine::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp(
                 handle.0,
@@ -808,7 +808,7 @@ pub(crate) fn build_silicon_template(
                 "each silicon DC device needs four terms and four rows",
             ));
         }
-        dc_devices.push(bsim_transient::Device {
+        dc_devices.push(transient_engine::Device {
             terms: [
                 term(terms[0]),
                 term(terms[1]),
@@ -1009,7 +1009,7 @@ pub(crate) fn build_silicon_template(
         band_lo: band[0],
         band_hi: band[1],
         dc_guesses: required(spec, "dc_guesses")?,
-        dc_options: bsim_transient::DcOptions {
+        dc_options: transient_engine::DcOptions {
             max_iterations: dc_opts[0] as usize,
             reltol,
             vabstol,

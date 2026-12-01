@@ -1,7 +1,7 @@
 //! AFE OTFT campaign evaluator (rewrite step R5-C).
 //!
 //! Composes the Verilog-A OTFT (`otft_va`), the shared engine's DC solve
-//! (`bsim_transient::solve_dc`, internal nodes included), and the complex `lti`
+//! (`transient_engine::solve_dc`, internal nodes included), and the complex `lti`
 //! MNA into a single per-candidate device-build -> DC -> AC -> noise pipeline,
 //! driven by the device-agnostic [`crate::campaign`] engine. Every metric
 //! mirrors the Python scalar path (`ac_solver.ac_solve` /
@@ -13,11 +13,11 @@
 //! makes it the reference vertical for parity. Silicon PDK families plug the
 //! same engine in from `co-py` where the BSIM4 host is available.
 
-use crate::bsim_transient::{
-    DcOptions, Device, Homotopy, SettleOptions, settle_internal_unknowns, solve_dc_homotopy,
-};
 use crate::campaign::{
     CandidateEvaluator, CandidateOutcome, band_rms, bw_from_gain, unity_gain_freq,
+};
+use crate::transient_engine::{
+    DcOptions, Device, Homotopy, SettleOptions, settle_internal_unknowns, solve_dc_homotopy,
 };
 use crate::{lti, mna, otft, otft_va, transient};
 

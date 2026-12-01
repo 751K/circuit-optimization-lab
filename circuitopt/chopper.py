@@ -41,13 +41,12 @@ import numpy as np
 
 from .ac_solver import bw_from_gain, ac_solve
 from .dc_solver import is_afe_topology
-from .device_factory import dev_corner, dev_nf
 from .adaptive_config import resolve_adaptive_config
-from .device_model import create_device, get_default_model_type
 from .noise_solver import band_rms, noise_analysis
 from .pac_solver import pac_solve
 from .pnoise_solver import pnoise_solve
 from .pss_solver import pss_solve
+from .run_contract import ModelEvaluationError
 from .topology import AFE_TOPO, Topology
 from .transient_solver import transient
 
@@ -784,13 +783,6 @@ def pmos_chopper_analysis(sizes, bias, freqs, *, switch_size=(20000.0, 80.0),
     }
 
 
-def _node_bias_value(topo, bias, dc, node):
-    if node in dc:
-        return dc[node]
-    ref = topo.rails[node]
-    return bias[ref] if isinstance(ref, str) else float(ref)
-
-
 def _clock_positive_slew_current_shape(tgrid, clock):
     tgrid = np.asarray(tgrid, float)
     clock = np.asarray(clock, float)
@@ -920,7 +912,10 @@ def _charge_injection_sources(build, all_sizes, all_nf, bias, tgrid, clk_a, clk_
         raise ValueError("source_split must be in [0, 1]")
 
     topo = build.topology
-    phase_dc = {}
+    # The engine's own device state in each clock phase: a switch's channel
+    # charge is read off the device the analyses solve, at the phase where
+    # it conducts.
+    phase_engine = {}
     for phase in ("A", "B"):
         pbias = pmos_chopper_phase_bias(bias, phase)
         seed = _pmos_chopper_auto_seed(
@@ -928,10 +923,8 @@ def _charge_injection_sources(build, all_sizes, all_nf, bias, tgrid, clk_a, clk_
             base_topo=AFE_TOPO)
         ac = ac_solve(all_sizes, pbias, np.array([1.0]), topo=topo,
                       nf=all_nf, corner=corner, x0_guess=seed)
-        if ac is None:
-            phase_dc[phase] = None
-        else:
-            phase_dc[phase] = ac["dc_op"]
+        phase_engine[phase] = (
+            None if ac is None else getattr(ac, "_engine_small_signal", None))
 
     clock_by_node = {build.clock_nodes[0]: clk_a, build.clock_nodes[1]: clk_b}
     phase_by_clock = {build.clock_nodes[0]: "A", build.clock_nodes[1]: "B"}
@@ -942,17 +935,22 @@ def _charge_injection_sources(build, all_sizes, all_nf, bias, tgrid, clk_a, clk_
     for name in build.switch_names:
         drain, gate, source = devices[name]
         phase = phase_by_clock[gate]
-        dc = phase_dc[phase]
-        if dc is None:
+        engine = phase_engine[phase]
+        if engine is None:
             continue
-        pbias = pmos_chopper_phase_bias(bias, phase)
-        Vs = _node_bias_value(topo, pbias, dc, source)
-        Vd = _node_bias_value(topo, pbias, dc, drain)
-        Vg_on = pbias["CLK_A"] if phase == "A" else pbias["CLK_B"]
-        dev = create_device(get_default_model_type(),
-            W=all_sizes[name][0], L=all_sizes[name][1],
-            NF=dev_nf(all_nf, name), **dev_corner(corner, name))
-        qch = float(charge_scale) * dev.estimate_channel_charge(Vs, Vd, Vg_on)
+        if name not in engine.index or engine.values is None:
+            raise ModelEvaluationError(
+                name, "switch channel-charge evaluation",
+                RuntimeError("the switch is not carried by the device engine"))
+        clock = clock_by_node[gate]
+        vg_on = engine.values[engine.index[name], 1]
+        lo, hi = float(np.min(clock)), float(np.max(clock))
+        vg_off = hi if abs(hi - vg_on) >= abs(lo - vg_on) else lo
+        try:
+            qch = float(charge_scale) * engine.channel_charge(name, vg_off)
+        except Exception as exc:
+            raise ModelEvaluationError(
+                name, "switch channel-charge evaluation", exc) from exc
         if qch <= 0.0:
             continue
         slew = _clock_positive_slew_current_shape(tgrid, clock_by_node[gate])
@@ -977,7 +975,7 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
                            clock_phase_offset=0.25,
                            switch_size=(20000.0, 80.0), switch_nf=1, nf=None,
                            corner=None,
-                           V0=None, charge_injection=True,
+                           V0=None, charge_injection=False,
                            charge_scale=1.0, charge_source_split=0.5,
                            refine_edges=True, edge_points=9,
                            transient_max_step=None,
@@ -988,9 +986,14 @@ def pmos_chopper_transient(sizes, bias, tgrid, f_chop, *, input_diff=0.0,
                            split_input_pair=False, integration_method="be"):
     """Transient of the eight-PMOS chopper with finite-edge clocks.
 
-    Clock feedthrough is produced by the PMOS model's own Cgss/Cgdd displacement
-    currents. Optional charge injection adds turn-off current pulses derived from
-    the PDK capacitance equations and the switch on-state operating point.
+    Clock feedthrough and charge injection are produced by the device's own
+    charge: the engine integrates each switch's ``C(V)*ddt(V)`` through every
+    clock edge, as Spectre does. ``charge_injection=True`` adds lumped
+    turn-off current pulses carrying each switch's channel charge (read from
+    the device engine, see
+    :meth:`circuitopt._rust_lti.EngineSmallSignal.channel_charge`) on top of
+    that -- it counts the same charge twice and is kept only to compare
+    against a hand estimate; it is off by default.
     """
     requested_tgrid = np.asarray(tgrid, float)
     if len(requested_tgrid) < 2:
@@ -1128,7 +1131,7 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
                      pulse_time_shift=None,
                      switch_size=(20000.0, 80.0), switch_nf=1, nf=None,
                      corner=None,
-                     V0=None, charge_injection=True, charge_scale=1.0,
+                     V0=None, charge_injection=False, charge_scale=1.0,
                      charge_source_split=0.5, refine_edges=True, edge_points=9,
                      tgrid=None, n_points=161,
                      tstab_periods=1, max_shooting_iters=8,
@@ -1154,10 +1157,12 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
     non-conservative operator Cadence integrates), so the commutation
     feedthrough on the high-Z internal nodes follows Spectre.
 
-    ``adaptive=True`` is rejected on the chopper wrapper: the LTE step controller
-    currently collapses the step to ~0 at hard switch edges, producing a one-point
-    orbit and invalid PAC/PNoise. Use the validated fixed edge-refined grid until
-    chopper-specific adaptive stepping is implemented.
+    ``adaptive=True`` is rejected on the chopper wrapper because an adaptive
+    chopper orbit has not been validated end to end (PSS, PAC and PNoise against
+    Cadence); use the validated fixed edge-refined grid. (An earlier note that
+    the LTE controller collapses the step to ~0 at the switch edges is stale:
+    an adaptive chopper transient runs cleanly, 397 steps per period at
+    reltol 1e-4.)
     """
     adaptive_config = resolve_adaptive_config(
         adaptive_config,
@@ -1331,15 +1336,18 @@ def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
                      compute_condition=None, lti_fast_path=True,
                      analytic=True, n_period_samples=384, max_sideband=64,
                      time_domain=True, td_integration="gear2",
-                     td_n_period_samples=768,
+                     td_n_period_samples=768, discrete=True,
                      profile=False, debug=False):
     """PSS-assisted small-signal PAC for the PMOS chopper.
 
     Builds the chopper PSS orbit when needed, then delegates to
-    :func:`circuitopt.pac_solver.pac_solve`. By default this uses the time-domain
-    shooting PAC kernel, which keeps the PMOS_TFT internal gate1 small-signal
-    states and avoids HB sideband truncation. Set ``time_domain=False`` to use
-    the analytic-adjoint HB conversion matrix as an explicit comparison path, or
+    :func:`circuitopt.pac_solver.pac_solve`. By default (``discrete=True``)
+    PAC is solved on the engine's own discretization of the orbit -- its steps
+    and integration rows, the OTFT internal states included -- with no
+    resampling and no sideband truncation. ``discrete=False`` selects the
+    resampled kernels for comparison: the uniform-grid time-domain shooting
+    PAC (``time_domain=True``, first order in ``td_n_period_samples``), the
+    analytic-adjoint HB conversion matrix (``time_domain=False``), or
     ``analytic=False`` for the finite-difference shooting kernel.
 
     ``max_sideband`` defaults to 64 here (vs. 10 for smooth orbits) for the
@@ -1379,7 +1387,7 @@ def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
         analytic=analytic, n_period_samples=n_period_samples,
         max_sideband=max_sideband,
         time_domain=time_domain, td_integration=td_integration,
-        td_n_period_samples=td_n_period_samples,
+        td_n_period_samples=td_n_period_samples, discrete=discrete,
         profile=profile, debug=debug,
     )
 
@@ -1387,7 +1395,7 @@ def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
 def pmos_chopper_pnoise(sizes, bias, freqs, f_chop, *, pss_result=None, nf=None,
                         corner=None,
                         max_sideband=32, n_period_samples=384,
-                        time_domain=True,
+                        time_domain=True, discrete=True,
                         band=(0.05, 100.0), gains=None, pac_result=None,
                         noise_devices=None, switch_noise_conductance_gated=True,
                         cache_linearization=True, lti_fast_path=True,
@@ -1400,12 +1408,20 @@ def pmos_chopper_pnoise(sizes, bias, freqs, f_chop, *, pss_result=None, nf=None,
     This wrapper builds the chopper PSS orbit when needed, then delegates the
     periodic-noise conversion to :func:`circuitopt.pnoise_solver.pnoise_solve`.
 
-    The default ``time_domain=True`` uses the sparse Floquet-adjoint PNoise path,
-    which removes the HB adjoint sideband-truncation error seen on the hard
-    chopper. Set ``time_domain=False`` to run the harmonic-balance path as an
-    explicit comparison/fallback. In that mode ``max_sideband`` defaults to 32
-    because the local HB noise-conversion truncation converges more slowly than
-    Spectre's shooting PNoise for hard switch edges.
+    By default (``discrete=True``) the adjoint is the transpose of the engine's
+    own discretization of the orbit and every noise source enters at each step
+    with its PSD at that step's operating point (no resampling, no cell
+    averaging). ``discrete=False`` selects the resampled paths for comparison:
+    ``time_domain=True`` is the uniform-grid Floquet adjoint on cell-averaged
+    matrices (first order in ``n_period_samples``), ``time_domain=False`` the
+    harmonic-balance path. ``max_sideband`` (32) is the fold's sideband count;
+    for the HB path it also truncates the conversion matrix, which converges
+    more slowly than Spectre's shooting PNoise for hard switch edges.
+
+    The switches are Verilog-A OTFTs on the device engine, so each contributes
+    its own noise statements along the orbit (as in Spectre);
+    ``switch_noise_conductance_gated`` only gates compact-model switches (see
+    :func:`circuitopt.pnoise_solver.pnoise_solve`).
     """
     f_chop = float(f_chop)
     if f_chop <= 0.0:
@@ -1424,18 +1440,18 @@ def pmos_chopper_pnoise(sizes, bias, freqs, f_chop, *, pss_result=None, nf=None,
     if corner is None:
         corner = pss_result.get("corner")
     gds_noise_devices = pss_result.get("switch_names", ())
-    # Input-refer with the chopper's own PAC gain (default time-domain PAC with
-    # PMOS gate1 states). Otherwise pnoise_solve falls back to pac_solve's
+    # Input-refer with the chopper's own PAC gain (same discretization choice
+    # as the noise). Otherwise pnoise_solve falls back to pac_solve's
     # generic HB defaults, which are not tuned for hard-switch chopper gain.
     if gains is None and pac_result is None:
         pac_result = pmos_chopper_pac(
             sizes, bias, freqs, f_chop, pss_result=pss_result, nf=nf,
-            corner=corner)
+            corner=corner, discrete=discrete)
     return pnoise_solve(
         sizes, bias, freqs, pss_result=pss_result, fundamental=f_chop,
         nf=nf, corner=corner, max_sideband=max_sideband,
         n_period_samples=n_period_samples, time_domain=time_domain,
-        band=band, gains=gains, pac_result=pac_result,
+        discrete=discrete, band=band, gains=gains, pac_result=pac_result,
         input_drive={"vip": 0.5, "vin": -0.5},
         noise_devices=noise_devices, gds_noise_devices=gds_noise_devices,
         switch_noise_conductance_gated=switch_noise_conductance_gated,

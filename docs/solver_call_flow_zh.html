@@ -345,8 +345,8 @@ circuitopt_core.LtiProblem(spec)</code></pre>
 <tr><th>模块</th><th>职责</th></tr>
 <tr><td><code>mna.rs</code></td><td>稠密 MNA 原语：端子解析、矩阵结构、部分主元高斯消去。</td></tr>
 <tr><td><code>integrator.rs</code></td><td>积分公式与步长策略的唯一实现处。BDF 族：首步用后向欧拉，其后用变步长 BDF2；步长增长超过阈值时该步退回后向欧拉。BDF3 与 BDF2 之差构成自适应局部误差估计。</td></tr>
-<tr><td><code>transient.rs</code></td><td>OTFT 瞬态印记与电路级 Newton。</td></tr>
-<tr><td><code>bsim_transient.rs</code></td><td>四端紧凑模型的瞬态编排，含固定网格与自适应两条路径。</td></tr>
+<tr><td><code>transient.rs</code></td><td>瞬态引擎求解的电路描述：线性元件、波形、电容积分历史，以及线性元件的 MNA 印记。</td></tr>
+<tr><td><code>transient_engine.rs</code></td><td>器件瞬态引擎（所有器件族共用）：直流、固定网格与自适应两条瞬态路径。</td></tr>
 <tr><td><code>lti.rs</code></td><td>线性时不变 MNA 装配与复频域求解。仅当频点数与矩阵阶数的乘积超过阈值时启用 Rayon。</td></tr>
 <tr><td><code>periodic.rs</code></td><td>周期小信号装配与循环平稳噪声核。</td></tr>
 <tr><td><code>stimulus.rs</code></td><td>两个自适应引擎共用的激励采样：任意时刻插值与斜率断点识别。</td></tr>
@@ -465,14 +465,14 @@ adc.py                            由码流计算 INL / DNL / SNDR / ENOB</code>
             ├─ circuit_from_dict()      → CircuitSpec
             ├─ run_analysis_suite(spec)
             │  └─ transient(...)
-            │     └─ transient_native_bsim4()
+            │     └─ transient_native()
             │        ├─ CompiledTopology(...)         §5
             │        ├─ build_devices(...)            §7
-            │        ├─ solve_bsim4_dc_rust()         求瞬态起点，见下
-            │        └─ solve_bsim4_rust()
+            │        ├─ solve_native_dc()             求瞬态起点，见下
+            │        └─ solve_native_transient()
             │           └─ DeviceTransientProblem.solve_adaptive_gear2()
             │              └─ py.detach()  ── 释放 GIL ──
-            │                 co_core::bsim_transient
+            │                 co_core::transient_engine
             │                 ├─ stimulus  断点识别与插值
             │                 ├─ integrator 首步后向欧拉，其后变步长 BDF2
             │                 ├─ 每步 Newton：
@@ -484,7 +484,7 @@ adc.py                            由码流计算 INL / DNL / SNDR / ENOB</code>
                settling_time / checkpoint_error / saturation /
                phase_margin / noise → 判据 → normalized_margin</code></pre>
 
-<p>其中 <code>solve_bsim4_dc_rust()</code> 一步值得注意。瞬态的起点必须在与瞬态起始时刻完全相同的源配置下求解，即每个由波形驱动的电压源都要钳位在其 <code>u(t₀)</code> 采样值上。早期实现在直流编译时把这类源一律取 0 V，于是 <code>t₀⁺</code> 的第一步把整个源摆幅经耦合电容注入高阻网络。在 MDAC 保持相测试台上，两个 CDAC 底极板从 0 跳变到 VCM，向浮空虚地注入约 1.17 pC/边，输出共模在 5 ns 内上升 0.42 V 并撞轨，表现为两套不同拓扑在全部 45 个 PVT 点的瞬态全部失败，而 golden 语料始终逐位通过。修正方式是 <code>CompiledTopology(..., dc_input_values=...)</code>，实现在 <code>compiled_topology.py</code>。</p>
+<p>其中 <code>solve_native_dc()</code> 一步值得注意。瞬态的起点必须在与瞬态起始时刻完全相同的源配置下求解，即每个由波形驱动的电压源都要钳位在其 <code>u(t₀)</code> 采样值上。早期实现在直流编译时把这类源一律取 0 V，于是 <code>t₀⁺</code> 的第一步把整个源摆幅经耦合电容注入高阻网络。在 MDAC 保持相测试台上，两个 CDAC 底极板从 0 跳变到 VCM，向浮空虚地注入约 1.17 pC/边，输出共模在 5 ns 内上升 0.42 V 并撞轨，表现为两套不同拓扑在全部 45 个 PVT 点的瞬态全部失败，而 golden 语料始终逐位通过。修正方式是 <code>CompiledTopology(..., dc_input_values=...)</code>，实现在 <code>compiled_topology.py</code>。</p>
 
 <h2 id="s15">15 约束与注意事项</h2>
 

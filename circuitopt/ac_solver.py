@@ -399,6 +399,18 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
             for k, (name, *_r) in enumerate(topo.ccvs):
                 branch_currents[name] = float(sol[topo.n + offset + k])
 
+    if (getattr(topo, "require_dc_in_box", False)
+            and not topo.in_voltage_box(nv, bias)
+            and rust_dc_problem is not None and not native_terminal_dc):
+        # The engine carries every device: look for an in-box root of its own
+        # equations from each start, never the topology residual.
+        for start in guesses or topo.dc_guess_vectors(bias):
+            sol = engine_dc(start)
+            if sol is not None and topo.in_voltage_box(topo.node_vals(sol), bias):
+                take_engine_root(sol)
+                break
+        else:
+            return require_retry_result()
     if getattr(topo, "require_dc_in_box", False) and not topo.in_voltage_box(nv, bias):
         sbox = bounded_least_squares_dc(residuals, guesses, topo, bias, tol=dc_tol)
         if sbox is None:
@@ -416,19 +428,6 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
         take_engine_root(sol)
 
     bpts = plan.bias_points(nv)                   # per-device (Vs, Vd, Vg)
-
-    # ── 2. Small-signal params at the true per-device DC op ──
-    ss = {}
-    for name, *_ in topo.devices:
-        try:
-            ss[name] = get_ss_params(
-                sizes[name][0], sizes[name][1], *bpts[name],
-                corner=dev_corner(corner, name), nf=dev_nf(nf, name),
-                dev_inst=_dev_inst[name])
-        except Exception as exc:
-            reraise_invalid(exc)
-            raise ModelEvaluationError(
-                name, "small-signal evaluation", exc) from exc
 
     # ── 3. Build & solve the small-signal MNA (terminals from the topology) ──
     drive = topo.input_drives
@@ -461,6 +460,25 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
             reraise_invalid(exc)
             raise ModelEvaluationError(
                 "circuit", "small-signal evaluation", exc) from exc
+    # ── 2. Small-signal params at the true per-device DC op ──
+    # A device the engine carries reports the engine's own linearization,
+    # reduced onto its terminals (internal unknowns eliminated); a compact
+    # model with its own terminal linearization reports that model.
+    ss = {}
+    for name, *_ in topo.devices:
+        try:
+            if engine is not None and name in engine.index:
+                ss[name] = engine.small_signal_params(name)
+            else:
+                ss[name] = get_ss_params(
+                    sizes[name][0], sizes[name][1], *bpts[name],
+                    corner=dev_corner(corner, name), nf=dev_nf(nf, name),
+                    dev_inst=_dev_inst[name])
+        except Exception as exc:
+            reraise_invalid(exc)
+            raise ModelEvaluationError(
+                name, "small-signal evaluation", exc) from exc
+
     lti_problem = build_lti_problem(
         plan, devs, _dev_inst, bpts, ss, ac_caps, ac_res,
         plan.ac_vccs(ac_drives), ac_drives, engine=engine)
@@ -490,7 +508,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
         topo, bias, nv, _dev_inst, branch_currents,
         terminal_currents=(engine.terminal_currents()
                            if engine is not None else None))
-    region_result = operating_regions(topo, bias, nv, _dev_inst)
+    region_result = operating_regions(topo, bias, nv, _dev_inst, engine=engine)
     result = _AcResult({
         "Av_dc_dB": Av_dc_dB,
         "peak_dB": 20 * np.log10(max(peak, 1e-9)),

@@ -1,10 +1,11 @@
 """Generic PSS-based periodic-noise solver.
 
 This module contains the topology-independent PNoise conversion machinery:
-the harmonic-balance path used as the generic fallback/comparison path and the
-time-domain Floquet adjoint used by the chopper wrapper to avoid HB sideband
-truncation. Wrappers such as the PMOS chopper only provide a PSS orbit, optional
-PAC gains, and device-specific noise policy.
+the default exact-discrete adjoint on the engine's own discretization of the
+orbit (:mod:`circuitopt.periodic_discrete`), and the resampled comparison
+paths -- harmonic balance and the uniform-grid time-domain Floquet adjoint.
+Wrappers such as the PMOS chopper only provide a PSS orbit, optional PAC
+gains, and device-specific noise policy.
 """
 from __future__ import annotations
 
@@ -551,7 +552,8 @@ def _time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental,
     frequency with a rank-``ns`` update instead of refactoring the ``N·ns`` sparse
     matrix per frequency (measured 6.6× faster, bit-identical to ~1e-13).  With
     ``F(γ)=F(γ0)+U·d·Wᵀ`` (``U`` = corner block-row ``N-1``, ``W`` = block-col 0,
-    ``d=-BT[0](1/γ−1/γ0)``)::
+    ``d=-BT[0](1/γ−1/γ0)``, all restricted to the corner's nonzero rows --
+    the states that carry charge -- so the update's rank is theirs, not ns)::
 
         F(γ)⁻¹c = y0 − Z (I + d·M0)⁻¹ d·q,   y0=F(γ0)⁻¹c, Z=F(γ0)⁻¹U,
                                               M0=Z[block0], q=y0[block0]
@@ -571,17 +573,26 @@ def _time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental,
     w = np.asarray(e[K * ns:(K + 1) * ns], dtype=complex)  # baseband block = output weights
     A = Ct / h + Gt; Bm = np.roll(Ct, 1, axis=0) / h
     AT = np.transpose(A, (0, 2, 1)); BT = np.transpose(Bm, (0, 2, 1))
-    rb = np.arange(ns)[:, None].repeat(ns, 1); cb = np.arange(ns)[None, :].repeat(ns, 0)
+    # Each block is stamped on its structural pattern only -- the entries
+    # nonzero at some sample of the period. Explicit zeros would be kept by
+    # ``csc_matrix`` as structural nonzeros, and SuperLU would then fill every
+    # ns x ns block densely (a compact model's internal unknowns make ns large
+    # and the blocks a few percent dense).
+    a_r, a_c = np.nonzero(np.abs(AT).max(axis=0))
+    b_r, b_c = np.nonzero(np.abs(BT).max(axis=0))
     # frequency-independent block-bidiagonal of F^H: diag AT[m], super -BT[m+1].
     ri = []; ci = []; va = []
     for mm in range(N):
-        ri.append((mm * ns + rb).ravel()); ci.append((mm * ns + cb).ravel()); va.append(AT[mm].ravel())
+        ri.append(mm * ns + a_r); ci.append(mm * ns + a_c); va.append(AT[mm][a_r, a_c])
         if mm < N - 1:
-            ri.append((mm * ns + rb).ravel()); ci.append(((mm + 1) * ns + cb).ravel())
-            va.append((-BT[mm + 1]).ravel())
+            ri.append(mm * ns + b_r); ci.append((mm + 1) * ns + b_c)
+            va.append(-BT[mm + 1][b_r, b_c])
     RI = np.concatenate(ri); CI = np.concatenate(ci); VA = np.concatenate(va)
-    crow = ((N - 1) * ns + rb).ravel(); ccol = cb.ravel()      # corner (row N-1, col 0)
+    crow = (N - 1) * ns + b_r; ccol = b_c                    # corner (row N-1, col 0)
     Rall = np.concatenate([RI, crow]); Call = np.concatenate([CI, ccol])
+    # The corner has rank at most its nonzero row count: only states that
+    # carry charge couple one period to the next.
+    corner_rows = np.unique(b_r)
     nb = 2 * K + 1
     freqs = np.asarray(freqs, dtype=float)
     adjs = np.empty((len(freqs), nb * ns), dtype=complex)
@@ -592,7 +603,7 @@ def _time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental,
     def _zeta_direct(wf):
         """Robust reference: build F(γ) and factor it fresh (per-frequency splu)."""
         gamma = np.exp(1j * wf * period)
-        Vall = np.concatenate([VA, (-BT[0] / gamma).ravel()])
+        Vall = np.concatenate([VA, -BT[0][b_r, b_c] / gamma])
         F = _sp.csc_matrix((Vall, (Rall, Call)), shape=(N * ns, N * ns))
         return _spla.splu(F).solve(_rhs(wf)).reshape(N, ns)
 
@@ -610,11 +621,14 @@ def _time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental,
         try:
             ref = len(freqs) // 2
             g0 = np.exp(1j * 2.0 * np.pi * float(freqs[ref]) * period); inv_g0 = 1.0 / g0
-            Vall0 = np.concatenate([VA, (-BT[0] * inv_g0).ravel()])
+            Vall0 = np.concatenate([VA, -BT[0][b_r, b_c] * inv_g0])
             lu = _spla.splu(_sp.csc_matrix((Vall0, (Rall, Call)), shape=(N * ns, N * ns)))
-            U = np.zeros((N * ns, ns), dtype=complex)              # corner block-row N-1 = e_{N-1} ⊗ I
-            U[(N - 1) * ns + np.arange(ns), np.arange(ns)] = 1.0
-            Z = lu.solve(U); M0 = Z[:ns]; Ins = np.eye(ns, dtype=complex)
+            # Corner block-row N-1 restricted to its nonzero rows: the update
+            # U·d·Wᵀ only reaches those rows, so the Woodbury rank is theirs.
+            r = len(corner_rows)
+            U = np.zeros((N * ns, r), dtype=complex)
+            U[(N - 1) * ns + corner_rows, np.arange(r)] = 1.0
+            Z = lu.solve(U); M0 = Z[:ns]; Ins = np.eye(r, dtype=complex)
         except Exception as exc:                                   # pragma: no cover
             diagnostics.note("pnoise.td_woodbury_setup_fail", exc)
             lu = None
@@ -629,7 +643,7 @@ def _time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental,
                 # np.isfinite guard below catches any *real* blow-up and falls back.
                 with np.errstate(all='ignore'):
                     y0 = lu.solve(_rhs(wf))
-                    d = -BT[0] * (1.0 / np.exp(1j * wf * period) - inv_g0)
+                    d = -BT[0][corner_rows] * (1.0 / np.exp(1j * wf * period) - inv_g0)
                     m = np.linalg.solve(Ins + d @ M0, d @ y0[:ns])
                     z = y0 - Z @ m
                 if np.isfinite(z).all():
@@ -646,12 +660,249 @@ def _time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental,
     return adjs
 
 
+def _sample_orbit_noise(devices, dev_inst, all_sizes, all_nf, corner,
+                        gated_noise, n_samples, term_value, engine_noise):
+    """Every device's noise at each of ``n_samples`` orbit samples.
+
+    ``term_value(node, m)`` is a terminal voltage at sample ``m`` and
+    ``engine_noise(name, m)`` the ``(white, 1 Hz flicker)`` drain-source PSD
+    of a device the engine carries. Returns ``(Sth, Sfl, terminal_white,
+    terminal_flicker_factor, terminal_flicker_exponents)``: per-sample scalar
+    PSDs ``(devices, n_samples)`` and, for compact models with a terminal
+    noise matrix, ``(n_samples, 4, 4)`` white matrices and flicker factors.
+    """
+    N = int(n_samples)
+    Sth = np.zeros((len(devices), N))
+    Sfl = np.zeros((len(devices), N))
+    terminal_white = {}
+    terminal_flicker_factor = {}
+    terminal_flicker_exponents = {}
+    for j, (name, _d, _g, _s) in enumerate(devices):
+        if getattr(dev_inst[name], "HAS_TERMINAL_NOISE", False):
+            terminal_white[j] = np.zeros((N, 4, 4), dtype=complex)
+            terminal_flicker_factor[j] = np.zeros((N, 4, 4), dtype=complex)
+            terminal_flicker_exponents[j] = []
+    # Devices whose terminal noise comes straight from the compact model and
+    # which nothing conductance-gates: the whole set is re-biased and read
+    # back one orbit sample per compiled-backend call. Everything else stays
+    # on the scalar loop below.
+    batch_entries = [
+        (j, name, d, g, s) for j, (name, d, g, s) in enumerate(devices)
+        if j in terminal_white and name not in gated_noise
+    ]
+    batched_rows = set()
+    batch = open_orbit_batch(
+        (dev_inst[item[1]] for item in batch_entries), n_samples=N)
+    if batch is not None:
+        try:
+            with batch:
+                white_grid, flicker_grid, exponents = _batched_terminal_noise(
+                    batch, batch_entries, N, term_value)
+        except Exception as exc:
+            # Re-run the set through the scalar adapter instead of guessing:
+            # it names the offending device, which a batch status cannot.
+            # Nothing has been written yet, so the scalar loop below simply
+            # covers every device as if the batch had never been opened.
+            diagnostics.note(
+                "pnoise.terminal_noise_batch_fallback", exc,
+                detail="periodic terminal-noise batch failed; "
+                       "re-evaluating device by device",
+            )
+        else:
+            terminal_white.update(white_grid)
+            terminal_flicker_factor.update(flicker_grid)
+            terminal_flicker_exponents.update(exponents)
+            batched_rows = set(white_grid)
+    for m in range(N):
+        for j, (name, d, g, s) in enumerate(devices):
+            if j in batched_rows:
+                continue
+            Vs = term_value(s, m)
+            Vd = term_value(d, m)
+            Vg = term_value(g, m)
+            if name in gated_noise:
+                # Only the conductance-gated branch reads the small-signal
+                # operating point. Evaluating it for every device would be a
+                # second full compact-model solve per orbit sample whose
+                # result the other two branches discard. Gated devices
+                # are compact models with a terminal noise matrix (see
+                # above), whose own linearization supplies gds.
+                p = get_ss_params(
+                    all_sizes[name][0], all_sizes[name][1], Vs, Vd, Vg,
+                    corner=dev_corner(corner, name), nf=dev_nf(all_nf, name),
+                    dev_inst=dev_inst[name],
+                )
+                S_th = 4.0 * _KB * _TEMP * abs(p["gds"])
+                terminal_white[j][m, 0, 0] = S_th
+                terminal_white[j][m, 2, 2] = S_th
+                terminal_white[j][m, 0, 2] = -S_th
+                terminal_white[j][m, 2, 0] = -S_th
+                continue
+            elif j in terminal_white:
+                try:
+                    noise = dev_inst[name].get_terminal_noise(
+                        Vs, Vd, Vg, frequency=_FLICKER_REFERENCE_HZ)
+                    white = noise.components.get("white")
+                    flicker = noise.components.get("flicker")
+                    if white is not None:
+                        terminal_white[j][m] = 0.5 * (white + white.conj().T)
+                    if flicker is not None:
+                        terminal_flicker_factor[j][m] = (
+                            _psd_matrix_sqrt(flicker))
+                        probe = dev_inst[name].get_terminal_noise(
+                            Vs, Vd, Vg, frequency=_FLICKER_PROBE_HZ
+                        ).components.get("flicker")
+                        exponent = (
+                            float(_flicker_exponent(flicker, probe))
+                            if probe is not None else float("nan")
+                        )
+                        if np.isfinite(exponent):
+                            terminal_flicker_exponents[j].append(exponent)
+                    continue
+                except Exception as exc:
+                    raise ModelEvaluationError(
+                        name, "periodic terminal-noise evaluation", exc
+                    ) from exc
+            else:
+                # The device's own noise statements at the engine's orbit
+                # state (internal nodes included).
+                S_th, S_fl1 = engine_noise(name, m)
+            Sth[j, m] = max(float(S_th), 0.0)
+            Sfl[j, m] = max(float(S_fl1), 0.0)
+    return (Sth, Sfl, terminal_white, terminal_flicker_factor,
+            terminal_flicker_exponents)
+
+
+def _assemble_noise_sources(devices, topo, samples, count, harmonics):
+    """Fold-ready noise sources from per-sample PSDs.
+
+    ``harmonics(values, axis)`` turns the sample axis into Fourier
+    coefficients laid out like an FFT of length ``count``. Thermal noise is
+    white, so its cyclostationary matrix is the Toeplitz of its POWER's
+    harmonics. Flicker is a MODULATED stationary 1/f source i(t)=m(t)*n(t)
+    with the modulation amplitude m(t)=sqrt(PWR(t)); its harmonic matrix is
+    built from the harmonics of m(t), NOT of the power. (FFT(PWR) with a
+    separable 1/sqrt(nu_k nu_l) weight over-counts a strongly-modulated 1/f
+    source by <PWR>/<sqrt(PWR)>^2 -- several-fold for a hard switch whose
+    PWR ∝ Ich(t)^2 spikes during conduction.)
+    """
+    Sth, Sfl, terminal_white, terminal_flicker_factor, exponents_by_row = samples
+    idx = topo.idx
+    Sthf = harmonics(Sth, 1)
+    Mflf = harmonics(np.sqrt(Sfl), 1)
+    sources = []
+    for j, (name, d, g, s) in enumerate(devices):
+        if j in terminal_white:
+            exponents = exponents_by_row[j]
+            flicker_exponent = (
+                float(np.median(exponents)) if exponents else 1.0)
+            sources.append((
+                name,
+                (idx.get(d), idx.get(g), idx.get(s), None),
+                flicker_exponent,
+                harmonics(terminal_white[j], 0),
+                harmonics(terminal_flicker_factor[j], 0),
+            ))
+        else:
+            sources.append((name, idx.get(d), idx.get(s), Sthf[j], Mflf[j]))
+    for name, a, b, R in topo.resistors:
+        sth = np.zeros(count, dtype=complex)
+        sfl = np.zeros(count, dtype=complex)
+        sth[0] = 4.0 * _KB * _TEMP / float(R)
+        sources.append((name, idx.get(a), idx.get(b), sth, sfl))
+    return sources
+
+
+def _discrete_pnoise_setup(all_sizes, all_nf, tbias, pss_result, freqs, K,
+                           fundamental, *, devices, corner, gated_noise,
+                           switch_noise_conductance_gated, rails, node_inputs,
+                           model_types, device_kwargs, cache=True):
+    """Noise sources and sideband adjoints on the engine's own discretization.
+
+    Each source is evaluated at every step of the orbit record (its own PSD
+    at that step's operating point) and its harmonics are the exact
+    quadrature of those samples; the adjoints ``Z_r`` are the transpose of
+    the same discrete operator PAC solves (see
+    :mod:`circuitopt.periodic_discrete`). Returns ``(noise_sources, adjs,
+    cache_hit, meta)`` with ``adjs`` laid out ``[(r+K)*n + node]``, or
+    ``None`` when the discrete path does not apply.
+    """
+    from .periodic_discrete import build_operator, orbit_record
+
+    topo = pss_result["topology"]
+    idx = topo.idx
+    try:
+        record = orbit_record(all_sizes, all_nf, tbias, pss_result,
+                              noise=True, cache=cache)
+    except ValueError as exc:
+        diagnostics.note("pnoise.discrete_record_unavailable", exc)
+        return None
+    if record is None:
+        return None
+    op = build_operator(
+        record, topo, cache=cache,
+        cache_store=pss_result.setdefault("_discrete_operator_cache", {}))
+    if op is None:
+        return None
+    lin = record["lin"]
+    count = 4 * int(K) + 2
+    key = ("pnoise_discrete_sources_v1", id(lin), count, float(fundamental),
+           tuple(sorted(gated_noise)), bool(switch_noise_conductance_gated))
+    store = pss_result.setdefault("_pnoise_cache", {}) if cache else {}
+    cache_hit = key in store
+    if cache_hit:
+        sources = store[key]
+    else:
+        nodes, inputs = record["nodes"], record["inputs"]
+
+        def term_value(node, m):                  # m = step m+1 of the record
+            if node in idx:
+                return nodes[node][m + 1]
+            if node in node_inputs:
+                return inputs[node_inputs[node]][m + 1]
+            return rails[node]
+
+        rows = {name: k for k, name in enumerate(lin["devices"])}
+        white = np.asarray(lin["noise"]["white"], float)
+        flicker = np.asarray(lin["noise"]["flicker"], float)
+
+        def engine_noise(name, m):
+            return white[m + 1, rows[name]], flicker[m + 1, rows[name]]
+
+        dev_inst = build_devices(all_sizes, nf=all_nf, corner=corner, topo=topo,
+                                 model_types=model_types,
+                                 device_kwargs=device_kwargs)
+        samples = _sample_orbit_noise(
+            devices, dev_inst, all_sizes, all_nf, corner, gated_noise,
+            op.M - 1, term_value, engine_noise)
+
+        def harmonics(values, axis):
+            moved = np.moveaxis(np.asarray(values), axis, 0)
+            return np.moveaxis(op.harmonics(moved, count, fundamental), 0, axis)
+
+        sources = _assemble_noise_sources(devices, topo, samples, count, harmonics)
+        if cache:
+            store[key] = sources
+    t0 = time.perf_counter()
+    try:
+        with np.errstate(all="ignore"):
+            Z = op.adjoint(freqs, K, fundamental)              # (nf, nb, n)
+    except FloatingPointError as exc:
+        diagnostics.note("pnoise.discrete_adjoint_fail", exc)
+        return None
+    adjs = Z.reshape(len(freqs), -1)
+    meta = {"n_internal": op.n_internal, "steps": op.M - 1,
+            "state_size": op.S - topo.n_branches,
+            "adjoint_time_s": time.perf_counter() - t0}
+    return sources, adjs, cache_hit, meta
+
+
 def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float],
                  freqs: np.ndarray, *, pss_result: dict, fundamental: float | None = None,
                  nf: int | Mapping[str, int] | None = None,
                  corner: str | Mapping[str, Any] | None = None,
                  max_sideband: int = 10, n_period_samples: int = 384,
-                 time_domain: bool = False,
+                 time_domain: bool = False, discrete: bool = True,
                  band: tuple[float, float] = (0.05, 100.0), gains: Any = None,
                  pac_result: dict | None = None,
                  input_drive: Mapping[str, complex] | None = None,
@@ -675,11 +926,30 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
     the latter lets this function run :func:`pac_solve` and compute input-
     referred noise with the same sideband-0 convention.
 
+    ``gds_noise_devices`` replaces the named devices' noise by ``4kT|gds|``
+    (no flicker) from their own linearization. It applies to compact models
+    that return a terminal noise matrix (the BSIM4/ngspice PDKs); a device the
+    engine carries (the Verilog-A OTFT) always contributes its own noise
+    statements at its orbit state and is listed in
+    ``pnoise_engine_noise_devices_not_gated`` instead.
+
     ``binding`` is an optional :class:`CircuitBinding`. Only its ``nf`` and
     ``corner`` fill in for the matching signature kwargs —
     ``topo``/``model_types``/``device_kwargs`` travel with ``pss_result`` and are
     NOT overridden. Explicit non-None ``nf``/``corner`` still win, and both still
     fall back to ``pss_result`` after this. binding=None reproduces the legacy path.
+
+    ``discrete=True`` (default) solves on the engine's own discretization of
+    the orbit: the adjoint is the transpose of the operator the transient
+    integrated (its steps and integration rows), and each noise source enters
+    at every step with its PSD at that step's operating point; the source
+    harmonics are the exact quadrature of those samples (see
+    :mod:`circuitopt.periodic_discrete`). ``max_sideband`` is then only the
+    fold's sideband count and ``n_period_samples`` is unused.
+    ``discrete=False`` selects the resampled paths: the record cell-averaged
+    onto ``n_period_samples`` uniform samples, then the HB conversion matrix
+    or, with ``time_domain=True``, the uniform-grid Floquet adjoint. The
+    discrete path also falls back to them when it does not apply.
     """
     _, nf, corner, _, _, _ = resolve_binding(binding, nf=nf, corner=corner)
     freqs = np.asarray(freqs, float)
@@ -735,12 +1005,30 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
     device_kwargs = pss_result.get("device_kwargs")
     device_kwargs, corner = apply_silicon_corner(
         model_types, device_kwargs, corner)
+    # Conductance gating (4kT*gds in place of a device's own noise) is for
+    # compact models that hand back a terminal noise matrix. A device the
+    # engine carries contributes its own noise statements at its orbit state
+    # (internal nodes included), as Spectre does: for a switch those already
+    # follow the channel through on and off, so there is nothing to gate.
+    gated_noise = set()
+    engine_noise_requested = ()
+    requested_gate = (set(gds_noise_devices or ())
+                      if switch_noise_conductance_gated else set())
+    if requested_gate:
+        probe = build_devices(all_sizes, nf=all_nf, corner=corner, topo=topo,
+                              model_types=model_types,
+                              device_kwargs=device_kwargs)
+        gated_noise = {
+            name for name in requested_gate
+            if getattr(probe.get(name), "HAS_TERMINAL_NOISE", False)}
+        engine_noise_requested = tuple(sorted(
+            name for name in requested_gate - gated_noise if name in probe))
     if lti_fast_path:
         fast = _try_lti_noise_fast_path(
             all_sizes, tbias, freqs, pss_result=pss_result, nf=all_nf,
             corner=corner, band=band, gains=gains, pac_result=pac_result,
             input_drive=input_drive, noise_devices=noise_devices,
-            gds_noise_devices=gds_noise_devices,
+            gds_noise_devices=sorted(gated_noise),
             model_types=model_types, device_kwargs=device_kwargs,
         )
         if fast is not None:
@@ -761,13 +1049,10 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         for key, val in pss_result.get("inputs", {}).items()
     }
     devices = list(topo.devices)
-    gated_noise = set(gds_noise_devices or ())
     # The orbit record comes from the engine, where a Verilog-A device's
     # C(V)*ddt(V) is carried by its explicit ddt unknowns: C is the derivative
     # of the integrated charge, so the conversion is the charge form.
     charge_caps = True
-    if not switch_noise_conductance_gated:
-        gated_noise = set()
     keep = set(noise_devices) if noise_devices is not None else None
 
     def term_value(node, m):
@@ -776,6 +1061,24 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         if node in node_inputs:
             return input_wave[node_inputs[node]][m]
         return rails[node]
+
+    # Exact discrete path: the adjoint of the engine's own discretization of
+    # the orbit, with every noise source evaluated at each step's operating
+    # point (no resampling, no cell averaging).
+    discrete_used = False
+    discrete_cache_hit = False
+    if discrete:
+        discrete_state = _discrete_pnoise_setup(
+            all_sizes, all_nf, tbias, pss_result, freqs, K, fundamental,
+            devices=devices, corner=corner, gated_noise=gated_noise,
+            switch_noise_conductance_gated=switch_noise_conductance_gated,
+            rails=rails, node_inputs=node_inputs,
+            model_types=model_types, device_kwargs=device_kwargs,
+            cache=cache_linearization)
+        if discrete_state is not None:
+            discrete_used = True
+            (all_noise_sources, discrete_adjs, discrete_cache_hit,
+             discrete_meta) = discrete_state
 
     lin_key = (
         "pnoise_engine_terminal_noise_v1",
@@ -794,7 +1097,14 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
     cache = pss_result.setdefault("_pnoise_cache", {}) if cache_linearization else {}
     cache_hit = bool(cache_linearization and lin_key in cache)
     t_linear0 = time.perf_counter()
-    if cache_hit:
+    if discrete_used:
+        cache_hit = discrete_cache_hit
+        n_state = n
+        n_internal = int(discrete_meta["n_internal"])
+        noise_failure_count = 0
+        noise_failure_devices = ()
+        noise_failure_reason = ""
+    elif cache_hit:
         lin = cache[lin_key]
         Gf = lin["Gf"]
         Cf = lin["Cf"]
@@ -814,148 +1124,25 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         orbit_noise_row = {
             name: k for k, name in enumerate(orbit_noise["devices"])}
         n_state = Gt.shape[1]
-        Sth = np.zeros((len(devices), N))
-        Sfl = np.zeros((len(devices), N))
-        terminal_white = {}
-        terminal_flicker_factor = {}
-        terminal_flicker_exponents = {}
-        for j, (name, _d, _g, _s) in enumerate(devices):
-            if getattr(dev_inst[name], "HAS_TERMINAL_NOISE", False):
-                terminal_white[j] = np.zeros((N, 4, 4), dtype=complex)
-                terminal_flicker_factor[j] = np.zeros(
-                    (N, 4, 4), dtype=complex)
-                terminal_flicker_exponents[j] = []
+
+        def engine_noise(name, m):
+            row = orbit_noise_row[name]
+            # Squared back: Mflf folds sqrt(Sfl), which is then the
+            # cell-averaged modulation amplitude.
+            return (orbit_noise["white"][row, m],
+                    orbit_noise["flicker_amplitude"][row, m] ** 2)
+
+        samples = _sample_orbit_noise(
+            devices, dev_inst, all_sizes, all_nf, corner, gated_noise, N,
+            term_value, engine_noise)
         noise_failure_count = 0
         noise_failure_devices = set()
         noise_failure_reason = ""
-        # Devices whose terminal noise comes straight from the compact model and
-        # which nothing conductance-gates: the whole set is re-biased and read
-        # back one orbit sample per compiled-backend call. Everything else stays
-        # on the scalar loop below.
-        batch_entries = [
-            (j, name, d, g, s) for j, (name, d, g, s) in enumerate(devices)
-            if j in terminal_white and name not in gated_noise
-        ]
-        batched_rows = set()
-        batch = open_orbit_batch(
-            (dev_inst[item[1]] for item in batch_entries), n_samples=N)
-        if batch is not None:
-            try:
-                with batch:
-                    white_grid, flicker_grid, exponents = _batched_terminal_noise(
-                        batch, batch_entries, N, term_value)
-            except Exception as exc:
-                # Re-run the set through the scalar adapter instead of guessing:
-                # it names the offending device, which a batch status cannot.
-                # Nothing has been written yet, so the scalar loop below simply
-                # covers every device as if the batch had never been opened.
-                diagnostics.note(
-                    "pnoise.terminal_noise_batch_fallback", exc,
-                    detail="periodic terminal-noise batch failed; "
-                           "re-evaluating device by device",
-                )
-            else:
-                terminal_white.update(white_grid)
-                terminal_flicker_factor.update(flicker_grid)
-                terminal_flicker_exponents.update(exponents)
-                batched_rows = set(white_grid)
-        for m in range(N):
-            for j, (name, d, g, s) in enumerate(devices):
-                if j in batched_rows:
-                    continue
-                Vs = term_value(s, m)
-                Vd = term_value(d, m)
-                Vg = term_value(g, m)
-                if name in gated_noise:
-                    # Only the conductance-gated branch reads the small-signal
-                    # operating point. Evaluating it for every device would be a
-                    # second full compact-model solve per orbit sample whose
-                    # result the other two branches discard.
-                    p = get_ss_params(
-                        all_sizes[name][0], all_sizes[name][1], Vs, Vd, Vg,
-                        corner=dev_corner(corner, name), nf=dev_nf(all_nf, name),
-                        dev_inst=dev_inst[name],
-                    )
-                    S_th = 4.0 * _KB * _TEMP * abs(p["gds"])
-                    S_fl1 = 0.0
-                    if j in terminal_white:
-                        terminal_white[j][m, 0, 0] = S_th
-                        terminal_white[j][m, 2, 2] = S_th
-                        terminal_white[j][m, 0, 2] = -S_th
-                        terminal_white[j][m, 2, 0] = -S_th
-                        continue
-                elif j in terminal_white:
-                    try:
-                        noise = dev_inst[name].get_terminal_noise(
-                            Vs, Vd, Vg, frequency=_FLICKER_REFERENCE_HZ)
-                        white = noise.components.get("white")
-                        flicker = noise.components.get("flicker")
-                        if white is not None:
-                            terminal_white[j][m] = 0.5 * (
-                                white + white.conj().T)
-                        if flicker is not None:
-                            terminal_flicker_factor[j][m] = (
-                                _psd_matrix_sqrt(flicker))
-                            probe = dev_inst[name].get_terminal_noise(
-                                Vs, Vd, Vg, frequency=_FLICKER_PROBE_HZ
-                            ).components.get("flicker")
-                            exponent = (
-                                float(_flicker_exponent(flicker, probe))
-                                if probe is not None else float("nan")
-                            )
-                            if np.isfinite(exponent):
-                                terminal_flicker_exponents[j].append(exponent)
-                        continue
-                    except Exception as exc:
-                        raise ModelEvaluationError(
-                            name, "periodic terminal-noise evaluation", exc
-                        ) from exc
-                else:
-                    # The device's own noise statements at the engine's orbit
-                    # state (internal nodes included).
-                    row = orbit_noise_row[name]
-                    S_th = orbit_noise["white"][row, m]
-                    # Squared back: Mflf below folds sqrt(Sfl), which is then
-                    # the cell-averaged modulation amplitude.
-                    S_fl1 = orbit_noise["flicker_amplitude"][row, m] ** 2
-                Sth[j, m] = max(float(S_th), 0.0)
-                Sfl[j, m] = max(float(S_fl1), 0.0)
-
         Gf = np.fft.fft(Gt, axis=0) / N
         Cf = np.fft.fft(Ct, axis=0) / N
-        Sthf = np.fft.fft(Sth, axis=1) / N
-        # Flicker is a MODULATED stationary 1/f source i(t)=m(t)*n(t) with the
-        # modulation amplitude m(t)=sqrt(PWR(t)); its cyclostationary harmonic
-        # matrix must be built from the harmonics of m(t)=sqrt(PWR), NOT of the
-        # power PWR(t).  (Thermal is white, so FFT(power) is correct for it.)
-        # Using FFT(PWR) + a separable 1/sqrt(nu_k nu_l) weight over-counts a
-        # strongly-modulated 1/f source by <PWR>/<sqrt(PWR)>^2 -- ~1 for a
-        # constant-bias device (saturated amp), but several-fold for a hard
-        # switch whose PWR ∝ Ich(t)^2 spikes during conduction.
-        Mflf = np.fft.fft(np.sqrt(Sfl), axis=1) / N
-
-        all_noise_sources = []
-        for j, (name, d, g, s) in enumerate(devices):
-            if j in terminal_white:
-                exponents = terminal_flicker_exponents[j]
-                flicker_exponent = (
-                    float(np.median(exponents)) if exponents else 1.0)
-                all_noise_sources.append((
-                    name,
-                    (idx.get(d), idx.get(g), idx.get(s), None),
-                    flicker_exponent,
-                    np.fft.fft(terminal_white[j], axis=0) / N,
-                    np.fft.fft(
-                        terminal_flicker_factor[j], axis=0) / N,
-                ))
-            else:
-                all_noise_sources.append((
-                    name, idx.get(d), idx.get(s), Sthf[j], Mflf[j]))
-        for name, a, b, R in topo.resistors:
-            sth = np.zeros(N, dtype=complex)
-            sfl = np.zeros(N, dtype=complex)
-            sth[0] = 4.0 * _KB * _TEMP / float(R)
-            all_noise_sources.append((name, idx.get(a), idx.get(b), sth, sfl))
+        all_noise_sources = _assemble_noise_sources(
+            devices, topo, samples, N,
+            lambda values, axis: np.fft.fft(values, axis=axis) / N)
         if cache_linearization:
             cache[lin_key] = {
                 "Gf": Gf,
@@ -988,99 +1175,109 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
     out_w = topo.output_weights()
 
     def coeff(F, k):
-        return F[np.asarray(k) % N]
+        return F[np.asarray(k) % F.shape[0]]
 
-    hb_key = ("pnoise_hb_v2", lin_key, int(K), float(fundamental),
-              float(hb_sparse_drop_tol),
-              "charge_caps" if charge_caps else "cvddt_caps")
-    hb_cache_hit = bool(cache_linearization and hb_key in cache)
-    hb_size = int(nb * n_state)
-    sparse_density_estimate = _estimate_hb_sparse_density(
-        Gf, Cf, K, N, n_state, drop_tol=hb_sparse_drop_tol)
-    prefer_sparse = (
-        hb_solver_requested in {"sparse", "iterative"} or
-        (hb_solver_requested == "auto" and hb_size >= hb_sparse_min_size and
-         _sp is not None and _spla is not None and
-         sparse_density_estimate <= hb_sparse_max_density)
-    )
-    if hb_solver_requested in {"sparse", "iterative"} and (_sp is None or _spla is None):
-        add_warning(
-            "hb_sparse_unavailable",
-            f"hb_solver={hb_solver_requested!r} requested, but scipy.sparse is "
-            "unavailable; falling back to dense. This sparse/iterative PNoise "
-            "degradation path is not fully supported yet.",
+    if not discrete_used:
+        hb_key = ("pnoise_hb_v2", lin_key, int(K), float(fundamental),
+                  float(hb_sparse_drop_tol),
+                  "charge_caps" if charge_caps else "cvddt_caps")
+        hb_cache_hit = bool(cache_linearization and hb_key in cache)
+        hb_size = int(nb * n_state)
+        sparse_density_estimate = _estimate_hb_sparse_density(
+            Gf, Cf, K, N, n_state, drop_tol=hb_sparse_drop_tol)
+        prefer_sparse = (
+            hb_solver_requested in {"sparse", "iterative"} or
+            (hb_solver_requested == "auto" and hb_size >= hb_sparse_min_size and
+             _sp is not None and _spla is not None and
+             sparse_density_estimate <= hb_sparse_max_density)
         )
-    t_hb0 = time.perf_counter()
-    Y_base = None
-    C_block = None
-    Y_sparse = None
-    C_sparse = None
-    hb_rust_used = False
-    if hb_cache_hit:
-        hb = cache[hb_key]
-        Y_base = hb.get("Y_base")
-        C_block = hb.get("C_block")
-        Y_sparse = hb.get("Y_base_sparse")
-        C_sparse = hb.get("C_block_sparse")
-        hb_rust_used = bool(hb.get("rust_used", False))
-    else:
-        hb = {}
-    if prefer_sparse and Y_sparse is None:
-        try:
-            if Y_base is not None and C_block is not None and hb_sparse_drop_tol == 0.0:
-                Y_sparse, C_sparse = _to_sparse_hb(Y_base, C_block)
-            else:
-                Y_sparse, C_sparse = _hb_blocks_sparse(
-                    Gf, Cf, K, N, n_state, fundamental,
-                    drop_tol=hb_sparse_drop_tol, charge_caps=charge_caps)
-            hb["Y_base_sparse"] = Y_sparse
-            hb["C_block_sparse"] = C_sparse
-        except Exception as exc:
-            diagnostics.note("pnoise.sparse_assembly_failed", exc)
+        if hb_solver_requested in {"sparse", "iterative"} and (_sp is None or _spla is None):
             add_warning(
-                "hb_sparse_assembly_failed",
-                "sparse/iterative HB matrix assembly failed "
-                f"({type(exc).__name__}); falling back to dense. This PNoise "
+                "hb_sparse_unavailable",
+                f"hb_solver={hb_solver_requested!r} requested, but scipy.sparse is "
+                "unavailable; falling back to dense. This sparse/iterative PNoise "
                 "degradation path is not fully supported yet.",
             )
-            Y_sparse = None
-            C_sparse = None
-    sparse_density = (_sparse_density(Y_sparse)
-                      if Y_sparse is not None else sparse_density_estimate)
-    solver_used = _resolve_hb_solver(
-        hb_solver_requested, hb_size, sparse_density,
-        hb_sparse_min_size, hb_sparse_max_density)
-    need_dense = solver_used == "dense" or Y_sparse is None or C_sparse is None
-    if need_dense and (Y_base is None or C_block is None):
-        Y_base, C_block = _hb_blocks(
-            Gf, Cf, K, N, n_state, fundamental, charge_caps=charge_caps)
-        hb_rust_used = True
-        hb["Y_base"] = Y_base
-        hb["C_block"] = C_block
-        hb["rust_used"] = True
-        if prefer_sparse and (Y_sparse is None or C_sparse is None) and hb_sparse_drop_tol == 0.0:
+        t_hb0 = time.perf_counter()
+        Y_base = None
+        C_block = None
+        Y_sparse = None
+        C_sparse = None
+        hb_rust_used = False
+        if hb_cache_hit:
+            hb = cache[hb_key]
+            Y_base = hb.get("Y_base")
+            C_block = hb.get("C_block")
+            Y_sparse = hb.get("Y_base_sparse")
+            C_sparse = hb.get("C_block_sparse")
+            hb_rust_used = bool(hb.get("rust_used", False))
+        else:
+            hb = {}
+        if prefer_sparse and Y_sparse is None:
             try:
-                Y_sparse, C_sparse = _to_sparse_hb(Y_base, C_block)
+                if Y_base is not None and C_block is not None and hb_sparse_drop_tol == 0.0:
+                    Y_sparse, C_sparse = _to_sparse_hb(Y_base, C_block)
+                else:
+                    Y_sparse, C_sparse = _hb_blocks_sparse(
+                        Gf, Cf, K, N, n_state, fundamental,
+                        drop_tol=hb_sparse_drop_tol, charge_caps=charge_caps)
                 hb["Y_base_sparse"] = Y_sparse
                 hb["C_block_sparse"] = C_sparse
-                sparse_density = _sparse_density(Y_sparse)
-                solver_used = _resolve_hb_solver(
-                    hb_solver_requested, hb_size, sparse_density,
-                    hb_sparse_min_size, hb_sparse_max_density)
             except Exception as exc:
-                diagnostics.note("pnoise.to_sparse_fail", exc)
-    if solver_used in {"sparse", "iterative"} and (Y_sparse is None or C_sparse is None):
-        solver_used = "dense"
-        add_warning(
-            "hb_sparse_matrix_missing",
-            f"hb_solver={hb_solver_requested!r} could not build a sparse HB "
-            "matrix; falling back to dense. This PNoise degradation path is not "
-            "fully supported yet.",
-        )
-    sparse_nnz = int(Y_sparse.nnz) if Y_sparse is not None else 0
-    if cache_linearization:
-        cache[hb_key] = hb
-    hb_assembly_time_s = time.perf_counter() - t_hb0
+                diagnostics.note("pnoise.sparse_assembly_failed", exc)
+                add_warning(
+                    "hb_sparse_assembly_failed",
+                    "sparse/iterative HB matrix assembly failed "
+                    f"({type(exc).__name__}); falling back to dense. This PNoise "
+                    "degradation path is not fully supported yet.",
+                )
+                Y_sparse = None
+                C_sparse = None
+        sparse_density = (_sparse_density(Y_sparse)
+                          if Y_sparse is not None else sparse_density_estimate)
+        solver_used = _resolve_hb_solver(
+            hb_solver_requested, hb_size, sparse_density,
+            hb_sparse_min_size, hb_sparse_max_density)
+        need_dense = solver_used == "dense" or Y_sparse is None or C_sparse is None
+        if need_dense and (Y_base is None or C_block is None):
+            Y_base, C_block = _hb_blocks(
+                Gf, Cf, K, N, n_state, fundamental, charge_caps=charge_caps)
+            hb_rust_used = True
+            hb["Y_base"] = Y_base
+            hb["C_block"] = C_block
+            hb["rust_used"] = True
+            if prefer_sparse and (Y_sparse is None or C_sparse is None) and hb_sparse_drop_tol == 0.0:
+                try:
+                    Y_sparse, C_sparse = _to_sparse_hb(Y_base, C_block)
+                    hb["Y_base_sparse"] = Y_sparse
+                    hb["C_block_sparse"] = C_sparse
+                    sparse_density = _sparse_density(Y_sparse)
+                    solver_used = _resolve_hb_solver(
+                        hb_solver_requested, hb_size, sparse_density,
+                        hb_sparse_min_size, hb_sparse_max_density)
+                except Exception as exc:
+                    diagnostics.note("pnoise.to_sparse_fail", exc)
+        if solver_used in {"sparse", "iterative"} and (Y_sparse is None or C_sparse is None):
+            solver_used = "dense"
+            add_warning(
+                "hb_sparse_matrix_missing",
+                f"hb_solver={hb_solver_requested!r} could not build a sparse HB "
+                "matrix; falling back to dense. This PNoise degradation path is not "
+                "fully supported yet.",
+            )
+        sparse_nnz = int(Y_sparse.nnz) if Y_sparse is not None else 0
+        if cache_linearization:
+            cache[hb_key] = hb
+        hb_assembly_time_s = time.perf_counter() - t_hb0
+
+    else:
+        hb_cache_hit = False
+        hb_size = int(nb * n_state)
+        sparse_density = sparse_density_estimate = 0.0
+        solver_used = "none"
+        hb_rust_used = False
+        sparse_nnz = 0
+        hb_assembly_time_s = 0.0
 
     harm_offsets = np.arange(nb, dtype=int) * n_state
     # thermal: Toeplitz of the power harmonics (white -> correct).
@@ -1114,119 +1311,132 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
                 "scalar",
                 1.0,
             ))
-    e = np.zeros(nb * n_state, dtype=complex)
-    base0 = K * n_state
-    for node, weight in out_w.items():
-        e[base0 + idx[node]] = weight
+    if not discrete_used:
+        e = np.zeros(nb * n_state, dtype=complex)
+        base0 = K * n_state
+        for node, weight in out_w.items():
+            e[base0 + idx[node]] = weight
 
-    hb_preconditioner_kind = (
-        "block_jacobi" if solver_used == "iterative" and _spla is not None
-        else "none"
-    )
-    adj_cache = pss_result.setdefault("_pnoise_adjoint_cache", {}) if cache_linearization else {}
-    adj_prefix = (
-        "pnoise_adj_v1",
-        lin_key,
-        int(K),
-        float(fundamental),
-        float(hb_sparse_drop_tol),
-        str(solver_used),
-        float(iterative_tol) if solver_used == "iterative" else None,
-        None if iterative_maxiter is None or solver_used != "iterative" else int(iterative_maxiter),
-        hb_preconditioner_kind if solver_used == "iterative" else None,
-        tuple((node, float(weight)) for node, weight in sorted(out_w.items())),
-    )
-    adj_cache_hits = 0
-    hb_solve_count = 0
-    hb_sparse_direct_count = 0
-    hb_iterative_count = 0
-    hb_iterative_fallbacks = 0
-    hb_dense_fallbacks = 0
-    hb_block_preconditioner_count = 0
-    hb_iterative_infos = []
-    hb_iterative_iterations = []
-    # Ideal voltage sources: border the HB adjoint with branch-current unknowns appended
-    # after the nb*n_state node block (external node positions in the fold stay
-    # unchanged). Force the dense path; vsource circuits are small testbenches,
-    # not the large chopper HB.
-    nbr = topo.n_branches
-    if nbr:
-        if Y_base is None or C_block is None:
-            Y_base, C_block, _, _ = _hb_blocks(
-                Gf, Cf, K, N, n_state, fundamental, charge_caps=charge_caps)
-        all_branch_sources = list(topo.vsources) + list(topo.vcvs) + list(topo.ccvs)
-        Binc = branch_incidence(all_branch_sources, idx, n)
-        if n_state != n:
-            Bpad = np.zeros((n_state, nbr))
-            Bpad[:n, :] = Binc
-            Binc = Bpad
-        nt = nb * (n_state + nbr)
-        Ya = np.zeros((nt, nt), dtype=complex)
-        Ca = np.zeros((nt, nt), dtype=complex)
-        Ya[:nb * n_state, :nb * n_state] = Y_base
-        Ca[:nb * n_state, :nb * n_state] = C_block
-        boff = nb * n_state
-        for h in range(nb):
-            r0, c0 = h * n_state, boff + h * nbr
-            Ya[r0:r0 + n_state, c0:c0 + nbr] = Binc
-            Ya[c0:c0 + nbr, r0:r0 + n_state] = Binc.T
-        Y_base, C_block = Ya, Ca
-        Y_sparse = C_sparse = None
-        solver_used = "dense"
-        e = np.concatenate([e, np.zeros(nb * nbr, dtype=complex)])
+        hb_preconditioner_kind = (
+            "block_jacobi" if solver_used == "iterative" and _spla is not None
+            else "none"
+        )
+        adj_cache = pss_result.setdefault("_pnoise_adjoint_cache", {}) if cache_linearization else {}
+        adj_prefix = (
+            "pnoise_adj_v1",
+            lin_key,
+            int(K),
+            float(fundamental),
+            float(hb_sparse_drop_tol),
+            str(solver_used),
+            float(iterative_tol) if solver_used == "iterative" else None,
+            None if iterative_maxiter is None or solver_used != "iterative" else int(iterative_maxiter),
+            hb_preconditioner_kind if solver_used == "iterative" else None,
+            tuple((node, float(weight)) for node, weight in sorted(out_w.items())),
+        )
+        adj_cache_hits = 0
+        hb_solve_count = 0
+        hb_sparse_direct_count = 0
+        hb_iterative_count = 0
+        hb_iterative_fallbacks = 0
+        hb_dense_fallbacks = 0
+        hb_block_preconditioner_count = 0
+        hb_iterative_infos = []
+        hb_iterative_iterations = []
+        # Ideal voltage sources: border the HB adjoint with branch-current unknowns appended
+        # after the nb*n_state node block (external node positions in the fold stay
+        # unchanged). Force the dense path; vsource circuits are small testbenches,
+        # not the large chopper HB.
+        nbr = topo.n_branches
+        if nbr:
+            if Y_base is None or C_block is None:
+                Y_base, C_block, _, _ = _hb_blocks(
+                    Gf, Cf, K, N, n_state, fundamental, charge_caps=charge_caps)
+            all_branch_sources = list(topo.vsources) + list(topo.vcvs) + list(topo.ccvs)
+            Binc = branch_incidence(all_branch_sources, idx, n)
+            if n_state != n:
+                Bpad = np.zeros((n_state, nbr))
+                Bpad[:n, :] = Binc
+                Binc = Bpad
+            nt = nb * (n_state + nbr)
+            Ya = np.zeros((nt, nt), dtype=complex)
+            Ca = np.zeros((nt, nt), dtype=complex)
+            Ya[:nb * n_state, :nb * n_state] = Y_base
+            Ca[:nb * n_state, :nb * n_state] = C_block
+            boff = nb * n_state
+            for h in range(nb):
+                r0, c0 = h * n_state, boff + h * nbr
+                Ya[r0:r0 + n_state, c0:c0 + nbr] = Binc
+                Ya[c0:c0 + nbr, r0:r0 + n_state] = Binc.T
+            Y_base, C_block = Ya, Ca
+            Y_sparse = C_sparse = None
+            solver_used = "dense"
+            e = np.concatenate([e, np.zeros(nb * nbr, dtype=complex)])
 
-    adjs = np.empty((len(freqs), e.shape[0]), dtype=complex)
-    t_solve0 = time.perf_counter()
-    # Truncation-free time-domain Floquet adjoint (non-bordered case): replaces the
-    # K-truncated HB adjoint solve with an exact-in-sideband sparse BVP solve. The
-    # existing cyclostationary fold below is reused unchanged.
-    td_adjs = (_time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental)
-               if (time_domain and nbr == 0) else None)
-    pnoise_time_domain_used = td_adjs is not None
-    if pnoise_time_domain_used:
-        adjs = td_adjs
-    for fi, freq in enumerate(freqs):
+        adjs = np.empty((len(freqs), e.shape[0]), dtype=complex)
+        t_solve0 = time.perf_counter()
+        # Truncation-free time-domain Floquet adjoint (non-bordered case): replaces the
+        # K-truncated HB adjoint solve with an exact-in-sideband sparse BVP solve. The
+        # existing cyclostationary fold below is reused unchanged.
+        td_adjs = (_time_domain_pnoise_adjoint(Gf, Cf, e, freqs, K, n_state, fundamental)
+                   if (time_domain and nbr == 0) else None)
+        pnoise_time_domain_used = td_adjs is not None
         if pnoise_time_domain_used:
-            break
-        freq = float(freq)
-        adj_key = adj_prefix + (freq,)
-        if cache_linearization and adj_key in adj_cache:
-            adj = adj_cache[adj_key]
-            adj_cache_hits += 1
-        else:
-            preconditioner = None
-            if hb_preconditioner_kind == "block_jacobi":
-                preconditioner = _block_jacobi_preconditioner(
-                    Gf, Cf, K, n_state, fundamental, freq)
-                if preconditioner is not None:
-                    hb_block_preconditioner_count += 1
-            adj, solve_info = _solve_hb_adjoint(
-                Y_base, C_block, Y_sparse, C_sparse, freq, e, solver_used,
-                iterative_tol, iterative_maxiter,
-                preconditioner=preconditioner)
-            if solve_info["solver"] == "sparse":
-                hb_sparse_direct_count += 1
-            elif solve_info["solver"] == "iterative":
-                hb_iterative_count += 1
-                hb_iterative_infos.append(int(solve_info["iterative_info"]))
-                hb_iterative_iterations.append(
-                    int(solve_info["iterative_iterations"]))
-            if solve_info["iterative_fallback"]:
-                hb_iterative_fallbacks += 1
-                hb_sparse_direct_count += 1
-            if solve_info["dense_fallback"]:
-                hb_dense_fallbacks += 1
-                add_warning(
-                    "hb_dense_fallback",
-                    f"HB adjoint solve at {freq:g} Hz fell back to a dense or "
-                    "least-squares solve. This PNoise degradation path is not "
-                    "fully supported yet.",
-                )
-            hb_solve_count += 1
-            if cache_linearization:
-                adj_cache[adj_key] = adj
-        adjs[fi] = adj
-    hb_solve_time_s = time.perf_counter() - t_solve0
+            adjs = td_adjs
+        for fi, freq in enumerate(freqs):
+            if pnoise_time_domain_used:
+                break
+            freq = float(freq)
+            adj_key = adj_prefix + (freq,)
+            if cache_linearization and adj_key in adj_cache:
+                adj = adj_cache[adj_key]
+                adj_cache_hits += 1
+            else:
+                preconditioner = None
+                if hb_preconditioner_kind == "block_jacobi":
+                    preconditioner = _block_jacobi_preconditioner(
+                        Gf, Cf, K, n_state, fundamental, freq)
+                    if preconditioner is not None:
+                        hb_block_preconditioner_count += 1
+                adj, solve_info = _solve_hb_adjoint(
+                    Y_base, C_block, Y_sparse, C_sparse, freq, e, solver_used,
+                    iterative_tol, iterative_maxiter,
+                    preconditioner=preconditioner)
+                if solve_info["solver"] == "sparse":
+                    hb_sparse_direct_count += 1
+                elif solve_info["solver"] == "iterative":
+                    hb_iterative_count += 1
+                    hb_iterative_infos.append(int(solve_info["iterative_info"]))
+                    hb_iterative_iterations.append(
+                        int(solve_info["iterative_iterations"]))
+                if solve_info["iterative_fallback"]:
+                    hb_iterative_fallbacks += 1
+                    hb_sparse_direct_count += 1
+                if solve_info["dense_fallback"]:
+                    hb_dense_fallbacks += 1
+                    add_warning(
+                        "hb_dense_fallback",
+                        f"HB adjoint solve at {freq:g} Hz fell back to a dense or "
+                        "least-squares solve. This PNoise degradation path is not "
+                        "fully supported yet.",
+                    )
+                hb_solve_count += 1
+                if cache_linearization:
+                    adj_cache[adj_key] = adj
+            adjs[fi] = adj
+        hb_solve_time_s = time.perf_counter() - t_solve0
+
+    else:
+        hb_preconditioner_kind = "none"
+        adj_cache_hits = hb_solve_count = hb_sparse_direct_count = 0
+        hb_iterative_count = hb_iterative_fallbacks = hb_dense_fallbacks = 0
+        hb_block_preconditioner_count = 0
+        hb_iterative_infos = []
+        hb_iterative_iterations = []
+        nbr = 0
+        pnoise_time_domain_used = False
+        adjs = discrete_adjs
+        hb_solve_time_s = float(discrete_meta["adjoint_time_s"])
 
     has_terminal_noise = any(
         source[-2] == "terminal" for source in source_grids)
@@ -1318,11 +1528,13 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
             pac_result = pac_solve(
                 sizes, bias, freqs, pss_result=pss_result,
                 input_drive=input_drive, nf=nf, corner=corner,
+                discrete=discrete,
             )
         gains = pac_result["gains"]
     gains = np.asarray(gains, float)
     irn_psd = out_psd / np.maximum(gains ** 2, 1e-300)
-    method = ("pss_time_domain_floquet_adjoint" if pnoise_time_domain_used
+    method = ("pss_discrete_orbit_adjoint" if discrete_used
+              else "pss_time_domain_floquet_adjoint" if pnoise_time_domain_used
               else "pss_harmonic_balance_conversion_matrix")
     return {
         "freqs": freqs,
@@ -1336,15 +1548,17 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         "irn_uV_band": band_rms(freqs, irn_psd, band[0], band[1]) * 1e6,
         "out_uV_band": band_rms(freqs, out_psd, band[0], band[1]) * 1e6,
         "max_sideband": K,
-        "n_period_samples": N,
+        "n_period_samples": (int(discrete_meta["steps"]) if discrete_used
+                             else N),
         "pss": pss_result,
         "pac": pac_result,
         "pnoise_linearization_cache_hit": bool(cache_hit),
         "pnoise_hb_cache_hit": bool(hb_cache_hit),
         "pnoise_adjoint_cache_hits": int(adj_cache_hits),
         "pnoise_cache_enabled": bool(cache_linearization),
-        "pnoise_hb_size": int(nb * n_state),
-        "pnoise_state_size": int(n_state),
+        "pnoise_hb_size": 0 if discrete_used else int(nb * n_state),
+        "pnoise_state_size": (int(discrete_meta["state_size"]) if discrete_used
+                              else int(n_state)),
         "pnoise_device_internal_states": int(n_internal),
         "pnoise_hb_solve_count": int(hb_solve_count),
         "pnoise_noise_source_count": int(len(noise_sources)),
@@ -1353,7 +1567,12 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         "pnoise_rust_hb_used": bool(hb_rust_used),
         "pnoise_rust_fold_used": bool(use_rust_fold),
         "pnoise_time_domain_used": bool(pnoise_time_domain_used),
-        "pnoise_conversion": "time_domain" if pnoise_time_domain_used else "harmonic_balance",
+        "pnoise_conversion": ("discrete" if discrete_used
+                              else "time_domain" if pnoise_time_domain_used
+                              else "harmonic_balance"),
+        "pnoise_discrete_used": bool(discrete_used),
+        "pnoise_discrete_steps": (int(discrete_meta["steps"])
+                                  if discrete_used else 0),
         "pnoise_hb_solver_requested": hb_solver_requested,
         "pnoise_hb_solver": str(solver_used),
         "pnoise_hb_sparse_available": bool(_sp is not None and _spla is not None),
@@ -1370,6 +1589,8 @@ def pnoise_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, fl
         "pnoise_hb_iterative_iterations": tuple(hb_iterative_iterations),
         "pnoise_noise_failure_count": int(noise_failure_count),
         "pnoise_noise_failure_devices": tuple(noise_failure_devices),
+        "pnoise_conductance_gated_devices": tuple(sorted(gated_noise)),
+        "pnoise_engine_noise_devices_not_gated": engine_noise_requested,
         "pnoise_degraded": bool(pnoise_warnings),
         "pnoise_warnings": tuple(pnoise_warnings),
         "pnoise_linearization_time_s": float(linearization_time_s),

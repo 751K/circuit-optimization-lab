@@ -173,7 +173,7 @@ class CompiledSarBatch:
         former Python final replay while preserving the public result schema.
         """
         from .compact_models.bsim4.transient import (
-            assemble_native_bsim4_result,
+            assemble_native_result,
             native_record_request,
         )
 
@@ -184,7 +184,7 @@ class CompiledSarBatch:
         results = []
         for item in raw:
             input_matrix = np.asarray(item["inputs"], dtype=float)
-            transient = assemble_native_bsim4_result(
+            transient = assemble_native_result(
                 plan=self._plan,
                 devices=self._devices,
                 topo=self._topo,
@@ -321,7 +321,7 @@ def build_sar_batch(spec, cfg: Mapping | None = None, *,
         clock = [float(ck["high"]), float(ck["low"]),
                  float(ck["eval_before"]), float(ck["reset_hold"])]
 
-    # Native-path Newton controls (transient() -> transient_native_bsim4):
+    # Native-path Newton controls (transient() -> transient_native):
     # gear2, maxit=max(30,40), vtol=1e-8, step_limit=min(5.0,0.25), gmin=1e-12.
     newton = [1.0, 40.0, _SAR_NEWTON_VTOL, 0.25, 1e-12]
 

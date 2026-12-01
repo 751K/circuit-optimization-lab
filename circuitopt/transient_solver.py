@@ -3,7 +3,7 @@ Public transient entry point.
 
 Every transistor family runs on the one compiled engine
 (``circuitopt_core.DeviceTransientProblem``, driven by
-:func:`circuitopt.compact_models.bsim4.transient.transient_native_bsim4`):
+:func:`circuitopt.compact_models.bsim4.transient.transient_native`):
 
 - native BSIM4 devices (FreePDK45, SKY130, TSMC28/65, GPDK045) evaluate the
   compiled compact model at their four terminals;
@@ -197,7 +197,7 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
             "linearize needs the native transient engine; the ngspice path has "
             "no per-sample linearization")
     if native_bsim4_model_names(model_types):
-        from .compact_models.bsim4.transient import transient_native_bsim4
+        from .compact_models.bsim4.transient import transient_native
         from .device_factory import apply_silicon_corner
 
         native_kwargs = {
@@ -215,7 +215,7 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
                 _inputs["vip"] = vip
             if vin is not None:
                 _inputs["vin"] = vin
-        return transient_native_bsim4(
+        return transient_native(
             sizes,
             bias,
             tgrid,
@@ -268,7 +268,7 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
             "ngspice transient path")
     # Verilog-A OTFT: the same native engine as BSIM4, with the device's
     # internal nodes and ddt unknowns solved by the circuit Newton.
-    from .compact_models.bsim4.transient import transient_native_bsim4
+    from .compact_models.bsim4.transient import transient_native
 
     _inputs = inputs
     if _inputs is None:
@@ -277,7 +277,7 @@ def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
             _inputs["vip"] = vip
         if vin is not None:
             _inputs["vin"] = vin
-    result = transient_native_bsim4(
+    result = transient_native(
         sizes,
         bias,
         tgrid,

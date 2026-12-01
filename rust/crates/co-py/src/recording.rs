@@ -1,5 +1,5 @@
-//! Python side of `co_core::bsim_recording`: one request format and one result
-//! format shared by every BSIM transient driver (fixed grid, adaptive Gear2,
+//! Python side of `co_core::recording`: one request format and one result
+//! format shared by every transient-engine driver (fixed grid, adaptive Gear2,
 //! SAR continuation).
 //!
 //! Request (`record=` keyword, a dict, every key optional):
@@ -25,7 +25,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use co_core::bsim_transient::{LinearizationSpec, PackedStack, RecordSpec, Recording, Tap};
+use co_core::transient_engine::{LinearizationSpec, PackedStack, RecordSpec, Recording, Tap};
 
 /// Parse a `record=` dict (or `None`) into a [`RecordSpec`].
 pub fn parse_record_spec(record: Option<&Bound<'_, PyDict>>) -> PyResult<RecordSpec> {

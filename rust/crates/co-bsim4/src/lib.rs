@@ -1765,7 +1765,7 @@ pub unsafe fn eval_vp_transient_with_tolerances(
 
 /// All-`void*` DC-Newton evaluation with the D6 acLoad-skip (`eval_dc` behind the
 /// `eval_vp` shape). `want_caps = false` skips capacitance/charge extraction; this
-/// is the entry the `bsim_transient::solve_dc` evaluators use for the Newton
+/// is the entry the `transient_engine::solve_dc` evaluators use for the Newton
 /// residual/Jacobian.
 pub unsafe fn eval_vp_dc(
     device: *mut CoBsim4,
@@ -2110,7 +2110,7 @@ struct EvalBatchGroup {
 
 /// One preallocated output slot for a full four-terminal BSIM evaluation.
 ///
-/// `repr(C)` deliberately matches `co_core::bsim_transient::Evaluation`; the
+/// `repr(C)` deliberately matches `co_core::transient_engine::Evaluation`; the
 /// PyO3 bridge verifies size and alignment before casting that reusable array.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

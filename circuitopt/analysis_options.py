@@ -187,6 +187,7 @@ PAC_OPTIONS = (
     _opt("time_domain", default=False, cast=_bool, schema={"type": "boolean"}),
     _opt("td_integration", default="gear2", schema=INTEGRATION_METHOD),
     _opt("td_n_period_samples", default=768, cast=_int, schema={"type": "integer", "minimum": 2}),
+    _opt("discrete", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("profile", default=False, cast=_bool, schema={"type": "boolean"}),
     _opt("debug", default=False, cast=_bool, schema={"type": "boolean"}),
 )
@@ -200,6 +201,7 @@ PNOISE_OPTIONS = (
     _opt("max_sideband", default=10, cast=_int, schema={"type": "integer", "minimum": 0}),
     _opt("n_period_samples", default=384, cast=_int, schema={"type": "integer", "minimum": 2}),
     _opt("time_domain", default=False, cast=_bool, schema={"type": "boolean"}),
+    _opt("discrete", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("noise_devices", default=None, schema={"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}}),
     _opt("gds_noise_devices", default=None, schema={"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}}),
     _opt("switch_noise_conductance_gated", default=True, cast=_bool, schema={"type": "boolean"}),

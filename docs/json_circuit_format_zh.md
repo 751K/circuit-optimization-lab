@@ -610,6 +610,7 @@ solver 参数后 dispatch/schema/docs 继续漂移。
     "time_domain": false,
     "td_integration": "gear2",
     "td_n_period_samples": 768,
+    "discrete": true,
     "lti_fast_path": true,
     "cache_linearization": true,
     "cache_forcing": true
@@ -718,7 +719,8 @@ pulse/square 边沿断点的确定性 final grid。shooting、monodromy、profil
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
-| `analytic` | `true` | 解析伴随谐波平衡：在轨道转换矩阵上每频点一次伴随线性求解，无额外瞬态运行。只有需要原有限差分 shooting 时才设为 `false`。 |
+| `discrete` | `true` | 直接在引擎对 PSS 轨道的离散上求解（所走的步与积分行；不重采样、无边带截断）。支持任何驱动和 bordered 系统；`false` 选择下面的重采样路径。它也是 PNoise 的键：在那里选择同一算子的伴随，每个噪声源逐步求值。 |
+| `analytic` | `true` | `discrete: false` 时：解析伴随谐波平衡：在轨道转换矩阵上每频点一次伴随线性求解，无额外瞬态运行。只有需要原有限差分 shooting 时才设为 `false`。 |
 | `max_sideband` | — | 谐波平衡分辨率。 |
 | `n_period_samples` | — | 谐波平衡分辨率。 |
 | `time_domain` | `false` | 优先尝试加速的 time-domain Floquet 路径，面向 rail-driven chopper 类电路；不支持的拓扑在 `analytic` 为 `true` 时回退到谐波平衡。 |
@@ -743,10 +745,9 @@ pulse/square 边沿断点的确定性 final grid。shooting、monodromy、profil
 | `hb_solver` | `"auto"` | `"sparse"` 强制稀疏直接求解，`"iterative"` 强制 block-Jacobi 预条件 GMRES。`"auto"` 让小矩阵保持稠密，仅在 HB 矩阵足够大且非常稀疏时切换。 |
 | `compute_condition` | `false` | PAC 边界矩阵的 condition 诊断。默认关闭，因为它每个频点都需要一次 SVD；`"profile": true` 或 `"debug": true` 同样会启用它。 |
 
-JSON dispatch 的 `pnoise` 入口是通用 HB 路径。Chopper 专用包装器
-`pmos_chopper_pnoise(...)` 默认使用 TD-adjoint PNoise 以对齐 Cadence。需要无 HB 截断的
-chopper PNoise 时，应使用该包装器，或直接调用
-`circuitopt.pnoise_solver.pnoise_solve(..., time_domain=True)`。
+JSON dispatch 的 `pnoise` 入口和 `pmos_chopper_pnoise(...)` 一样，默认使用精确离散伴随
+（`discrete: true`），在转换边带上无截断。`discrete: false` 时走重采样 HB 路径，
+`time_domain: true` 时走均匀网格 TD adjoint。
 
 ### `signoff`
 

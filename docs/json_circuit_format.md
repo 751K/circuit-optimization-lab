@@ -652,6 +652,7 @@ Unknown keys in an `analyses` block are rejected with an error (a typo such as
     "time_domain": false,
     "td_integration": "gear2",
     "td_n_period_samples": 768,
+    "discrete": true,
     "lti_fast_path": true,
     "cache_linearization": true,
     "cache_forcing": true
@@ -766,7 +767,8 @@ breakpoints. Shooting, monodromy, profiling, and the returned orbit all use that
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `analytic` | `true` | Analytic-adjoint harmonic balance: one adjoint linear solve per frequency on the orbit conversion matrix, with no extra transient runs. Set `false` only for the original finite-difference shooting path. |
+| `discrete` | `true` | Solve on the engine's own discretization of the PSS orbit (its steps and integration rows; no resampling, no sideband truncation). Every drive and bordered system is supported; `false` selects the resampled paths below. Also a PNoise key: there it selects the adjoint of the same operator, with every noise source evaluated per step. |
+| `analytic` | `true` | With `discrete: false`: analytic-adjoint harmonic balance: one adjoint linear solve per frequency on the orbit conversion matrix, with no extra transient runs. Set `false` only for the original finite-difference shooting path. |
 | `max_sideband` | — | Harmonic-balance resolution. |
 | `n_period_samples` | — | Harmonic-balance resolution. |
 | `time_domain` | `false` | Try the accelerated time-domain Floquet path first. Intended for rail-driven chopper-like circuits; unsupported topologies fall back to harmonic balance when `analytic` is `true`. |
@@ -792,10 +794,10 @@ identical-frequency adjoint solves from `pss_result`.
 | `hb_solver` | `"auto"` | `"sparse"` forces a sparse direct solve, `"iterative"` forces block-Jacobi preconditioned GMRES. `"auto"` keeps small matrices dense and switches only when the HB matrix is large and very sparse. |
 | `compute_condition` | `false` | PAC boundary-matrix condition diagnostics. Off by default because they require an SVD at every frequency; `"profile": true` or `"debug": true` also enable them. |
 
-The JSON dispatch `pnoise` entry is the generic HB path. The chopper helper
-`pmos_chopper_pnoise(...)` defaults to the TD-adjoint PNoise path for Cadence
-alignment. Use that wrapper, or call `circuitopt.pnoise_solver.pnoise_solve(...,
-time_domain=True)` directly, when the truncation-free chopper PNoise path is required.
+The JSON dispatch `pnoise` entry, like `pmos_chopper_pnoise(...)`, defaults to the
+exact discrete adjoint (`discrete: true`), which is truncation-free in the
+conversion sideband index. With `discrete: false` it runs the resampled HB path,
+or the uniform-grid TD adjoint with `time_domain: true`.
 
 ### `signoff`
 

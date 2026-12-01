@@ -2,11 +2,10 @@
 //!
 //! The crate owns the AT4000TG OTFT device equations, terminal resolution,
 //! dense MNA/GEPP, circuit Newton, fixed and adaptive transient integration,
-//! complex LTI solves, and the BSIM4 fixed-grid orchestration used by `co-py`.
+//! complex LTI solves, and the device transient engine (`transient_engine`)
+//! every compact-model family -- native BSIM4 and the Verilog-A OTFT -- runs on.
 
 pub mod autodiff;
-pub mod bsim_recording;
-pub mod bsim_transient;
 pub mod campaign;
 pub mod error;
 pub mod integrator;
@@ -17,10 +16,12 @@ pub mod otft;
 pub mod otft_campaign;
 pub mod otft_va;
 pub mod periodic;
+pub mod recording;
 pub mod sar;
 pub mod sparse;
 pub mod stimulus;
 pub mod transient;
+pub mod transient_engine;
 
 pub use error::CoreError;
 

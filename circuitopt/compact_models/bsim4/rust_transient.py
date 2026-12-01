@@ -110,7 +110,7 @@ def build_bsim4_problem(plan, devices, handles, dynamic_sources=()):
         circuit, device_records, [handle.pointer for handle in handles])
 
 
-def solve_bsim4_dc_rust(
+def solve_native_dc(
     plan,
     devices,
     guesses,
@@ -152,7 +152,7 @@ def solve_bsim4_dc_rust(
         return None
 
 
-def solve_bsim4_rust(
+def solve_native_transient(
     plan,
     devices,
     x0,
@@ -174,7 +174,7 @@ def solve_bsim4_rust(
     profile=False,
     record=None,
 ):
-    """Run BSIM4 model evaluation, MNA stamp, Newton, and time integration.
+    """Run device evaluation, MNA stamp, Newton, and time integration.
 
     ``record`` is the native per-sample recorder request, the same for the
     fixed grid and adaptive Gear2 (``{"device_history": bool,
@@ -188,7 +188,7 @@ def solve_bsim4_rust(
         started = time.perf_counter() if profile else 0.0
         if adaptive:
             if adaptive_config is None:
-                raise ValueError("adaptive BSIM4 transient requires adaptive_config")
+                raise ValueError("adaptive native transient requires adaptive_config")
             (
                 completed,
                 accepted_times,
@@ -302,7 +302,7 @@ def solve_bsim4_rust(
         states = np.asarray(states, dtype=float)
         sums = recording.get("terminal_sums")
         if sums is not None and not np.all(np.isfinite(sums)):
-            raise Bsim4NativeError("Rust BSIM4 transient returned non-finite terminal sums")
+            raise Bsim4NativeError("Rust native transient returned non-finite terminal sums")
         return (
             accepted_times,
             accepted_inputs,
@@ -331,3 +331,9 @@ def solve_bsim4_rust(
             },
             recording,
         )
+
+
+# Deprecated aliases from when the engine was BSIM4-only; kept so external
+# callers keep working. New code uses the generic names.
+solve_bsim4_dc_rust = solve_native_dc
+solve_bsim4_rust = solve_native_transient

@@ -25,7 +25,7 @@ use crate::convert::term;
 use crate::devices::otft_params;
 use crate::recording;
 use co_bsim4::CoBsim4;
-use co_core::{bsim_transient, integrator, mna, otft, otft_va, transient};
+use co_core::{integrator, mna, otft, otft_va, transient, transient_engine};
 
 /// Per-sample BDF derivative rows for a fixed time grid.
 ///
@@ -55,7 +55,7 @@ pub(crate) fn integration_rows<'py>(
         .as_slice()
         .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
     let rows = if scaled {
-        bsim_transient::fixed_grid_integration_coefficients(times, gear2)
+        transient_engine::fixed_grid_integration_coefficients(times, gear2)
     } else {
         integrator::integration_rows_dimensionless(times, gear2)
     }
@@ -88,11 +88,11 @@ pub(crate) struct RustBsimEvaluator {
 
 const _: () = {
     assert!(
-        std::mem::size_of::<bsim_transient::Evaluation<4>>()
+        std::mem::size_of::<transient_engine::Evaluation<4>>()
             == std::mem::size_of::<co_bsim4::EvalBatchResult>()
     );
     assert!(
-        std::mem::align_of::<bsim_transient::Evaluation<4>>()
+        std::mem::align_of::<transient_engine::Evaluation<4>>()
             == std::mem::align_of::<co_bsim4::EvalBatchResult>()
     );
 };
@@ -141,7 +141,7 @@ impl RustBsimEvaluator {
     }
 }
 
-impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
+impl transient_engine::Evaluator<4> for RustBsimEvaluator {
     fn noise_ds(
         &mut self,
         index: usize,
@@ -170,9 +170,9 @@ impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation<4>> {
+    ) -> Option<transient_engine::Evaluation<4>> {
         let handle = self.workspace.handle(index)? as *mut CoBsim4;
-        let mut evaluation = bsim_transient::Evaluation::<4>::default();
+        let mut evaluation = transient_engine::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp_transient(
                 handle,
@@ -190,8 +190,8 @@ impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
         &mut self,
         indices: &[usize],
         terminals: &[[f64; 4]],
-        evaluations: &mut [bsim_transient::Evaluation<4>],
-    ) -> bsim_transient::BatchStatus {
+        evaluations: &mut [transient_engine::Evaluation<4>],
+    ) -> transient_engine::BatchStatus {
         let count = indices.len();
         if count != terminals.len()
             || count != evaluations.len()
@@ -202,10 +202,10 @@ impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
                 .enumerate()
                 .any(|(position, index)| position != index)
         {
-            return bsim_transient::BatchStatus::default();
+            return transient_engine::BatchStatus::default();
         }
         if count == 0 {
-            return bsim_transient::BatchStatus {
+            return transient_engine::BatchStatus {
                 completed: true,
                 attempted: 0,
             };
@@ -225,12 +225,12 @@ impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
             co_bsim4::eval_batch_into_transient(&mut self.workspace, terminals, result_slots)
         };
         if status != OK {
-            return bsim_transient::BatchStatus {
+            return transient_engine::BatchStatus {
                 completed: false,
                 attempted: count,
             };
         }
-        bsim_transient::BatchStatus {
+        transient_engine::BatchStatus {
             completed: true,
             attempted: count,
         }
@@ -243,9 +243,9 @@ impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
         &mut self,
         index: usize,
         terminals: [f64; 4],
-    ) -> Option<bsim_transient::Evaluation<4>> {
+    ) -> Option<transient_engine::Evaluation<4>> {
         let handle = self.workspace.handle(index)? as *mut CoBsim4;
-        let mut evaluation = bsim_transient::Evaluation::<4>::default();
+        let mut evaluation = transient_engine::Evaluation::<4>::default();
         let status = unsafe {
             co_bsim4::eval_vp_dc_transient(
                 handle,
@@ -262,18 +262,18 @@ impl bsim_transient::Evaluator<4> for RustBsimEvaluator {
 }
 
 /// One device family's devices and model data, all solved by the shared
-/// `bsim_transient` engine through that family's `Evaluator`.
+/// `transient_engine` through that family's `Evaluator`.
 #[derive(Clone)]
 enum Family {
     /// Four-terminal native BSIM4 devices on caller-owned handles.
     Bsim4 {
-        devices: Vec<bsim_transient::Device<4>>,
+        devices: Vec<transient_engine::Device<4>>,
         handles: Vec<usize>,
     },
     /// Verilog-A OTFTs (`co_core::otft_va`): three terminals, three internal
     /// nodes and two `ddt` unknowns per device.
     Otft {
-        devices: Vec<bsim_transient::Device<{ otft_va::NODES }>>,
+        devices: Vec<transient_engine::Device<{ otft_va::NODES }>>,
         params: Vec<otft::Params>,
         /// Empty, or one entry per device when channel noise is requested.
         noise: Vec<otft_va::NoiseConstants>,
@@ -360,7 +360,7 @@ fn parse_gear2(integration_method: &str) -> PyResult<bool> {
 fn parse_devices<const N: usize>(
     records: Vec<(Vec<TermRecord>, Vec<i64>)>,
     family: &str,
-) -> PyResult<Vec<bsim_transient::Device<N>>> {
+) -> PyResult<Vec<transient_engine::Device<N>>> {
     records
         .into_iter()
         .enumerate()
@@ -370,7 +370,7 @@ fn parse_devices<const N: usize>(
                     "each {family} device needs {N} terms and rows"
                 )));
             }
-            let mut device = bsim_transient::Device {
+            let mut device = transient_engine::Device {
                 terms: [term((2, 0, 0.0)); N],
                 rows: [None; N],
                 evaluator_index: index,
@@ -386,7 +386,7 @@ fn parse_devices<const N: usize>(
 
 fn devices_valid<const N: usize>(
     circuit: &transient::Problem,
-    devices: &[bsim_transient::Device<N>],
+    devices: &[transient_engine::Device<N>],
 ) -> bool {
     devices.iter().all(|device| {
         device
@@ -404,8 +404,8 @@ fn devices_valid<const N: usize>(
 /// Evaluate every device once at `state` and append its `G`/`C` rows (and
 /// channel noise) in slot order; `Some(position)` names a device that failed.
 #[allow(clippy::too_many_arguments)]
-fn small_signal_rows<const N: usize, E: bsim_transient::Evaluator<N>>(
-    devices: &[bsim_transient::Device<N>],
+fn small_signal_rows<const N: usize, E: transient_engine::Evaluator<N>>(
+    devices: &[transient_engine::Device<N>],
     evaluator: &mut E,
     state: &[f64],
     inputs: &[f64],
@@ -442,7 +442,103 @@ fn small_signal_rows<const N: usize, E: bsim_transient::Evaluator<N>>(
     None
 }
 
+/// Terminal-reduced small-signal records (see
+/// [`transient_engine::reduce_to_terminals`]), appended point by point.
+#[derive(Default)]
+struct TerminalRecords {
+    g: Vec<f64>,
+    c: Vec<f64>,
+    currents: Vec<f64>,
+    saturation: Vec<f64>,
+    values: Vec<f64>,
+}
+
+impl TerminalRecords {
+    fn push<const N: usize, E: transient_engine::Evaluator<N>>(
+        &mut self,
+        evaluator: &mut E,
+        index: usize,
+        values: [f64; N],
+        terminals: usize,
+    ) -> bool {
+        let Some(evaluation) = evaluator.evaluate(index, values) else {
+            return false;
+        };
+        let Some((g, c)) = transient_engine::reduce_to_terminals(&evaluation, terminals) else {
+            return false;
+        };
+        self.g.extend_from_slice(&g);
+        self.c.extend_from_slice(&c);
+        self.currents
+            .extend_from_slice(&evaluation.currents[..terminals]);
+        self.saturation.extend_from_slice(
+            &evaluator
+                .saturation(index, values)
+                .unwrap_or([f64::NAN, f64::NAN]),
+        );
+        self.values.extend_from_slice(&values);
+        true
+    }
+}
+
+/// The slot values of `device` in the expanded `state`.
+fn device_values<const N: usize>(
+    device: &transient_engine::Device<N>,
+    state: &[f64],
+    inputs: &[f64],
+) -> Option<[f64; N]> {
+    let mut values = [0.0; N];
+    for (slot, term) in device.terms.iter().enumerate() {
+        values[slot] = term.resolve(state, inputs)?;
+    }
+    Some(values)
+}
+
+/// `device` at each row of `rows` (terminal voltages, `terminals` per row):
+/// its internal unknowns re-solved at DC with the terminals held, starting
+/// from its slots in `state` and then from the previous row.
+fn sweep_terminals<const N: usize, E: transient_engine::Evaluator<N>>(
+    device: &transient_engine::Device<N>,
+    evaluator: &mut E,
+    state: &[f64],
+    inputs: &[f64],
+    terminals: usize,
+    rows: &[f64],
+    out: &mut TerminalRecords,
+) -> bool {
+    let Some(mut values) = device_values(device, state, inputs) else {
+        return false;
+    };
+    let internal: Vec<usize> = (terminals..N)
+        .filter(|&slot| device.rows[slot].is_some())
+        .collect();
+    for row in rows.chunks_exact(terminals) {
+        values[..terminals].copy_from_slice(row);
+        let settled = transient_engine::settle_device(
+            evaluator,
+            device.evaluator_index,
+            &mut values,
+            &internal,
+            transient_engine::SettleOptions::default(),
+        );
+        if settled != Some(true) || !out.push(evaluator, device.evaluator_index, values, terminals)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 impl DeviceTransientProblem {
+    /// Terminals per device: `(d, g, s, b)` for BSIM4, `(d, g, s)` for the
+    /// OTFT (whose other slots are internal unknowns).
+    fn terminal_count(&self) -> usize {
+        match self.family {
+            Family::Bsim4 { .. } => 4,
+            Family::Otft { .. } => 3,
+        }
+    }
+
     fn record_nodes(&self) -> usize {
         match self.family {
             Family::Bsim4 { .. } => 4,
@@ -494,13 +590,13 @@ impl DeviceTransientProblem {
             let mut settled = state.clone();
             let internal = self.outer_nodes..self.outer_nodes + extra;
             let ok = with_family!(self.family.clone(), (0.0, 0.0), |devices, evaluator| {
-                bsim_transient::settle_internal_unknowns(
+                transient_engine::settle_internal_unknowns(
                     &devices,
                     &mut evaluator,
                     &mut settled,
                     inputs,
                     internal,
-                    bsim_transient::SettleOptions::default(),
+                    transient_engine::SettleOptions::default(),
                 )
             });
             // A block that does not settle keeps its seed; the circuit Newton
@@ -621,12 +717,8 @@ impl DeviceTransientProblem {
             .into_iter()
             .map(otft_params)
             .collect::<PyResult<Vec<_>>>()?;
-        let mut circuit = outer.with_internal_unknowns(OTFT_INTERNAL * terminals.len());
-        // Every internal unknown is algebraic (no charge of its own: d1/s1/gate1
-        // are resistive nodes, xs/xd implicit ddt variables), so the step
-        // controller budgets the circuit's nodes, as with a condensed device.
-        circuit.lte_excluded =
-            (outer.node_count..outer.node_count + OTFT_INTERNAL * terminals.len()).collect();
+        // The internal unknowns join `lte_excluded` (see `Problem::lte_excluded`).
+        let circuit = outer.with_internal_unknowns(OTFT_INTERNAL * terminals.len());
         let shifted = |value: mna::Term| {
             if value.kind == 0 && value.reference >= outer.node_count {
                 mna::Term {
@@ -642,7 +734,7 @@ impl DeviceTransientProblem {
             .enumerate()
             .map(|(k, terminal)| {
                 let base = outer.node_count + OTFT_INTERNAL * k;
-                let mut device = bsim_transient::Device {
+                let mut device = transient_engine::Device {
                     terms: [mna::Term {
                         kind: 0,
                         reference: 0,
@@ -683,9 +775,9 @@ impl DeviceTransientProblem {
 
     #[pyo3(signature = (
         initial, inputs, max_iterations=80,
-        reltol=bsim_transient::DcOptions::SPECTRE_RELTOL,
-        vabstol=bsim_transient::DcOptions::SPECTRE_VABSTOL,
-        iabstol=bsim_transient::DcOptions::SPECTRE_IABSTOL,
+        reltol=transient_engine::DcOptions::SPECTRE_RELTOL,
+        vabstol=transient_engine::DcOptions::SPECTRE_VABSTOL,
+        iabstol=transient_engine::DcOptions::SPECTRE_IABSTOL,
         step_limit=0.25, gmin=1e-12
     ))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -712,13 +804,13 @@ impl DeviceTransientProblem {
         let family = self.family.clone();
         let result = py.detach(move || {
             with_family!(family, (0.0, 0.0), |devices, evaluator| {
-                bsim_transient::solve_dc(
+                transient_engine::solve_dc(
                     &circuit,
                     &devices,
                     &mut evaluator,
                     &initial,
                     inputs,
-                    bsim_transient::DcOptions {
+                    transient_engine::DcOptions {
                         max_iterations,
                         reltol,
                         vabstol,
@@ -738,7 +830,7 @@ impl DeviceTransientProblem {
     }
 
     /// The DC operating point the way Spectre searches for it (see
-    /// `co_core::bsim_transient::solve_dc_homotopy`): Newton from each of
+    /// `co_core::transient_engine::solve_dc_homotopy`): Newton from each of
     /// `guesses` (the circuit's own unknowns) in order, then gmin stepping
     /// from each, then source stepping from zero. Returns
     /// `(converged, state, iterations, residual_inf, method, guess_index)`;
@@ -747,9 +839,9 @@ impl DeviceTransientProblem {
     /// came from (`None` for source stepping).
     #[pyo3(signature = (
         guesses, inputs, max_iterations=80,
-        reltol=bsim_transient::DcOptions::SPECTRE_RELTOL,
-        vabstol=bsim_transient::DcOptions::SPECTRE_VABSTOL,
-        iabstol=bsim_transient::DcOptions::SPECTRE_IABSTOL,
+        reltol=transient_engine::DcOptions::SPECTRE_RELTOL,
+        vabstol=transient_engine::DcOptions::SPECTRE_VABSTOL,
+        iabstol=transient_engine::DcOptions::SPECTRE_IABSTOL,
         step_limit=0.25, gmin=1e-12, gmin_stepping=true, source_stepping=true
     ))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -783,7 +875,7 @@ impl DeviceTransientProblem {
             .collect::<PyResult<Vec<_>>>()?;
         let circuit = self.circuit.clone();
         let family = self.family.clone();
-        let options = bsim_transient::DcOptions {
+        let options = transient_engine::DcOptions {
             max_iterations,
             reltol,
             vabstol,
@@ -791,13 +883,13 @@ impl DeviceTransientProblem {
             step_limit,
             gmin,
         };
-        let homotopy = bsim_transient::Homotopy {
+        let homotopy = transient_engine::Homotopy {
             gmin_stepping,
             source_stepping,
         };
         let found = py.detach(|| {
             with_family!(family, (0.0, 0.0), |devices, evaluator| {
-                bsim_transient::solve_dc_homotopy(
+                transient_engine::solve_dc_homotopy(
                     &circuit,
                     &devices,
                     &mut evaluator,
@@ -899,6 +991,127 @@ impl DeviceTransientProblem {
         ))
     }
 
+    /// Every device at the DC `state` reduced onto its own terminals (its
+    /// internal unknowns eliminated, see
+    /// `co_core::transient_engine::reduce_to_terminals`): returns
+    /// `(terminals, slots, G, C, currents, saturation, values)` with `G`/`C`
+    /// flat `devices x terminals x terminals`, `currents` the DC current
+    /// leaving each terminal node into the device, `saturation` the
+    /// family's `[vds, vdsat]` (NaN where it defines none) and `values` every
+    /// slot's value (internal unknowns included).
+    #[allow(clippy::type_complexity)]
+    fn terminal_small_signal<'py>(
+        &self,
+        py: Python<'py>,
+        state: PyReadonlyArray1<'py, f64>,
+        inputs: PyReadonlyArray1<'py, f64>,
+    ) -> PyResult<(
+        usize,
+        usize,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    )> {
+        let state = state
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("state must be a contiguous float64 array"))?;
+        let inputs = inputs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("inputs must be a contiguous float64 array"))?;
+        let full = self.expand(state, inputs)?;
+        let terminals = self.terminal_count();
+        let mut out = TerminalRecords::default();
+        let failed = with_family!(self.family.clone(), (0.0, 0.0), |devices, evaluator| {
+            devices.iter().position(|device| {
+                device_values(device, &full, inputs).is_none_or(|values| {
+                    !out.push(&mut evaluator, device.evaluator_index, values, terminals)
+                })
+            })
+        });
+        if let Some(position) = failed {
+            return Err(PyValueError::new_err(format!(
+                "device {position}: terminal small-signal evaluation failed"
+            )));
+        }
+        Ok((
+            terminals,
+            self.record_nodes(),
+            out.g.into_pyarray(py),
+            out.c.into_pyarray(py),
+            out.currents.into_pyarray(py),
+            out.saturation.into_pyarray(py),
+            out.values.into_pyarray(py),
+        ))
+    }
+
+    /// Device `device` at each row of `terminal_values` (`points x
+    /// terminals`): its internal unknowns re-solved at DC with the terminals
+    /// held (warm-started from its slots in the DC `state`, then from the
+    /// previous row), reduced onto its terminals. Returns `(G, C, currents,
+    /// saturation, values)` laid out as in `terminal_small_signal`, one entry
+    /// per row.
+    #[allow(clippy::type_complexity)]
+    fn terminal_sweep<'py>(
+        &self,
+        py: Python<'py>,
+        state: PyReadonlyArray1<'py, f64>,
+        inputs: PyReadonlyArray1<'py, f64>,
+        device: usize,
+        terminal_values: PyReadonlyArray2<'py, f64>,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    )> {
+        let state = state
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("state must be a contiguous float64 array"))?;
+        let inputs = inputs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("inputs must be a contiguous float64 array"))?;
+        let terminals = self.terminal_count();
+        if terminal_values.as_array().ncols() != terminals {
+            return Err(PyValueError::new_err(format!(
+                "terminal_values must have {terminals} columns"
+            )));
+        }
+        let rows = terminal_values.as_slice().map_err(|_| {
+            PyValueError::new_err("terminal_values must be a contiguous float64 array")
+        })?;
+        if device >= self.device_count() {
+            return Err(PyValueError::new_err("device index out of range"));
+        }
+        let full = self.expand(state, inputs)?;
+        let mut out = TerminalRecords::default();
+        let ok = with_family!(self.family.clone(), (0.0, 0.0), |devices, evaluator| {
+            sweep_terminals(
+                &devices[device],
+                &mut evaluator,
+                &full,
+                inputs,
+                terminals,
+                rows,
+                &mut out,
+            )
+        });
+        if !ok {
+            return Err(PyValueError::new_err(format!(
+                "device {device}: terminal sweep did not settle"
+            )));
+        }
+        Ok((
+            out.g.into_pyarray(py),
+            out.c.into_pyarray(py),
+            out.currents.into_pyarray(py),
+            out.saturation.into_pyarray(py),
+            out.values.into_pyarray(py),
+        ))
+    }
+
     /// Fixed-grid solve; `record=` asks for per-sample recorders (see
     /// `recording.rs`), returned as the last tuple entry. Recorders see the
     /// solved system, internal unknowns included.
@@ -960,7 +1173,7 @@ impl DeviceTransientProblem {
             self.record_nodes(),
             input_shape.0,
         )?;
-        let options = bsim_transient::Options {
+        let options = transient_engine::Options {
             gear2,
             max_iterations,
             voltage_tolerance,
@@ -974,10 +1187,10 @@ impl DeviceTransientProblem {
                     family,
                     (final_load_tolerance, model_bypass_tolerance),
                     |devices, evaluator| {
-                        bsim_transient::validate_fixed_grid_input(
+                        transient_engine::validate_fixed_grid_input(
                             &circuit, &devices, &initial, times, waveforms,
                         )?;
-                        Ok(bsim_transient::solve_fixed_grid_recording(
+                        Ok(transient_engine::solve_fixed_grid_recording(
                             &circuit,
                             &devices,
                             &mut evaluator,
@@ -1003,8 +1216,8 @@ impl DeviceTransientProblem {
             result.failures,
             result.first_failure.map_or(-1, |value| value as i64),
             result.profile.newton_iterations,
-            result.profile.bsim_evaluations,
-            result.profile.bsim_batches,
+            result.profile.device_evaluations,
+            result.profile.device_batches,
             result.profile.gear2_predictor_steps,
             result.profile.failed_steps,
             recording::recording_dict(py, recording, sample_count)?,
@@ -1022,7 +1235,7 @@ impl DeviceTransientProblem {
         let times = times
             .as_slice()
             .map_err(|_| PyValueError::new_err("times must be a contiguous float64 array"))?;
-        let coefficients = bsim_transient::fixed_grid_integration_coefficients(times, gear2)
+        let coefficients = transient_engine::fixed_grid_integration_coefficients(times, gear2)
             .ok_or_else(|| {
                 PyValueError::new_err(
                     "fixed-grid coefficient times must be finite and strictly increasing",
@@ -1131,8 +1344,8 @@ impl DeviceTransientProblem {
             self.record_nodes(),
             input_count,
         )?;
-        let options = bsim_transient::AdaptiveOptions {
-            newton: bsim_transient::Options {
+        let options = transient_engine::AdaptiveOptions {
+            newton: transient_engine::Options {
                 gear2: true,
                 max_iterations,
                 voltage_tolerance,
@@ -1154,10 +1367,10 @@ impl DeviceTransientProblem {
                     family,
                     (final_load_tolerance, model_bypass_tolerance),
                     |devices, evaluator| {
-                        bsim_transient::validate_fixed_grid_input(
+                        transient_engine::validate_fixed_grid_input(
                             &circuit, &devices, &initial, times, waveforms,
                         )?;
-                        Ok(bsim_transient::solve_adaptive_gear2_recording(
+                        Ok(transient_engine::solve_adaptive_gear2_recording(
                             &circuit,
                             &devices,
                             &mut evaluator,
@@ -1200,8 +1413,8 @@ impl DeviceTransientProblem {
                 result.rejected_steps,
                 result.trial_solves,
                 result.profile.newton_iterations,
-                result.profile.bsim_evaluations,
-                result.profile.bsim_batches,
+                result.profile.device_evaluations,
+                result.profile.device_batches,
                 result.profile.gear2_predictor_steps,
                 result.profile.lte_estimates,
                 result.profile.lte_linear_solves,

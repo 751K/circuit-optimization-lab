@@ -145,10 +145,64 @@ def source_power(topo, bias, node_vals, devices, branch_currents,
     }
 
 
-def operating_regions(topo, bias, node_vals, devices, *, margin=0.0) -> dict:
-    """Per-MOS BSIM operating region with signed PMOS-safe saturation checks."""
+def _region_row(vds, vdsat, margin):
+    if not all(np.isfinite(value) for value in (vds, vdsat)):
+        return None
+    return {
+        "status": "valid",
+        "saturated": bool(abs(vds) >= abs(vdsat) + float(margin)),
+        "vds_v": float(vds),
+        "vdsat_v": float(vdsat),
+        "headroom_v": abs(vds) - abs(vdsat),
+    }
+
+
+def _engine_at_node_voltages(topo, bias, node_vals, devices):
+    """The shared engine's terminal evaluation of every device at
+    ``node_vals`` (internal unknowns settled at DC with the terminals held),
+    or ``None`` when the engine does not carry these devices without their
+    own terminal model."""
+    if not devices or not all(
+            getattr(dev, "TRANSIENT_BACKEND", None) == "otft_va"
+            for dev in devices.values()):
+        return None
+    from ._rust_lti import engine_small_signal
+    from .compact_models.bsim4.rust_transient import build_device_problem
+    from .compiled_topology import CompiledTopology
+
+    plan = CompiledTopology(topo, bias)
+    problem = build_device_problem(plan, devices, None)
+    return engine_small_signal(problem, plan, topo.guess_vector(node_vals))
+
+
+def operating_regions(topo, bias, node_vals, devices, *, margin=0.0,
+                      engine=None) -> dict:
+    """Per-device operating region with signed PMOS-safe saturation checks.
+
+    A device the shared engine carries reports the engine's own channel
+    ``[vds, vdsat]`` at its solved internal state (``engine``, an
+    :class:`~circuitopt._rust_lti.EngineSmallSignal`; built here from
+    ``node_vals`` when not given). For the Verilog-A OTFT that is the
+    intrinsic ``I(d1,d)`` channel: ``vds = V(d) - V(d1)`` and ``vdsat =
+    -vods``, the model's own source-end overdrive, so the device is saturated
+    once the drain-end overdrive argument ``V(d) - V(g) + Vfb`` falls through
+    zero (see ``co_core::otft_va::saturation``). A compact model with its own
+    ``get_operating_point`` (BSIM4 PDKs) reports its own ``vds``/``vdsat``.
+    """
+    if engine is None:
+        try:
+            engine = _engine_at_node_voltages(topo, bias, node_vals, devices)
+        except Exception as exc:
+            raise ModelEvaluationError(
+                "circuit", "saturation operating-point evaluation", exc) from exc
     rows = {}
     for name, drain, gate, source in topo.devices:
+        if (engine is not None and engine.saturation is not None
+                and name in engine.index):
+            vds, vdsat = engine.region(name)
+            row = _region_row(vds, vdsat, margin)
+            rows[name] = row or {"status": "unsupported", "saturated": None}
+            continue
         dev = devices[name]
         getter = getattr(dev, "get_operating_point", None)
         if not callable(getter):
@@ -162,17 +216,10 @@ def operating_regions(topo, bias, node_vals, devices, *, margin=0.0) -> dict:
         except Exception as exc:
             raise ModelEvaluationError(
                 name, "saturation operating-point evaluation", exc) from exc
-        vds = float(op["vds"])
-        vdsat = float(op["vdsat"])
-        if not all(np.isfinite(value) for value in (vds, vdsat)):
+        row = _region_row(float(op["vds"]), float(op["vdsat"]), margin)
+        if row is None:
             raise ValueError(f"{name}: non-finite saturation operating point")
-        rows[name] = {
-            "status": "valid",
-            "saturated": bool(abs(vds) >= abs(vdsat) + float(margin)),
-            "vds_v": vds,
-            "vdsat_v": vdsat,
-            "headroom_v": abs(vds) - abs(vdsat),
-        }
+        rows[name] = row
     return rows
 
 

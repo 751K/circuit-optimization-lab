@@ -50,6 +50,290 @@ pub struct DenseSystem {
     /// with. Empty (and never touched) unless [`DenseSystem::track_row_scale`]
     /// turned it on.
     pub row_scale: Vec<f64>,
+    /// Device-private unknowns condensed out of the dense factorisation (see
+    /// [`DenseSystem::set_private_groups`]); `None` solves the full matrix.
+    condensation: Option<Box<Condensation>>,
+    /// Power-of-two row and column scales of the last full dense
+    /// factorisation (see [`DenseSystem::equilibrate`]).
+    row_equilibration: Vec<f64>,
+    column_equilibration: Vec<f64>,
+}
+
+/// Componentwise backward error a condensed solve must reach to be used:
+/// `|J x + r|_i <= tol * (|J| |x| + |r|)_i` for every row `i` (Oettli and
+/// Prager). A few hundred ulps -- what a stable partial-pivot LU delivers on
+/// these systems, row by row. Componentwise rather than normwise because it
+/// is invariant under scaling any row or column: a normwise bound is
+/// dominated by the largest entries, so an unknown written in small units
+/// (large column entries) loosens the test for every other unknown, and the
+/// units a device model happens to choose would decide which answers pass.
+const CONDENSED_BACKWARD_ERROR: f64 = 1e-13;
+
+/// One device's private unknowns -- rows and columns no element but this
+/// device touches -- and the device's other unknowns they couple to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrivateGroup {
+    pub private: Vec<usize>,
+    pub ports: Vec<usize>,
+}
+
+/// Static condensation of the private groups: each group's block is factored
+/// on its own and folded onto its ports as a Schur complement, the outer
+/// unknowns are factored densely, and the private ones are back-substituted.
+/// Exact -- the elimination order a sparse solver would choose -- but the
+/// dense factorisation runs on the outer unknowns only.
+#[derive(Debug)]
+struct Condensation {
+    outer: Vec<usize>,
+    /// Full index -> position in `outer` (`usize::MAX` when private).
+    position: Vec<usize>,
+    groups: Vec<PrivateGroup>,
+    factors: Vec<GroupFactors>,
+    reduced: Vec<f64>,
+    reduced_pivots: Vec<usize>,
+    /// Whether the last `factor_neg_rhs` used the condensed factors (false:
+    /// a private block was singular and the full matrix was factored).
+    active: bool,
+}
+
+#[derive(Debug, Default)]
+struct GroupFactors {
+    lu: Vec<f64>,
+    pivots: Vec<usize>,
+    /// `Y_pp^-1 Y_pq`, row-major `p x q`.
+    coupling: Vec<f64>,
+    /// `Y_qp`, row-major `q x p`.
+    port_rows: Vec<f64>,
+}
+
+impl Condensation {
+    fn new(size: usize, groups: Vec<PrivateGroup>) -> Option<Self> {
+        let mut position = vec![0usize; size];
+        let mut private = vec![false; size];
+        for group in &groups {
+            for &i in &group.private {
+                if i >= size || private[i] {
+                    return None;
+                }
+                private[i] = true;
+            }
+            if group.ports.iter().any(|&j| j >= size) {
+                return None;
+            }
+        }
+        let mut outer = Vec::with_capacity(size);
+        for index in 0..size {
+            if private[index] {
+                position[index] = usize::MAX;
+            } else {
+                position[index] = outer.len();
+                outer.push(index);
+            }
+        }
+        if outer.is_empty() || outer.len() == size {
+            return None;
+        }
+        let m = outer.len();
+        let factors = groups.iter().map(|_| GroupFactors::default()).collect();
+        Some(Self {
+            outer,
+            position,
+            groups,
+            factors,
+            reduced: vec![0.0; m * m],
+            reduced_pivots: vec![0; m],
+            active: false,
+        })
+    }
+
+    /// Factor `jacobian` (row-major, `size x size`, left untouched) and solve
+    /// `jacobian * x = -rhs` in place. False, with `rhs` unchanged, if any
+    /// block is singular or the answer fails [`Condensation::solve_checked`].
+    fn factor_neg_rhs(&mut self, jacobian: &[f64], size: usize, rhs: &mut [f64]) -> bool {
+        self.active = false;
+        let m = self.outer.len();
+        let at = |r: usize, c: usize| jacobian[r * size + c];
+        for (r, &i) in self.outer.iter().enumerate() {
+            for (c, &j) in self.outer.iter().enumerate() {
+                self.reduced[r * m + c] = at(i, j);
+            }
+        }
+        let mut column = Vec::new();
+        for (group, f) in self.groups.iter().zip(self.factors.iter_mut()) {
+            let p = group.private.len();
+            let q = group.ports.len();
+            f.lu.clear();
+            f.lu.extend(
+                group
+                    .private
+                    .iter()
+                    .flat_map(|&i| group.private.iter().map(move |&j| (i, j)))
+                    .map(|(i, j)| at(i, j)),
+            );
+            f.pivots.resize(p, 0);
+            // Factor Y_pp while solving its first column of -Y_pq; the other
+            // columns reuse the factors.
+            f.coupling.resize(p * q, 0.0);
+            column.clear();
+            column.resize(p, 0.0);
+            for c in 0..q {
+                for (k, &i) in group.private.iter().enumerate() {
+                    column[k] = -at(i, group.ports[c]);
+                }
+                let ok = if c == 0 {
+                    factor_dense_neg_rhs_in_place(&mut f.lu, &mut column, &mut f.pivots)
+                } else {
+                    solve_dense_lu_neg_rhs_in_place(&f.lu, &f.pivots, &mut column)
+                };
+                if !ok {
+                    return false;
+                }
+                for (k, value) in column.iter().enumerate() {
+                    f.coupling[k * q + c] = *value;
+                }
+            }
+            if q == 0 {
+                column.fill(0.0);
+                if !factor_dense_neg_rhs_in_place(&mut f.lu, &mut column, &mut f.pivots) {
+                    return false;
+                }
+            }
+            f.port_rows.clear();
+            f.port_rows.extend(
+                group
+                    .ports
+                    .iter()
+                    .flat_map(|&j| group.private.iter().map(move |&k| (j, k)))
+                    .map(|(j, k)| at(j, k)),
+            );
+            // Schur complement onto the ports: Y_qq -= Y_qp (Y_pp^-1 Y_pq).
+            for (a, &port_row) in group.ports.iter().enumerate() {
+                let row = self.position[port_row];
+                for (b, &port_col) in group.ports.iter().enumerate() {
+                    let mut sum = 0.0;
+                    for k in 0..p {
+                        sum += f.port_rows[a * p + k] * f.coupling[k * q + b];
+                    }
+                    self.reduced[row * m + self.position[port_col]] -= sum;
+                }
+            }
+        }
+        let mut reduced_rhs = vec![0.0; m];
+        if !factor_dense_neg_rhs_in_place(
+            &mut self.reduced,
+            &mut reduced_rhs,
+            &mut self.reduced_pivots,
+        ) {
+            return false;
+        }
+        self.active = true;
+        self.solve_checked(jacobian, size, rhs)
+    }
+
+    /// Solve `jacobian * x = -rhs` in place against the stored factors, then
+    /// check the answer against `jacobian` itself: one step of iterative
+    /// refinement when the componentwise backward error is above
+    /// [`CONDENSED_BACKWARD_ERROR`], and false if it still is. A private block
+    /// pivots only inside itself, so this is what guarantees the condensed
+    /// answer is as good as a full partial-pivot LU's -- or is not used. On
+    /// false `rhs` is left as it came in.
+    fn solve_checked(&self, jacobian: &[f64], size: usize, rhs: &mut [f64]) -> bool {
+        let original = rhs.to_vec();
+        let solved = self.solve_refined(jacobian, size, &original, rhs);
+        if !solved {
+            rhs.copy_from_slice(&original);
+        }
+        solved
+    }
+
+    fn solve_refined(
+        &self,
+        jacobian: &[f64],
+        size: usize,
+        original: &[f64],
+        rhs: &mut [f64],
+    ) -> bool {
+        if !self.solve_neg_rhs(rhs) {
+            return false;
+        }
+        let mut defect = original.to_vec();
+        for attempt in 0..2 {
+            // defect = J x + r (zero for an exact solve of J x = -r), checked
+            // row by row against that row's own |J| |x| + |r|.
+            defect.copy_from_slice(original);
+            let mut stable = true;
+            for (row, d) in defect.iter_mut().enumerate() {
+                let line = &jacobian[row * size..(row + 1) * size];
+                let mut sum = 0.0;
+                let mut bound = original[row].abs();
+                for (a, x) in line.iter().zip(rhs.iter()) {
+                    let term = a * x;
+                    sum += term;
+                    bound += term.abs();
+                }
+                *d += sum;
+                stable &= d.abs() <= CONDENSED_BACKWARD_ERROR * bound;
+            }
+            if stable {
+                return true;
+            }
+            if attempt == 1 {
+                return false;
+            }
+            // J dx = -defect, x += dx.
+            if !self.solve_neg_rhs(&mut defect) {
+                return false;
+            }
+            for (x, dx) in rhs.iter_mut().zip(&defect) {
+                *x += dx;
+            }
+        }
+        false
+    }
+
+    /// Solve `jacobian * x = -rhs` in place against the stored factors.
+    fn solve_neg_rhs(&self, rhs: &mut [f64]) -> bool {
+        // z_p = Y_pp^-1 (-r_p): the private solve with the ports held at zero,
+        // every group's `z_p` back to back in one buffer.
+        let mut private_solutions = Vec::with_capacity(self.position.len() - self.outer.len());
+        let mut reduced_rhs: Vec<f64> = self.outer.iter().map(|&i| rhs[i]).collect();
+        for (group, f) in self.groups.iter().zip(&self.factors) {
+            let p = group.private.len();
+            let start = private_solutions.len();
+            private_solutions.extend(group.private.iter().map(|&i| rhs[i]));
+            let z = &mut private_solutions[start..];
+            if !solve_dense_lu_neg_rhs_in_place(&f.lu, &f.pivots, z) {
+                return false;
+            }
+            // -r_q -= Y_qp z_p  <=>  r_q += Y_qp z_p.
+            for (a, &port) in group.ports.iter().enumerate() {
+                let row = &f.port_rows[a * p..(a + 1) * p];
+                let sum: f64 = row.iter().zip(z.iter()).map(|(y, v)| y * v).sum();
+                reduced_rhs[self.position[port]] += sum;
+            }
+        }
+        if !solve_dense_lu_neg_rhs_in_place(&self.reduced, &self.reduced_pivots, &mut reduced_rhs) {
+            return false;
+        }
+        for (r, &i) in self.outer.iter().enumerate() {
+            rhs[i] = reduced_rhs[r];
+        }
+        // x_p = z_p - (Y_pp^-1 Y_pq) x_q.
+        let mut offset = 0;
+        for (group, f) in self.groups.iter().zip(&self.factors) {
+            let q = group.ports.len();
+            let z = &private_solutions[offset..offset + group.private.len()];
+            offset += group.private.len();
+            for (k, &i) in group.private.iter().enumerate() {
+                let mut value = z[k];
+                for (c, &port) in group.ports.iter().enumerate() {
+                    value -= f.coupling[k * q + c] * rhs[port];
+                }
+                rhs[i] = value;
+            }
+        }
+        rhs.iter().all(|value| value.is_finite())
+    }
 }
 
 impl DenseSystem {
@@ -61,6 +345,9 @@ impl DenseSystem {
             jacobian: vec![0.0; size * size],
             sparse: None,
             row_scale: Vec::new(),
+            condensation: None,
+            row_equilibration: vec![1.0; size],
+            column_equilibration: vec![1.0; size],
         }
     }
 
@@ -80,6 +367,9 @@ impl DenseSystem {
             jacobian: Vec::new(),
             sparse: Some(crate::sparse::SparseJacobian::new(size)),
             row_scale: Vec::new(),
+            condensation: None,
+            row_equilibration: Vec::new(),
+            column_equilibration: Vec::new(),
         }
     }
 
@@ -89,6 +379,18 @@ impl DenseSystem {
 
     pub fn is_sparse(&self) -> bool {
         self.sparse.is_some()
+    }
+
+    /// Condense these device-private unknowns out of every dense solve. Each
+    /// group's `private` unknowns must be touched by no element other than
+    /// the one device whose `ports` they couple to. Ignored in sparse mode,
+    /// whose own ordering already eliminates them cheaply.
+    pub fn set_private_groups(&mut self, groups: Vec<PrivateGroup>) {
+        self.condensation = if self.sparse.is_none() && !groups.is_empty() {
+            Condensation::new(self.size, groups).map(Box::new)
+        } else {
+            None
+        };
     }
 
     /// Record, per row, the largest single residual contribution (see
@@ -146,7 +448,16 @@ impl DenseSystem {
     pub fn factor_neg_rhs(&mut self, pivots: &mut [usize], pivot_tolerance: f64) -> bool {
         match &mut self.sparse {
             Some(sparse) => sparse.solve_neg_rhs(&mut self.residual, pivot_tolerance),
-            None => factor_dense_neg_rhs_in_place(&mut self.jacobian, &mut self.residual, pivots),
+            None => {
+                if self.solve_condensed() {
+                    return true;
+                }
+                self.equilibrate();
+                let solved =
+                    factor_dense_neg_rhs_in_place(&mut self.jacobian, &mut self.residual, pivots);
+                self.unscale_solution();
+                solved
+            }
         }
     }
 
@@ -154,7 +465,19 @@ impl DenseSystem {
     pub fn solve_with_factors(&self, pivots: &[usize], rhs: &mut [f64]) -> bool {
         match &self.sparse {
             Some(sparse) => sparse.solve_with_factors(rhs),
-            None => solve_dense_lu_neg_rhs_in_place(&self.jacobian, pivots, rhs),
+            None => match &self.condensation {
+                Some(c) if c.active => c.solve_checked(&self.jacobian, self.size, rhs),
+                _ => {
+                    for (value, scale) in rhs.iter_mut().zip(&self.row_equilibration) {
+                        *value *= scale;
+                    }
+                    let solved = solve_dense_lu_neg_rhs_in_place(&self.jacobian, pivots, rhs);
+                    for (value, scale) in rhs.iter_mut().zip(&self.column_equilibration) {
+                        *value *= scale;
+                    }
+                    solved
+                }
+            },
         }
     }
 
@@ -162,11 +485,81 @@ impl DenseSystem {
     ///
     /// Dispatches to the dense or sparse factorisation. `pivot_tolerance`
     /// applies only to the sparse path, where preferring the diagonal buys
-    /// sparsity; the dense path is strict partial pivoting as before.
+    /// sparsity; the dense path is strict partial pivoting on the
+    /// equilibrated matrix.
     pub fn solve_neg_rhs(&mut self, pivot_tolerance: f64) -> bool {
         match &mut self.sparse {
             Some(sparse) => sparse.solve_neg_rhs(&mut self.residual, pivot_tolerance),
-            None => solve_dense_neg_rhs_in_place(&mut self.jacobian, &mut self.residual),
+            None => {
+                if self.solve_condensed() {
+                    return true;
+                }
+                self.equilibrate();
+                let solved = solve_dense_neg_rhs_in_place(&mut self.jacobian, &mut self.residual);
+                self.unscale_solution();
+                solved
+            }
+        }
+    }
+
+    /// The condensed solve (see [`Condensation`]), leaving `residual`
+    /// untouched and the condensation inactive when it is not used.
+    fn solve_condensed(&mut self) -> bool {
+        let Some(c) = &mut self.condensation else {
+            return false;
+        };
+        if c.factor_neg_rhs(&self.jacobian, self.size, &mut self.residual) {
+            return true;
+        }
+        c.active = false;
+        false
+    }
+
+    /// Equilibrate the dense Jacobian and residual in place before a full
+    /// factorisation: `J <- R J C`, `r <- R r`, with `R` and `C` diagonal
+    /// powers of two (so the scaling itself is exact) that bring every row's,
+    /// then every column's, largest entry into `[1, 2)` -- LAPACK `dgeequ`'s
+    /// scaling. Partial pivoting then compares entries in the matrix's own
+    /// proportions rather than in whatever units each equation and unknown
+    /// happens to be written in (volts, amperes, a device's scaled `ddt`
+    /// variables). The scaled system's solution is `C^-1 x`;
+    /// [`DenseSystem::unscale_solution`] maps it back.
+    fn equilibrate(&mut self) {
+        let n = self.size;
+        for ((line, scale), residual) in self
+            .jacobian
+            .chunks_exact_mut(n)
+            .zip(self.row_equilibration.iter_mut())
+            .zip(self.residual.iter_mut())
+        {
+            *scale = power_of_two_reciprocal(line.iter().fold(0.0f64, |m, v| m.max(v.abs())));
+            for value in line.iter_mut() {
+                *value *= *scale;
+            }
+            *residual *= *scale;
+        }
+        let columns = &mut self.column_equilibration;
+        columns.fill(0.0);
+        for line in self.jacobian.chunks_exact(n) {
+            for (largest, value) in columns.iter_mut().zip(line) {
+                *largest = largest.max(value.abs());
+            }
+        }
+        for scale in columns.iter_mut() {
+            *scale = power_of_two_reciprocal(*scale);
+        }
+        for line in self.jacobian.chunks_exact_mut(n) {
+            for (value, scale) in line.iter_mut().zip(columns.iter()) {
+                *value *= scale;
+            }
+        }
+    }
+
+    /// Map the equilibrated system's solution back to the unknowns' own
+    /// units: `x = C y`.
+    fn unscale_solution(&mut self) {
+        for (value, scale) in self.residual.iter_mut().zip(&self.column_equilibration) {
+            *value *= scale;
         }
     }
 
@@ -372,6 +765,18 @@ impl DenseSystem {
     }
 }
 
+/// `2^-e` for `2^e <= |value| < 2^(e+1)`: the power of two that brings
+/// `|value|` into `[1, 2)`, or `1` for a zero, subnormal or non-finite value.
+fn power_of_two_reciprocal(value: f64) -> f64 {
+    if !value.is_normal() {
+        return 1.0;
+    }
+    // The biased exponent field holds `e + 1023`, so `2^-e` has biased
+    // exponent `2046 - (e + 1023)`; clamped to stay a normal number.
+    let biased = ((value.to_bits() >> 52) & 0x7ff) as i64;
+    f64::from_bits(((2046 - biased).clamp(1, 2046) as u64) << 52)
+}
+
 /// Solve `matrix * x = -rhs` using the historical in-place GEPP algorithm.
 pub fn solve_dense_neg_rhs_in_place(matrix: &mut [f64], rhs: &mut [f64]) -> bool {
     let n = rhs.len();
@@ -531,6 +936,69 @@ fn back_substitute_lu(lu: &[f64], rhs: &mut [f64]) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn condensed_private_groups_match_the_full_factorisation() {
+        // 7 unknowns: outer {0,1,2}; device A owns {3,4} on ports {0,1};
+        // device B owns {5,6} on ports {1,2}.
+        let n = 7;
+        let mut jac = vec![0.0; n * n];
+        let couple = |jac: &mut Vec<f64>, set: &[usize], seed: f64| {
+            for (a, &i) in set.iter().enumerate() {
+                for (b, &j) in set.iter().enumerate() {
+                    let v = ((seed + (a * 5 + b * 3) as f64) * 0.71).sin();
+                    jac[i * n + j] += if i == j { 4.0 + v } else { v };
+                }
+            }
+        };
+        couple(&mut jac, &[0, 1, 3, 4], 1.0);
+        couple(&mut jac, &[1, 2, 5, 6], 2.0);
+        jac[2 * n + 2] += 1e-3; // an outer-only element
+        jac[2] += 0.3; // (0, 2)
+        let residual = vec![0.4, -1.0, 0.25, 0.7, -0.2, 0.05, 1.3];
+        let second = vec![-0.3, 0.6, 0.1, 0.0, 0.9, -0.4, 0.2];
+        let groups = vec![
+            PrivateGroup {
+                private: vec![3, 4],
+                ports: vec![0, 1],
+            },
+            PrivateGroup {
+                private: vec![5, 6],
+                ports: vec![1, 2],
+            },
+        ];
+        let run = |condense: bool| {
+            let mut s = DenseSystem::new(n);
+            if condense {
+                s.set_private_groups(groups.clone());
+                assert!(s.condensation.is_some());
+            }
+            s.jacobian.copy_from_slice(&jac);
+            s.residual.copy_from_slice(&residual);
+            let mut once = DenseSystem::new(n);
+            if condense {
+                once.set_private_groups(groups.clone());
+            }
+            once.jacobian.copy_from_slice(&jac);
+            once.residual.copy_from_slice(&residual);
+            assert!(once.solve_neg_rhs(1.0));
+            let mut pivots = vec![0; n];
+            assert!(s.factor_neg_rhs(&mut pivots, 1.0));
+            let mut again = second.clone();
+            assert!(s.solve_with_factors(&pivots, &mut again));
+            (once.residual.clone(), s.residual.clone(), again)
+        };
+        let (a1, b1, c1) = run(true);
+        let (a0, b0, c0) = run(false);
+        for (x, y) in a1
+            .iter()
+            .chain(&b1)
+            .chain(&c1)
+            .zip(a0.iter().chain(&b0).chain(&c0))
+        {
+            assert!((x - y).abs() <= 1e-12 * y.abs().max(1.0), "{x} vs {y}");
+        }
+    }
+
     fn solved(reference: usize) -> Term {
         Term {
             kind: 0,
@@ -562,6 +1030,46 @@ mod tests {
             Some(5.0)
         );
         assert_eq!(rail(6.0).resolve(&state, &inputs), Some(6.0));
+    }
+
+    /// Rewriting one unknown and its defining equation in other units (row
+    /// times `k`, column over `k`) leaves the dense solve's answer unchanged:
+    /// it pivots on the equilibrated matrix. Unscaled, `k = 1e12` would win the
+    /// first pivot and the `k = 1e-12` row would never be chosen.
+    #[test]
+    fn dense_solve_does_not_depend_on_an_unknowns_units() {
+        let base = [4.0, 1.0, 2.0, 1.0, 3.0, 1.0, 2.0, 1.0, 5.0];
+        let rhs = [1.0, -2.0, 0.5];
+        let solve = |k: f64| {
+            let mut system = DenseSystem::new(3);
+            for row in 0..3 {
+                for col in 0..3 {
+                    let row_unit = if row == 2 { k } else { 1.0 };
+                    let col_unit = if col == 2 { 1.0 / k } else { 1.0 };
+                    system.add_jacobian(row, col, base[row * 3 + col] * row_unit * col_unit);
+                }
+                system.residual[row] = rhs[row] * if row == 2 { k } else { 1.0 };
+            }
+            let mut pivots = [0; 3];
+            assert!(system.factor_neg_rhs(&mut pivots, 1.0));
+            let mut x = system.residual.clone();
+            x[2] /= k;
+            // A second right-hand side through the retained factors.
+            let mut again = rhs.to_vec();
+            again[2] *= k;
+            assert!(system.solve_with_factors(&pivots, &mut again));
+            again[2] /= k;
+            (x, again)
+        };
+        let (reference, _) = solve(1.0);
+        for k in [1e12, 1e-12, 3.0e7] {
+            let (x, again) = solve(k);
+            for i in 0..3 {
+                let tol = 1e-14 * reference[i].abs().max(1.0);
+                assert!((x[i] - reference[i]).abs() < tol, "k={k:e} x{i}");
+                assert!((again[i] - reference[i]).abs() < tol, "k={k:e} again x{i}");
+            }
+        }
     }
 
     #[test]

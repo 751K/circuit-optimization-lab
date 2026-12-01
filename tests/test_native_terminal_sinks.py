@@ -76,7 +76,7 @@ def _sums_from_history(taps, columns, currents, charges, coefficients):
 def test_solver_sums_match_history_reconstruction(kw, monkeypatch):
     from circuitopt.compact_models.bsim4 import rust_transient
 
-    original = rust_transient.solve_bsim4_rust
+    original = rust_transient.solve_native_transient
     seen = {}
 
     def with_history(*args, **kwargs):
@@ -86,7 +86,7 @@ def test_solver_sums_match_history_reconstruction(kw, monkeypatch):
             kwargs["record"], out[2], out[-1])
         return out
 
-    monkeypatch.setattr(rust_transient, "solve_bsim4_rust", with_history)
+    monkeypatch.setattr(rust_transient, "solve_native_transient", with_history)
     res = _run(**kw)
     columns, taps = seen["request"]["terminal_sinks"]
     rec = seen["recording"]

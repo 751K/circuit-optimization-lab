@@ -181,6 +181,34 @@ def test_pmos_chopper_analysis_runs_on_default_afe_static_phases():
     assert "Static phase" in result["analysis_note"]
 
 
+def test_switch_channel_charge_is_the_engine_gate_charge_above_off_state():
+    """Charge injection reads each switch's channel charge off the device
+    engine: the gate charge released over the turn-off swing beyond what the
+    off-state capacitance carries."""
+    from circuitopt.ac_solver import ac_solve
+
+    build = build_afe_pmos_chopper(switch_size=(5000.0, 30.0))
+    all_sizes = {**SIZES, **build.switch_sizes}
+    pbias = pmos_chopper_phase_bias(BIAS, "A")
+    ac = ac_solve(all_sizes, pbias, np.array([1.0]), topo=build.topology)
+    engine = ac._engine_small_signal
+    name = next(n for n in build.switch_names if n.endswith("_A"))
+    k = engine.index[name]
+    vd, vg, vs = engine.values[k, :3]
+    vg_off = float(BIAS["VDD"])
+    q = engine.channel_charge(name, vg_off)
+    # Converged in the sweep resolution.
+    assert q == pytest.approx(engine.channel_charge(name, vg_off, points=257),
+                              rel=1e-4)
+    # Bounded by the on-state excess capacitance over the full swing.
+    _, ct, *_ = engine.sweep(name, [[vd, vg, vs], [vd, vg_off, vs]])
+    excess = ct[0, 1, 1] - ct[1, 1, 1]
+    assert excess > 0.0
+    assert 0.0 < q < excess * abs(vg_off - vg)
+    # The swept on-state point is the solved state itself.
+    assert ct[0, 1, 1] == pytest.approx(engine.Ct[k, 1, 1], rel=1e-9)
+
+
 def test_pmos_chopper_auto_seed_handles_changed_ui_sizes():
     freqs = np.array([1.0, 10.0, 100.0])
     result = pmos_chopper_analysis(
@@ -420,6 +448,33 @@ def test_pmos_chopper_pss_shooting_smoke_converges():
     assert result["shooting_period_runs"] <= 3
 
 
+def test_pmos_chopper_pnoise_does_not_gate_engine_switches():
+    """The OTFT switches are engine devices: each contributes its own noise
+    statements along the orbit (as in Spectre), so a conductance-gating
+    request names them as not gated and changes nothing."""
+    from circuitopt.pnoise_solver import pnoise_solve
+
+    pss = pmos_chopper_pss(
+        CHOPPER_UI_SIZES, CHOPPER_UI_BIAS, 225.0, switch_size=(5000.0, 30.0),
+        edge_time=20e-6, n_points=17, refine_edges=False,
+        charge_injection=False, tstab_periods=0, max_shooting_iters=2,
+        residual_tol=1e-5)
+    names = tuple(pss["switch_names"])
+
+    def run(**kwargs):
+        return pnoise_solve(
+            CHOPPER_UI_SIZES, CHOPPER_UI_BIAS, np.array([1.0, 10.0]),
+            pss_result=pss, fundamental=225.0, max_sideband=1,
+            n_period_samples=8, cache_linearization=False, gains=1.0,
+            **kwargs)
+
+    plain = run()
+    asked = run(gds_noise_devices=names)
+    assert asked["pnoise_conductance_gated_devices"] == ()
+    assert asked["pnoise_engine_noise_devices_not_gated"] == tuple(sorted(names))
+    np.testing.assert_array_equal(asked["out_psd"], plain["out_psd"])
+
+
 def test_pmos_chopper_pss_rejects_adaptive():
     with pytest.raises(ValueError, match="does not support adaptive=True"):
         pmos_chopper_pss(
@@ -536,8 +591,8 @@ def test_pmos_chopper_pnoise_matches_cadence_band(chop_d3_slow_pss):
     r = pmos_chopper_pnoise(
         _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=pss,
         nf=_CHOP_D3_NF, corner="slow", band=(0.05, 100.0))
-    assert r["method"] == "pss_time_domain_floquet_adjoint"
-    assert r["pnoise_time_domain_used"] is True
+    assert r["method"] == "pss_discrete_orbit_adjoint"
+    assert r["pnoise_discrete_used"] is True
     assert np.all(np.isfinite(r["out_psd"])) and np.all(r["out_psd"] > 0.0)
     assert r["max_sideband"] == 32
     assert r["pnoise_device_internal_states"] == 5 * len(pss["topology"].devices)
@@ -560,12 +615,13 @@ def test_pmos_chopper_pnoise_time_domain_is_truncation_free(chop_d3_slow_pss):
     pss = chop_d3_slow_pss
     freqs = np.array([0.05, 1.0, 100.0])
 
-    def irn(td, K):
+    def irn(td, K, discrete=False):
         r = pmos_chopper_pnoise(
             _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=copy.deepcopy(pss),
             nf=_CHOP_D3_NF, corner="slow", band=(0.05, 100.0),
-            time_domain=td, max_sideband=K)
-        return r["out_uV_band"], bool(r.get("pnoise_time_domain_used"))
+            time_domain=td, max_sideband=K, discrete=discrete)
+        used = r.get("pnoise_discrete_used" if discrete else "pnoise_time_domain_used")
+        return r["out_uV_band"], bool(used)
 
     td_lo, used_lo = irn(True, 16)
     td_hi, used_hi = irn(True, 64)
@@ -580,6 +636,12 @@ def test_pmos_chopper_pnoise_time_domain_is_truncation_free(chop_d3_slow_pss):
     # the absolute TD bound still separates the two.
     del hb_spread
     assert td_spread < 2e-3
+    # The discrete-orbit adjoint (the default) is exact in the sideband index
+    # too: only the fold's K truncation remains.
+    d_lo, d_used = irn(True, 16, discrete=True)
+    d_hi, _ = irn(True, 64, discrete=True)
+    assert d_used
+    assert abs(d_hi - d_lo) / d_hi < 2e-3
 
 
 @pytest.mark.cadence_regression
@@ -594,7 +656,7 @@ def test_pmos_chopper_pac_matches_cadence_baseband_gain(chop_d3_slow_pss):
     pac = pmos_chopper_pac(
         _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=pss,
         nf=_CHOP_D3_NF, corner="slow")
-    assert pac["method"] == "pss_time_domain"
+    assert pac["method"] == "pss_discrete_orbit"
     assert pac["pac_device_internal_states"] == 5 * len(pss["topology"].devices)
     assert pac["pac_state_size"] == pss["topology"].n + 5 * len(pss["topology"].devices)
     g = pac["gains"]
@@ -634,7 +696,7 @@ def test_pmos_chopper_pac_time_domain_matches_cadence(
     pss = chop_d3_typical_gear2_pss
     td = pmos_chopper_pac(
         _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=pss,
-        nf=_CHOP_D3_NF, corner="typical")
+        nf=_CHOP_D3_NF, corner="typical", discrete=False)
     assert td["method"] == "pss_time_domain"
     assert td["pac_td_integration"] == "gear2"
     assert td["pac_device_internal_states"] == 5 * len(pss["topology"].devices)

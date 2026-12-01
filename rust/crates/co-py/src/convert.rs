@@ -134,9 +134,9 @@ pub(crate) fn complex_rows_into_array3<'py>(
 }
 
 /// A campaign spec's optional `"dc_tolerances": [reltol, vabstol, iabstol]`,
-/// Spectre's defaults when absent (see `co_core::bsim_transient::DcOptions`).
+/// Spectre's defaults when absent (see `co_core::transient_engine::DcOptions`).
 pub(crate) fn dc_tolerances(spec: &Bound<'_, PyDict>) -> PyResult<[f64; 3]> {
-    use co_core::bsim_transient::DcOptions;
+    use co_core::transient_engine::DcOptions;
     Ok(optional_field(spec, "dc_tolerances")?.unwrap_or([
         DcOptions::SPECTRE_RELTOL,
         DcOptions::SPECTRE_VABSTOL,

@@ -785,7 +785,17 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
             w[idx[node]] = weight
     h = period / N
     tm = np.arange(N) * h
-    I_n = np.eye(n_state, dtype=complex)
+    # Only states that carry charge -- a nonzero column of C at some sample --
+    # feed one step into the next: every propagator A^-1 C/h vanishes on the
+    # other columns. The recurrences, the monodromy and the periodic boundary
+    # therefore run on those r states (exactly), and each full state is
+    # rebuilt from them with one n x r product. A compact model's resistive
+    # internal nodes and algebraic unknowns make r much smaller than n.
+    cols = np.nonzero(np.abs(Ct).max(axis=(0, 1)))[0]
+    if len(cols) == 0:
+        cols = np.arange(n_state)
+    r_dim = len(cols)
+    I_r = np.eye(r_dim, dtype=complex)
 
     # Frequency-INDEPENDENT one-period propagators + monodromy (built once).
     t_setup0 = time.perf_counter()
@@ -799,14 +809,16 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         A = Ct / h + Gt
         Cprev = np.roll(Ct, 1, axis=0)
         luA = [lu_factor(A[m]) for m in range(N)]
-        P = np.array([lu_solve(luA[m], Cprev[m] / h) for m in range(N)])
-        Psi = I_n.copy()
+        # P[m] = A_m^-1 C_{m-1}/h on the charge columns: x_m = P[m] x_{m-1}[cols] + r_m.
+        P = np.array([lu_solve(luA[m], Cprev[m][:, cols] / h) for m in range(N)])
+        Pr = P[:, cols, :]
+        Psi = I_r.copy()
         for m in range(1, N + 1):
             with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-                Psi = P[m % N] @ Psi
+                Psi = Pr[m % N] @ Psi
             if (not np.all(np.isfinite(Psi))) or _max_abs_finite(Psi) > _PAC_TD_GROWTH_LIMIT:
                 return None
-        sysdim = n_state
+        sysdim = r_dim
     else:
         # gear2/BDF2 on the uniform *cyclic* grid: the rho=1 row of the shared
         # BDF family (co-core/src/integrator.rs). Unlike an initial-value grid
@@ -817,13 +829,17 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         C1 = np.roll(Ct, 1, axis=0); C2 = np.roll(Ct, 2, axis=0)
         Cin2 = np.roll(Cin, 2, axis=0)
         luA = [lu_factor(A[m]) for m in range(N)]
-        Zn = np.zeros((n_state, n_state), dtype=complex)
-        M = np.empty((N, 2 * n_state, 2 * n_state), dtype=complex)
+        Zr = np.zeros((r_dim, r_dim), dtype=complex)
+        # x_m = -B1[m] x_{m-1}[cols] - B2[m] x_{m-2}[cols] + s_m; the reduced
+        # companion map M acts on (x_m[cols], x_{m-1}[cols]).
+        B1s = np.empty((N, n_state, r_dim), dtype=complex)
+        B2s = np.empty((N, n_state, r_dim), dtype=complex)
+        M = np.empty((N, 2 * r_dim, 2 * r_dim), dtype=complex)
         for m in range(N):
-            B1 = lu_solve(luA[m], a1 * C1[m] / h)
-            B2 = lu_solve(luA[m], a2 * C2[m] / h)
-            M[m] = np.block([[-B1, -B2], [I_n, Zn]])
-        Psi = np.eye(2 * n_state, dtype=complex)
+            B1s[m] = lu_solve(luA[m], a1 * C1[m][:, cols] / h)
+            B2s[m] = lu_solve(luA[m], a2 * C2[m][:, cols] / h)
+            M[m] = np.block([[-B1s[m][cols], -B2s[m][cols]], [I_r, Zr]])
+        Psi = np.eye(2 * r_dim, dtype=complex)
         for m in range(1, N + 1):
             with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                 Psi = M[m % N] @ Psi
@@ -834,7 +850,7 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         if td_boundary_mode == "multiple_shooting":
             gear2_chunks, gear2_A_chunks, td_chunk_steps = _build_gear2_chunk_maps(M)
             gear2_boundary_template = _gear2_boundary_template(gear2_A_chunks)
-        sysdim = 2 * n_state
+        sysdim = 2 * r_dim
     setup_time = time.perf_counter() - t_setup0
     Imat = np.eye(sysdim, dtype=complex)
 
@@ -872,20 +888,31 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         wf = 2.0 * np.pi * float(f)
         if integration == "be":
             r = forced[:, fi]
-            g = np.zeros(n_state, dtype=complex)
-            for m in range(1, N + 1):
-                g = P[m % N] @ g + r[m % N]
-            x0 = np.linalg.solve(np.exp(1j * wf * period) * Imat - Psi, g)
-            x = np.empty((N, n_state), dtype=complex); x[0] = x0
-            for m in range(1, N):
-                x[m] = P[m] @ x[m - 1] + r[m]
-        else:
-            s = np.zeros((N, 2 * n_state), dtype=complex)
-            s[:, :n_state] = forced[:, fi]
+            rc = r[:, cols]
             gamma = np.exp(1j * wf * period)
+            g = np.zeros(r_dim, dtype=complex)
+            for m in range(1, N + 1):
+                g = Pr[m % N] @ g + rc[m % N]
+            y = np.linalg.solve(gamma * Imat - Psi, g)          # x_0[cols]
+            x = np.empty((N, n_state), dtype=complex)
+            for m in range(1, N):
+                x[m] = P[m] @ y + r[m]
+                y = x[m][cols]
+            # Periodicity: x_N = gamma x_0, x_N = P[0] x_{N-1}[cols] + r_0.
+            x[0] = (P[0] @ y + r[0]) / gamma
+        else:
+            full_forced = forced[:, fi]
+            s = np.zeros((N, 2 * r_dim), dtype=complex)
+            s[:, :r_dim] = full_forced[:, cols]
+            gamma = np.exp(1j * wf * period)
+
+            def full_state(m, zprev, _f=full_forced):
+                # x_m from the reduced (x_{m-1}[cols], x_{m-2}[cols]).
+                return (-B1s[m] @ zprev[:r_dim] - B2s[m] @ zprev[r_dim:]
+                        + _f[m])
             direct_ok = td_boundary_mode == "monodromy"
             if direct_ok:
-                g = np.zeros(2 * n_state, dtype=complex)
+                g = np.zeros(2 * r_dim, dtype=complex)
                 for m in range(1, N + 1):
                     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                         g = M[m % N] @ g + s[m % N]
@@ -896,15 +923,16 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
                 z0 = np.linalg.solve(gamma * Imat - Psi, g)
                 x = np.empty((N, n_state), dtype=complex)
                 zprev = z0
-                x[0] = z0[:n_state]
                 for m in range(1, N):
                     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                         zi = M[m] @ zprev + s[m]
                     if (not np.all(np.isfinite(zi))) or _max_abs_finite(zi) > _PAC_TD_GROWTH_LIMIT:
                         direct_ok = False
                         break
-                    x[m] = zi[:n_state]
+                    x[m] = full_state(m, zprev)
                     zprev = zi
+                if direct_ok:
+                    x[0] = full_state(0, zprev) / gamma
             if not direct_ok:
                 if gear2_chunks is None or gear2_A_chunks is None:
                     gear2_chunks, gear2_A_chunks, td_chunk_steps = _build_gear2_chunk_maps(M)
@@ -917,14 +945,14 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
                 boundary_solve_time += time.perf_counter() - tb0
                 x = np.empty((N, n_state), dtype=complex)
                 zprev = z0
-                x[0] = z0[:n_state]
                 tr0 = time.perf_counter()
                 for m in range(1, N):
+                    x[m] = full_state(m, zprev)
                     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
                         zprev = M[m] @ zprev + s[m]
                     if not np.all(np.isfinite(zprev)):
                         raise FloatingPointError("gear2 PAC trajectory overflow")
-                    x[m] = zprev[:n_state]
+                x[0] = full_state(0, zprev) / gamma
                 replay_time += time.perf_counter() - tr0
         X0 = (np.exp(-1j * wf * tm)[:, None] * x).mean(axis=0)
         response[fi] = w @ X0
@@ -944,9 +972,61 @@ def _time_domain_pac(all_sizes, tbias, freqs, *, pss_result, input_drive,
         "pac_td_boundary_mode": td_boundary_mode,
         "pac_td_chunk_steps": int(td_chunk_steps),
         "pac_state_size": int(n_state),
+        "pac_td_dynamic_states": int(r_dim),
         "pac_device_internal_states": int(n_internal),
         "nfail": np.zeros(len(freqs), dtype=int),
         "method": "pss_time_domain",
+    }
+
+
+def _discrete_pac(all_sizes, tbias, freqs, *, pss_result, input_drive, all_nf,
+                  cache=True, pacmag=1.0):
+    """PAC on the engine's own discretization of the orbit (see
+    :mod:`circuitopt.periodic_discrete`): no resampling, no cell averaging,
+    every drive (rail, vsource or current input) and every bordered system
+    through the record's own input couplings. ``None`` hands the solve back to
+    the resampled kernels (a drive that is not an orbit waveform, an engine
+    without a record, or an overflowing orbit)."""
+    from .periodic_discrete import build_operator, orbit_record
+
+    topo = pss_result["topology"]
+    t_setup0 = time.perf_counter()
+    try:
+        record = orbit_record(all_sizes, all_nf, tbias, pss_result,
+                              input_keys=sorted(input_drive), noise=True,
+                              cache=cache)
+    except ValueError as exc:
+        diagnostics.note("pac.discrete_record_unavailable", exc)
+        return None
+    if record is None:
+        return None
+    op = build_operator(
+        record, topo, drive=input_drive, cache=cache,
+        cache_store=pss_result.setdefault("_discrete_operator_cache", {}))
+    if op is None:
+        return None
+    setup_time = time.perf_counter() - t_setup0
+    with np.errstate(over="ignore", invalid="ignore"):
+        response = op.pac(freqs)
+    if not np.all(np.isfinite(response)):
+        diagnostics.note("pac.discrete_non_finite",
+                         detail="discrete PAC response non-finite")
+        return None
+    gains = np.abs(response)
+    return {
+        "freqs": freqs, "response": response, "gains": gains, "Hmag": gains,
+        "Av_dc_dB": 20 * np.log10(max(float(gains[0]), 1e-300)) if len(gains) else np.nan,
+        "bw_Hz": bw_from_gain(freqs, gains) if len(gains) else np.nan,
+        "pss": pss_result, "input_drive": input_drive, "pacmag": float(pacmag),
+        "pac_residual": np.zeros(len(freqs)), "pac_condition": np.ones(len(freqs)),
+        "pac_period_runs": 0, "pac_cache_enabled": bool(cache),
+        "pac_discrete_setup_time_s": float(setup_time),
+        "pac_discrete_steps": int(op.M - 1),
+        "pac_state_size": int(op.S),
+        "pac_discrete_charge_rows": int(len(op.R)),
+        "pac_device_internal_states": int(op.n_internal),
+        "nfail": np.zeros(len(freqs), dtype=int),
+        "method": "pss_discrete_orbit",
     }
 
 
@@ -969,7 +1049,7 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
               lti_fast_path: bool = True,
               analytic: bool = True, n_period_samples: int = 384, max_sideband: int = 10,
               time_domain: bool = False, td_integration: str = "gear2",
-              td_n_period_samples: int = 768,
+              td_n_period_samples: int = 768, discrete: bool = True,
               profile: bool = False, debug: bool = False,
               binding: CircuitBinding | None = None) -> dict:
     """Solve sideband-0 PAC around a PSS orbit.
@@ -994,6 +1074,14 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         ``device_kwargs`` travel with ``pss_result`` and are NOT overridden.
         Explicit non-None ``nf``/``corner`` still win, and both still fall back to
         ``pss_result`` after this. binding=None reproduces the legacy path exactly.
+    discrete
+        ``True`` (default) solves on the engine's own discretization of the
+        orbit -- its steps and integration rows, no resampling (see
+        :mod:`circuitopt.periodic_discrete`). ``False`` selects the resampled
+        kernels below: ``time_domain`` (uniform-grid Floquet shooting on
+        ``td_n_period_samples`` cell averages), the HB analytic adjoint
+        (``analytic``), or finite-difference shooting. The discrete path also
+        falls back to them when it does not apply.
     """
     _, nf, corner, _, _, _ = resolve_binding(binding, nf=nf, corner=corner)
     freqs = np.asarray(freqs, float)
@@ -1049,6 +1137,14 @@ def pac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float
         if fast is not None:
             fast["pacmag"] = float(pacmag)
             return fast
+
+    if discrete and analytic:
+        dres = _discrete_pac(
+            all_sizes, tbias, freqs, pss_result=pss_result,
+            input_drive=input_drive, all_nf=all_nf,
+            cache=cache_linearization, pacmag=pacmag)
+        if dres is not None:
+            return dres
 
     if time_domain and analytic:
         td = _time_domain_pac(

@@ -214,8 +214,14 @@ def test_vsource_pac_matches_rc_transfer():
     expected = np.abs(1.0 / (1.0 + 2j * np.pi * freqs * R * C))
     for lti in (True, False):
         pac = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
-                        lti_fast_path=lti)
+                        lti_fast_path=lti, discrete=False)
         np.testing.assert_allclose(np.abs(pac["response"]), expected, rtol=1e-5)
+    # The default discrete path solves the integrator's own (gear2) transfer of
+    # the bordered RC: exact to the integration error, h = 2.5 us here.
+    pac = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
+                    lti_fast_path=False)
+    assert pac["method"] == "pss_discrete_orbit"
+    np.testing.assert_allclose(np.abs(pac["response"]), expected, rtol=1e-3)
 
 
 @pytest.mark.filterwarnings("ignore:divide by zero")  # internal IRN of the no-drive net
@@ -233,9 +239,15 @@ def test_vsource_pnoise_resistor_noise_through_short():
     expected = 4.0 * _KB * _TEMP * R / (1.0 + (2 * np.pi * freqs * R * C) ** 2)
     for lti in (True, False):
         nz = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, fundamental=1.0 / period,
-                          input_drive={"vin": 1.0}, lti_fast_path=lti)
+                          input_drive={"vin": 1.0}, lti_fast_path=lti, discrete=False)
         np.testing.assert_allclose(nz["out_psd"], expected, rtol=1e-6)
         assert "R1" in nz["dev_psd"] and "V1" not in nz["dev_psd"]
+    # Default discrete adjoint through the bordered system, to integration accuracy.
+    nz = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, fundamental=1.0 / period,
+                      input_drive={"vin": 1.0}, lti_fast_path=False)
+    assert nz["method"] == "pss_discrete_orbit_adjoint"
+    np.testing.assert_allclose(nz["out_psd"], expected, rtol=1e-3)
+    assert "R1" in nz["dev_psd"] and "V1" not in nz["dev_psd"]
 
 
 @pytest.mark.cadence_regression
@@ -298,8 +310,10 @@ def test_sc_lpf_pac_is_integration_method_independent():
                         tstab_periods=60, residual_tol=2e-2, max_shooting_iters=20,
                         min_damping=1.0 / 256.0, integration_method=method)
         pac = pac_solve(sizes, {}, pf, pss_result=pss, input_drive={"vin": 1.0})
-        assert pac["method"] == "pss_analytic_adjoint", (
-            f"{method}: PAC used {pac['method']!r}, not the robust analytic adjoint "
+        # The default discrete path (boundary from the orbit's own monodromy) or
+        # the analytic adjoint -- never the x0-sensitive FD shooting.
+        assert pac["method"] in ("pss_discrete_orbit", "pss_analytic_adjoint"), (
+            f"{method}: PAC used {pac['method']!r}, not a robust periodic path "
             "(x0-sensitive FD shooting is unsafe for stiff tau>>T switched-cap)")
         g0[method] = float(np.abs(np.asarray(pac["gains"], float))[0])
     assert abs(g0["be"] - 1.0) < 0.05 and abs(g0["gear2"] - 1.0) < 0.05, g0

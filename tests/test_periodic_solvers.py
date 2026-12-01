@@ -88,6 +88,7 @@ def test_generic_analytic_pac_matches_rc_transfer():
     pac = pac_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
         lti_fast_path=False, analytic=True, max_sideband=8, n_period_samples=40,
+        discrete=False,
     )
     expected = 1.0 / (1.0 + 2j * np.pi * freqs * R * C)
     assert pac["method"] == "pss_analytic_adjoint"
@@ -102,7 +103,7 @@ def test_generic_analytic_pac_matches_rc_transfer():
     with_condition = pac_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
         lti_fast_path=False, analytic=True, max_sideband=8, n_period_samples=40,
-        compute_condition=True,
+        compute_condition=True, discrete=False,
     )
     assert with_condition["pac_condition_computed"] is True
     np.testing.assert_allclose(with_condition["response"], pac["response"],
@@ -111,7 +112,7 @@ def test_generic_analytic_pac_matches_rc_transfer():
     profiled = pac_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
         lti_fast_path=False, analytic=True, max_sideband=8, n_period_samples=40,
-        profile=True,
+        profile=True, discrete=False,
     )
     assert profiled["pac_condition_computed"] is True
 
@@ -208,6 +209,41 @@ def test_correlated_terminal_noise_fold_matches_stationary_quadratic_form():
     assert actual == pytest.approx(expected, rel=1e-12)
 
 
+def test_discrete_pac_and_pnoise_match_the_rc_transfer():
+    # The default PAC/PNoise solve on the engine's own discretization of the
+    # orbit. On an LTI orbit that is the integrator's transfer of the RC, so
+    # it agrees with the exact one to the integrator's accuracy, and the
+    # adjoint (the transpose of the same operator) folds the resistor noise
+    # to the HB result (exact for an LTI orbit) to the same accuracy.
+    R = 1e5
+    C = 1e-9
+    period = 1e-3
+    t = np.linspace(0.0, period, 401)
+    topo = _rc_lowpass_topology(R, C)
+    pss = pss_solve(
+        {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
+        inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
+        V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
+    )
+    freqs = np.array([100.0, 500.0, 1000.0])
+    pac = pac_solve(
+        {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
+        lti_fast_path=False,
+    )
+    expected = 1.0 / (1.0 + 2j * np.pi * freqs * R * C)
+    assert pac["method"] == "pss_discrete_orbit"
+    assert pac["pac_discrete_steps"] >= len(t) - 1
+    np.testing.assert_allclose(pac["response"], expected, rtol=1e-3)
+
+    common = dict(max_sideband=2, gains=np.ones_like(freqs),
+                  lti_fast_path=False, cache_linearization=False)
+    disc = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, **common)
+    hb = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
+                      n_period_samples=64, discrete=False, **common)
+    assert disc["method"] == "pss_discrete_orbit_adjoint"
+    np.testing.assert_allclose(disc["out_psd"], hb["out_psd"], rtol=2e-3)
+
+
 def test_generic_pnoise_reuses_hb_and_adjoint_cache():
     R = 1e5
     C = 1e-9
@@ -224,10 +260,12 @@ def test_generic_pnoise_reuses_hb_and_adjoint_cache():
     first = pnoise_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss, max_sideband=1,
         n_period_samples=32, gains=np.ones_like(freqs), lti_fast_path=False,
+        discrete=False,
     )
     second = pnoise_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss, max_sideband=1,
         n_period_samples=32, gains=np.ones_like(freqs), lti_fast_path=False,
+        discrete=False,
     )
 
     assert first["method"] == "pss_harmonic_balance_conversion_matrix"
@@ -259,9 +297,14 @@ def test_generic_pnoise_method_matches_time_domain_flag():
         lti_fast_path=False, cache_linearization=False,
     )
     td = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                      time_domain=True, **common)
+                      time_domain=True, discrete=False, **common)
     hb = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                      time_domain=False, **common)
+                      time_domain=False, discrete=False, **common)
+    default = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, **common)
+
+    assert default["pnoise_discrete_used"] is True
+    assert default["pnoise_conversion"] == "discrete"
+    assert default["method"] == "pss_discrete_orbit_adjoint"
 
     assert td["pnoise_time_domain_used"] is True
     assert td["pnoise_conversion"] == "time_domain"
@@ -286,7 +329,7 @@ def test_generic_pnoise_sparse_and_iterative_solvers_match_dense():
     freqs = np.array([10.0, 100.0, 1000.0])
     common = dict(
         max_sideband=2, n_period_samples=32, gains=np.ones_like(freqs),
-        lti_fast_path=False, cache_linearization=False,
+        lti_fast_path=False, cache_linearization=False, discrete=False,
     )
     dense = pnoise_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss,
@@ -333,6 +376,7 @@ def test_pnoise_reports_sparse_solver_degradation(monkeypatch):
             {}, {"VIN": 0.0}, np.array([100.0]), pss_result=pss,
             max_sideband=1, n_period_samples=32, gains=np.ones(1),
             lti_fast_path=False, cache_linearization=False, hb_solver="sparse",
+            discrete=False,
         )
     assert pn["pnoise_hb_solver"] == "dense"
     assert pn["pnoise_degraded"] is True
@@ -723,8 +767,9 @@ def test_pnoise_solves_the_operating_point_only_for_gated_devices():
         f"{ungated_calls} operating-point solves for devices nothing gates")
 
     gated, gated_calls = run(gds_noise_devices=[names[0]])
-    # 8 orbit samples for the one gated device -- the gate is still wired up.
-    assert gated_calls == 8, gated_calls
+    # One solve per orbit sample for the one gated device -- the gate is
+    # still wired up.
+    assert gated_calls == gated["n_period_samples"], gated_calls
     # Gating replaces that device's terminal noise with 4kT*gds, so the two
     # runs must not agree; a vacuous gate would make this test pass trivially.
     assert not np.allclose(
@@ -786,7 +831,8 @@ def test_batched_terminal_noise_matches_the_scalar_adapter(monkeypatch):
     # Not vacuous: the scalar path really does evaluate every device at every
     # sample, at both probe frequencies, and the batched run did none of that.
     assert sorted(set(scalar_calls)) == [1.0, 10.0]
-    assert len(scalar_calls) == 2 * 8 * len(pss["topology"].devices)
+    assert len(scalar_calls) == (
+        2 * scalar["n_period_samples"] * len(pss["topology"].devices))
 
     np.testing.assert_allclose(
         batched["out_psd"], scalar["out_psd"], rtol=1e-12, atol=0.0)

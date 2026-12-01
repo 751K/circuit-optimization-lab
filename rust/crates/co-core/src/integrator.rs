@@ -10,10 +10,11 @@
 //! Two scaling conventions exist for historical reasons and both are kept
 //! bit-exact here rather than unified numerically:
 //!
-//! * **scaled** rows carry the `1/h` factor (`[a0, a1, a2]` in 1/s) — the BSIM
-//!   fixed-grid and adaptive solvers, and the rows exported to Python.
-//! * **dimensionless** rows leave `1/h` to the stamp site — the OTFT solver
-//!   and the LTI PSS/PAC companion maps.
+//! * **scaled** rows carry the `1/h` factor (`[a0, a1, a2]` in 1/s) — the
+//!   transient engine's fixed-grid and adaptive solvers, and the rows exported
+//!   to Python.
+//! * **dimensionless** rows leave `1/h` to the stamp site — the LTI PSS/PAC
+//!   companion maps.
 //!
 //! Converting one convention into the other reorders IEEE operations and moves
 //! the last bits of every frozen golden result, so each caller keeps the exact
@@ -74,8 +75,7 @@ pub const BACKWARD_EULER_DIMENSIONLESS: [f64; 3] = [1.0, -1.0, 0.0];
 /// Variable-step BDF2 derivative row in the dimensionless convention
 /// (`ratio = h / h_previous`; the stamp site multiplies by `1/h`).
 ///
-/// The expression tree is the one the OTFT solver and the LTI PSS/PAC maps
-/// froze on.
+/// The expression tree is the one the LTI PSS/PAC maps froze on.
 #[inline]
 pub fn gear2_dimensionless(ratio: f64) -> [f64; 3] {
     [
@@ -215,9 +215,7 @@ pub fn integration_rows_dimensionless(times: &[f64], gear2: bool) -> Option<Vec<
 /// nothing about how fast the stimulus moves and must not drive the startup
 /// step below `min_step`, so intervals at or below `min_step` are ignored.
 ///
-/// The two engines froze on different fractions (see
-/// [`BSIM_STARTUP_FRACTION`] and [`OTFT_STARTUP_FRACTION`]); only the
-/// degenerate-interval rule is shared.
+/// The device transient engine passes [`ADAPTIVE_STARTUP_FRACTION`].
 pub fn startup_step(source_times: &[f64], span: f64, min_step: f64, fraction: f64) -> f64 {
     let denominator = (source_times.len() - 1).max(ADAPTIVE_INITIAL_MIN_DENOM);
     let smallest_source_step = source_times
@@ -228,47 +226,27 @@ pub fn startup_step(source_times: &[f64], span: f64, min_step: f64, fraction: f6
     fraction * (span / denominator as f64).min(smallest_source_step)
 }
 
-/// The BSIM adaptive engine starts at a quarter of the source scale.
-pub const BSIM_STARTUP_FRACTION: f64 = 0.25;
-/// The OTFT adaptive engine starts at the full source scale; its step trial is
-/// a step-halving comparison that shrinks on its own when the guess is coarse.
-pub const OTFT_STARTUP_FRACTION: f64 = 1.0;
+/// The adaptive device transient engine starts at a quarter of the source
+/// scale.
+pub const ADAPTIVE_STARTUP_FRACTION: f64 = 0.25;
 
 // ---------------------------------------------------------------------------
 // Step-size control
 //
-// Everything below decides how large the next trial step is. The two adaptive
-// drivers keep their own state machines and their own local-error estimators --
-// OTFT compares a step against two half steps, BSIM projects a BDF3 charge
-// defect -- but every decision about *step size* is made here, so the two
-// cannot drift apart the way the duplicated copies did.
+// Everything below decides how large the next trial step is. The adaptive
+// driver in `transient_engine` owns the state machine and the local-error
+// estimate (a projected BDF3 charge defect); every decision about *step size*
+// is made here.
 // ---------------------------------------------------------------------------
 
-// The BSIM controller's extra gains. The OTFT controller is a plain
-// error-order rule and needs none of them.
+// The PI controller's gains.
 const PI_INTEGRAL: f64 = 0.4 / ADAPTIVE_STEP_ORDER;
 const PI_PROPORTIONAL: f64 = 0.7 / ADAPTIVE_STEP_ORDER;
 const POST_REJECT_GROWTH_MAX: f64 = 1.0;
 const REJECT_GROWTH_MAX: f64 = 0.8;
 const NEWTON_REJECT_FACTOR: f64 = 0.25;
 
-/// Plain error-order step update: the OTFT driver's controller.
-///
-/// A non-finite error means the trial did not converge and the step takes the
-/// hardest available cut.
-pub fn simple_next_step(step: f64, error: f64) -> f64 {
-    let factor = if error <= 0.0 {
-        ADAPTIVE_GROWTH_MAX
-    } else if !error.is_finite() {
-        ADAPTIVE_GROWTH_MIN
-    } else {
-        (ADAPTIVE_SAFETY * error.powf(-1.0 / ADAPTIVE_STEP_ORDER))
-            .clamp(ADAPTIVE_GROWTH_MIN, ADAPTIVE_GROWTH_MAX)
-    };
-    step * factor
-}
-
-/// PI step update after an accepted step: the BSIM driver's controller.
+/// PI step update after an accepted step.
 ///
 /// Feeding the previous accepted error back damps the oscillation a purely
 /// proportional rule shows on stiff edges. A step that follows a rejection may
@@ -291,7 +269,7 @@ pub fn pi_accepted_step(
     step * factor
 }
 
-/// Step update after a rejected step: the BSIM driver's controller.
+/// Step update after a rejected step.
 pub fn rejected_step(step: f64, error: f64, newton_failure: bool) -> f64 {
     let factor = if newton_failure || !error.is_finite() {
         NEWTON_REJECT_FACTOR
@@ -527,14 +505,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn simple_controller_grows_on_slack_and_collapses_on_failure() {
-        assert_eq!(simple_next_step(1.0, 0.0), ADAPTIVE_GROWTH_MAX);
-        assert_eq!(simple_next_step(1.0, f64::INFINITY), ADAPTIVE_GROWTH_MIN);
-        assert!(simple_next_step(1.0, 8.0) < 1.0);
-        assert!(simple_next_step(1.0, 1e-6) > 1.0);
-    }
-
     fn planner(max_step: f64, critical: Vec<f64>) -> StepPlanner {
         StepPlanner::new(&[0.0, 0.25, 0.5, 0.75, 1.0], critical, max_step)
     }
@@ -583,10 +553,10 @@ mod tests {
         let times = [0.0, 1e-11, 1e-11 + 3e-27, 2e-11, 5e-9];
         let span = 5e-9;
         let min_step = 1e-18;
-        let step = startup_step(&times, span, min_step, BSIM_STARTUP_FRACTION);
+        let step = startup_step(&times, span, min_step, ADAPTIVE_STARTUP_FRACTION);
         // The 3e-27 gap is filtered; the smallest real interval is 1e-11 and
         // the mean-interval bound span/16 dominates it downward.
         assert!(step > min_step * 100.0, "startup collapsed: {step}");
-        assert_close(step, BSIM_STARTUP_FRACTION * (span / 16.0).min(1e-11));
+        assert_close(step, ADAPTIVE_STARTUP_FRACTION * (span / 16.0).min(1e-11));
     }
 }

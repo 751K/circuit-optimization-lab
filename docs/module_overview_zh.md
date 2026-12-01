@@ -16,9 +16,11 @@
 - 噪声分析，包括闪烁噪声和热噪声。
 - 瞬态响应仿真。
 - 周期稳态（PSS）shooting 求解。
-- PSS 辅助的 PAC（周期 AC），支持解析伴随谐波平衡（默认）、可选 time-domain
-  Floquet shooting 加速路径，或有限差分 shooting。
-- 周期 PNoise，支持谐波平衡路径和 time-domain Floquet-adjoint 路径，并含循环平稳噪声折叠。
+- PSS 辅助的 PAC（周期 AC），默认直接在引擎对轨道的离散上求解（精确离散时域），
+  重采样的解析伴随谐波平衡、均匀网格 time-domain Floquet shooting 和有限差分
+  shooting 保留为对照路径。
+- 周期 PNoise，默认是同一个离散算子的伴随，每个噪声源逐步求值；谐波平衡和均匀网格
+  time-domain Floquet-adjoint 为对照路径；含循环平稳噪声折叠。
 - 工艺角与逐器件 mismatch 扰动。
 - 面向 Cadence/Spectre 的验证，涵盖工作点、AC、噪声、瞬态、PSS、PAC 和 PNoise 行为。
 
@@ -50,7 +52,8 @@ circuitopt/
   transient_profile.py 瞬态/chopper 求解器共享分析计数器槽位。
   pss_solver.py        基于 transient shooting 的 PSS 求解器。
   pac_solver.py        通用 PSS 辅助 PAC 求解器。
-  pnoise_solver.py     通用 PNoise 求解器（HB + TD adjoint）。
+  pnoise_solver.py     通用 PNoise 求解器（离散伴随；HB + TD adjoint）。
+  periodic_discrete.py 在引擎对轨道的离散上求 PAC/PNoise。
   adaptive_config.py   自适应步进配置共享类型和工具函数。
   analysis_dispatch.py JSON 分析配置 dispatch 入口。
   analysis_options.py  面向 JSON dispatch 的中央求解器选项注册表。
@@ -482,12 +485,27 @@ frequency"` 键（若某个非标准写入器只给出裸 `"fundamental"` 拼法
   `gmin`），最后从零开始做源步进（所有电源轨、EMF、电流源和输入从 0 斜坡到 1）。调用方
   显式给出的种子是在探测某一个吸引域，所以只做 Newton 和 gmin 步进，不会被源斜坡拉回上电时
   的根。campaign 用的是同一套搜索，所以冷启动的 campaign 和 `ac_solve` 落在同一个根上。拓扑
-  残差搜索（`fsolve`、有界最小二乘）只留给引擎不覆盖的电路，以及作为 BSIM4 的最后手段。
+  残差搜索（`fsolve`、有界最小二乘）只留给引擎不覆盖的电路，以及作为 BSIM4 的最后手段；
+  OTFT 电路永远不会走到这里（引擎搜索失败即要求重试，chopper 的电压框保护会从每个起点重跑
+  引擎自己的 Newton）。
 - 小信号：自带端口线性化的器件（BSIM4）直接盖 4x4 的 `G`/`C`；其余器件（OTFT）
   由引擎在解出的状态上求值一次（`device_small_signal`），得到覆盖其端口和内部未知量
   的 8x8 块，内部未知量排在电路自身未知量之后（标签 `<器件>:<节点>`）。电源功耗用同一次
-  求值的端电流，包含栅漏电。
+  求值的端电流，包含栅漏电。`lti::System` 在组装时找出行和列只被一个稠密器件触及的未知量，
+  在每个频率上先把它们消去（Schur 补，再回代），稠密复数 LU 只在电路自身的未知量上做；
+  这个变换是精确的，返回的向量仍包含所有未知量。
 - 返回增益、带宽、节点工作点以及提取的小信号参数（`ss` 只用于报告，不再参与 AC 系统）。
+  对引擎器件，`ss` 和 `operating_regions` 都来自同一次引擎求值，而不是第二个模型：
+  `DeviceTransientProblem.terminal_small_signal` 把每个器件的块消去内部未知量、约化到它的
+  `d g s` 端口上（`transient_engine::reduce_to_terminals`，`G + sC` 的 Schur 补保留到 `s`
+  的一阶：直流电导精确，低频电容精确）。`gm = dI_d/dV_g`、`gds = dI_d/dV_d`、
+  `Cgs = -Ct[g,s]`、`Cgd = -Ct[g,d]`、`Ich = |I_d|`（漏端端电流，因此包含 OTFT 的
+  `Rleak` 和栅漏电通路）。工作区来自器件族的 `Evaluator::saturation`：OTFT 取本征
+  `I(d1,d)` 沟道，`vds = V(d) - V(d1)`，`vdsat = -vods`（模型自身的源端过驱动
+  `Vss*softplus((V(d1)-V(g)+Vfb)/Vss)`），`|vds| >= |vdsat|` 即饱和，也就是漏端过驱动
+  参数 `V(d)-V(g)+Vfb` 穿过零。紧凑模型（BSIM4 PDK）仍用各自的 `get_ss_params` /
+  `get_operating_point`。直接在节点电压上调用 `operating_regions(...)`（如瞬态 signoff
+  检查点）时会自己构建同样的引擎求值。
 - 同时支持全局工艺角和逐器件 mismatch 映射。
 - 使用拓扑元数据确定输出、负载电容和 AC 输入驱动。
 
@@ -541,8 +559,14 @@ AC 的 `dc_op`、小信号参数和增益，避免重复 DC/AC 求解；频点�
   采用 Spectre `type=pulse` 语义（`delay=T/2`、`width=T/2`、有限 `rise/fall`）；
   旧的居中相位波形仍可通过 `clock_style="phase"` 使用，适合 dead-time 实验。
   clock feedthrough 来自 PDK `Cgss/Cgdd * ddt()` 项以及 PDK Verilog-A 中长期有效的
-  `R_cap2` gate-leak 分支，均由 transient solver stamp；可选 charge injection
-  脉冲由同一套 PDK 电容公式估算，并作为时变电流源注入。这个 helper 会在 clock
+  `R_cap2` gate-leak 分支，均由 transient solver stamp；charge injection 也一样：引擎
+  在每个边沿积分开关自身的电荷，和 Spectre 一样。可选的 `charge_injection=True` 脉冲
+  （默认关闭，因为它把同一份电荷再算一遍；只保留用于和手算估计对比）携带的每个开关沟道电荷来自器件引擎（`EngineSmallSignal.channel_charge`）：
+  漏/源固定在导通相解出的值上，栅极从导通电平扫到时钟的关断电平（`terminal_sweep`，
+  每个点重新求解内部未知量），`|∫(Cgg(Vg) - Cgg(off)) dVg|` 即超出关断态
+  （交叠/边缘）电容的电荷。它计入了模型 `Cgss/Cgdd` 中所有随偏置变化的部分（约为旧凝聚
+  模型估计的 4.6 倍，旧估计只取 `Cgs2/Cgd2` 沟道面积项乘以平带过驱动）。脉冲作为时变
+  电流源注入。这个 helper 会在 clock
   边沿附近自动加密内部时间网格，对 8 个双向 pass switch 使用 signed terminal
   current，并收紧残差容差，避免慢 common-mode 电荷平衡被忽略。
 - `pmos_chopper_pss(...)` 把同一 hard-switched 八 PMOS 拓扑接入通用 shooting
@@ -552,21 +576,21 @@ AC 的 `dc_op`、小信号参数和增益，避免重复 DC/AC 求解；频点�
   commutation feedthrough。PSS/PAC/PNoise 都在这同一条引擎轨道上线性化，所以 OTFT
   以每器件 5 个内部未知量进入周期分析。
 - `pmos_chopper_pac(...)` 是 chopper 兼容包装器，内部调用通用
-  `circuitopt.pac_solver.pac_solve(...)`。通用 solver 仍默认使用解析伴随 HB；chopper
-  wrapper 默认使用 time-domain Floquet PAC：在时域构建一次单周期 monodromy，
-  然后每频点求一个小的 quasi-periodic 边界系统（`method="pss_time_domain"`）。
-  轨道的小信号就是引擎自己的记录（见 `pac_solver.py`），所以每个 OTFT 都保留内部的
-  `d1 s1 gate1` 节点和 `ddt` 未知量。设置
-  `time_domain=False` 可跑解析伴随 HB 对照路径；设置 `analytic=False` 可回退到原有限差分
-  shooting 路径。静态 PSS 会自动退化为普通 `ac_solve` fast path，不跑 PAC transient。
+  `circuitopt.pac_solver.pac_solve(...)`，和它一样默认走精确离散路径
+  （`method="pss_discrete_orbit"`，见 `periodic_discrete.py`）：在引擎对轨道所走的步和
+  积分行上求 PAC，所以每个 OTFT 都保留内部的 `d1 s1 gate1` 节点和 `ddt` 未知量。
+  `discrete=False` 时走重采样路径：均匀网格 time-domain Floquet PAC
+  （`time_domain=True`，`method="pss_time_domain"`）、解析伴随 HB（`time_domain=False`），
+  或 `analytic=False` 回退到原有限差分 shooting 路径。静态 PSS 会自动退化为普通
+  `ac_solve` fast path，不跑 PAC transient。
 - `pmos_chopper_pnoise(...)` 是 chopper 兼容包装器，内部调用通用
-  `circuitopt.pnoise_solver.pnoise_solve(...)`。chopper 验证默认使用 time-domain
-  Floquet adjoint：直接求稀疏周期伴随 BVP，再复用现有循环平稳器件/电阻噪声折叠。
-  这去掉了 HB adjoint 边带截断误差。谐波平衡 PNoise 路径仍可用
-  `time_domain=False` 显式调用：沿轨道 N 点采样 → 时变小信号 G(t)/C(t) → FFT
-  到频域 → 组装 `nb×nb` 块矩阵 `Y[kr,kc] = G_{kr-kc} + jω·C_{kr-kc}` →
-  每基带频率一次伴随求解得到传递阻抗 Z_{j,k} → 噪声折叠到 baseband 输出。
-  与 `pmos_chopper_lptv_analysis` 不同，两条路径都无需 Cadence 标定常数。
+  `circuitopt.pnoise_solver.pnoise_solve(...)`，默认使用精确离散伴随
+  （`method="pss_discrete_orbit_adjoint"`）。`discrete=False` 时走均匀网格
+  time-domain Floquet adjoint（`time_domain=True`）或谐波平衡路径（`time_domain=False`）：
+  沿轨道 N 点采样 → 时变小信号 G(t)/C(t) → FFT 到频域 → 组装 `nb×nb` 块矩阵
+  `Y[kr,kc] = G_{kr-kc} + jω·C_{kr-kc}` → 每基带频率一次伴随求解得到传递阻抗
+  Z_{j,k} → 噪声折叠到 baseband 输出。与 `pmos_chopper_lptv_analysis` 不同，
+  所有路径都无需 Cadence 标定常数。
 
 PMOS-switch sideband 路径最初使用 `pmos_chopper_lptv_analysis` 配合 Cadence 标定
 常数验证通过。原生 `pmos_chopper_pac` 和 `pmos_chopper_pnoise` 现在已替代这些依赖
@@ -616,30 +640,49 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   `output` 以及周期输入波形元数据。
 - `input_drive` 是小信号复幅值映射，例如差分输入为 `{"vip": 0.5, "vin": -0.5}`，
   单端输入为 `{"vin": 1.0}`。
-- **轨道小信号**（`_engine_orbit_linearization`，PAC 和 PNoise 共用）：从 PSS 的 `x0`
-  出发、在轨道自己的网格上重跑一个周期并打开 `linearize`（含输入耦合；PNoise 还含器件
-  噪声）。均匀周期网格上的第 `m` 个样本是记录在单元 `[t_m - h/2, t_m + h/2]` 上的精确
-  平均。换一套网格会让 `C(V)*ddt(V)` 轨道本身改变（边沿电荷取决于所走的步），点采样又会
+- **精确离散 PAC（默认，`discrete=True`；`periodic_discrete.py`）。** 从 PSS 的 `x0`
+  出发、在轨道自己的网格上重跑一个周期并打开 `linearize`，然后直接在瞬态实际积分的算子
+  上求 PAC：每个接受的步 `k`（含 `max_step` 加密）保留自己的行
+  `(G_k + a0_k C_k) dx_k + a1_k C_{k-1} dx_{k-1} + a2_k C_{k-2} dx_{k-2} = b_k`，
+  系数就是积分器的 `[a0, a1, a2]`；边界条件就是 shooting 的边界（节点上
+  `dx_end = exp(jωT) dx_0`，周期起点的内部未知量由端口电压确定，与
+  `_shooting_monodromy` 相同）。sideband 0 是 `exp(-jωt) y` 在各步上的周期梯形积分。
+  没有重采样，也没有单元平均，所以结果唯一的离散误差就是瞬态自身的误差；任何驱动
+  （rail、vsource、电流输入）和任何 bordered 系统都经由记录自己的输入耦合处理。
+  结构：每一步只与频率无关地分解一次，器件私有未知量用批量块消元凝聚（分组由内部未知量
+  的模式求出，适用于任何器件族；后向误差超过 1e-12 的步改用完整 LU 重算）；递推和
+  monodromy 只在 `r` 个带电荷的行上进行（`pac_discrete_charge_rows`），所有频点一起传播。
+  记录和算子缓存在 `pss_result` 上并与 PNoise 共享。驱动不是轨道波形、引擎没有记录
+  （ngspice）或轨道溢出时，回退到下面的重采样路径；`discrete=False` 显式选择它们。
+- **重采样轨道小信号**（`_engine_orbit_linearization`，`discrete=False` 的路径）：
+  同一份记录，均匀周期网格上的第 `m` 个样本是记录在单元 `[t_m - h/2, t_m + h/2]`
+  上的精确平均。换一套网格会让 `C(V)*ddt(V)` 轨道本身改变（边沿电荷取决于所走的步），点采样又会
   把 `ddt` 未知量在时钟边沿上的尖峰混叠进来。由于 OTFT 的 `C(V)*ddt(V)` 由显式的 `ddt`
   未知量承载，`C` 就是积分电荷的导数，所以对所有器件族 HB 转换都用电荷形式
   （`d/dt(C x)`）。状态是节点加上所有器件的内部未知量（`pac_device_internal_states`），
   支路电流以 bordered 方式处理。
-- 四条性能路径，按优先级依次尝试：
+- 路径按优先级依次尝试：
   1. **LTI fast path** — 静态 PSS 轨道直接退化为普通 `ac_solve`。
-  2. **Time-domain Floquet PAC**（`time_domain=True`；chopper wrapper 默认）— 在均匀轨道网格上
-     采样周期性 G(t)/C(t) 和输入耦合，先构建一次与频率无关的 monodromy，
+  1a. **精确离散 PAC**（`discrete=True`，默认）— 见上。
+  2. **Time-domain Floquet PAC**（`discrete=False, time_domain=True`）— 在均匀轨道网格上
+     采样周期性 G(t)/C(t) 和输入耦合，先构建一次与频率无关的 monodromy（只有 `C` 列非零、
+     即带电荷的状态会把上一步传到下一步，所以递推、monodromy 和边界求解都只在这些状态上做，
+     见 `pac_td_dynamic_states`，完整状态再用一次乘法还原），
      再对每个频点求 `(exp(jωT)I - Ψ)x0 = g`。它避免 HB 边带截断和大型
      `(2K+1)n` 转换矩阵。bordered 或 vsource 驱动的情形返回 `None`，继续尝试下一条路径。
-  3. **解析伴随**（通用默认，`analytic=True`）— 沿 PSS 轨道采样周期性 G(t)/C(t)
+     均匀网格上的 BE/BDF2 对 `td_n_period_samples` 是一阶的：在 chopper 上随网格加密收敛到
+     离散结果（网格每加倍，差距减半）。
+  3. **解析伴随**（`discrete=False`，`analytic=True`）— 沿 PSS 轨道采样周期性 G(t)/C(t)
      和输入耦合列 G_in(t)/C_in(t)，FFT 到谐波系数，构建谐波平衡转换矩阵
      Y_HB(f)，每频率一次伴随线性求解得到 sideband-0 增益。O(1) 求解，零额外
      瞬态运行。由 `n_period_samples`（时域分辨率）和 `max_sideband`（边带数）控制。
   4. **有限差分 shooting**（`analytic=False`）— 有限差分状态转移矩阵 Φ 和
      复输入扰动，求解 `(Φ-γI)dx0=-b`。每频点需 `n_state+2` 次瞬态运行。
      结果缓存在 `pss_result` 上供重复调用。
-- 结果中包含 `pac_period_runs`、`pac_state_cache_hit`、`pac_input_cache_hits`
-  和 `pac_td_setup_time_s` 等计数器，以及 `method` 字段
-  （`"pss_time_domain"`、`"pss_analytic_adjoint"` 或 `"pss_fd_shooting"`）。
+- 结果中包含 `pac_period_runs`、`pac_state_cache_hit`、`pac_input_cache_hits`、
+  `pac_td_setup_time_s` 和 `pac_discrete_steps` 等计数器，以及 `method` 字段
+  （`"pss_discrete_orbit"`、`"pss_time_domain"`、`"pss_analytic_adjoint"` 或
+  `"pss_fd_shooting"`）。
   PAC condition 诊断默认关闭，只会在 `profile=True`、`debug=True` 或显式
   `compute_condition=True` 时启用；该诊断每频点做一次 SVD，不影响 gain/BW/noise。
 
@@ -651,11 +694,23 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 - 静态 PSS 轨道会直接走普通 `noise_analysis` 的 LTI fast path；真正的 LPTV
   路径会把采样 `G(t)/C(t)`、HB block 和相同频点的 adjoint 解缓存到
   `pss_result`（HB 路径适用时）。
-- 设置 `time_domain=True` 时，PNoise 会用稀疏 Floquet 伴随 BVP 替代 K 截断的 HB
-  adjoint 求解（结果字段 `pnoise_time_domain_used=True`）。这条路径在转换边带上无截断；
+- **精确离散伴随（默认，`discrete=True`）。** 伴随就是离散 PAC 算子的精确转置
+  （`periodic_discrete.py`）：在轨道各步上做一次反向递推，所有频点一起、只在带电荷的行上，
+  再加一个只构建一次、与频率无关的周期边界部分。`Z_r`（sideband `r = -K..K`）是在每个节点
+  注入单位电流 `exp(j(ω + rω0)t)` 时输出的响应，按步求和。每个噪声源在每一步上按该步工作点
+  的自身 PSD 求值（Verilog-A 器件取引擎记录；端口噪声器件取紧凑模型在记录节点电压上的值），
+  其谐波是这些样本的精确周期梯形积分：白噪声 PSD 的谐波构成 Toeplitz 功率矩阵，闪烁噪声按
+  `sqrt(PSD)` 调制，与之前相同，但不再做任何单元平均。`max_sideband` 只是折叠的边带数，
+  `n_period_samples` 不再使用。返回 `method="pss_discrete_orbit_adjoint"`、
+  `pnoise_conversion="discrete"` 和 `pnoise_discrete_steps`。
+- 设置 `discrete=False, time_domain=True` 时，PNoise 会用稀疏 Floquet 伴随 BVP 替代 K 截断的 HB
+  adjoint 求解（结果字段 `pnoise_time_domain_used=True`）。各块只按结构非零模式写入（显式零
+  会让 SuperLU 把每个块都填满），每个频率的 Woodbury 修正的秩是角块非零行数，即带电荷的
+  状态数，而不是 `n`。这条路径在转换边带上无截断；
   剩余误差主要来自时域网格离散，因此默认式 `n_period_samples < 640` 会自动抬到 768。
   这条路径返回 `method="pss_time_domain_floquet_adjoint"`；HB 兜底路径返回
-  `method="pss_harmonic_balance_conversion_matrix"`。
+  `method="pss_harmonic_balance_conversion_matrix"`。它的 BE 网格对 `n_period_samples`
+  是一阶的：在 chopper 标定上 768 点时比离散结果低 0.25%，随网格加密收敛到离散结果。
 - HB adjoint 求解支持 `hb_solver="auto" | "dense" | "sparse" | "iterative"`。
   默认小矩阵继续走 dense BLAS/LAPACK；HB 规模变大且非常稀疏时切到 SciPy sparse
   direct。强制 `iterative` 时使用按谐波对角块 LU 的 block-Jacobi 预条件 GMRES，
@@ -663,6 +718,11 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 - HB block 组装和标量 `freq × source × sideband²` 噪声折叠由编译 Rust core
   （`circuitopt_core`）执行；轨道的 G/C 和 OTFT 的沟道噪声来自引擎的记录（见
   `pac_solver.py`）。端口噪声（BSIM4）器件和按电导门控的开关噪声仍在插值轨道上求值。
+  `gds_noise_devices`（用 `4kT|gds|` 代替器件自身噪声）只门控带端口噪声矩阵的紧凑模型；
+  引擎器件始终在轨道状态上给出自身的噪声语句，与 Spectre 一致（对 OTFT 开关，这些噪声
+  已经随沟道导通/关断变化）。其中列出的引擎器件记录在
+  `pnoise_engine_noise_devices_not_gated`，实际门控的集合记录在
+  `pnoise_conductance_gated_devices`。
   结果字段 `pnoise_rust_hb_used` / `pnoise_rust_fold_used` 标记某次调用是否
   命中了 Rust 快速路径。编译实现主要能加速矩阵填充和
   噪声折叠循环；HB 线性求解本身主要由 BLAS/LAPACK、SuperLU 或 GMRES 决定，
@@ -674,9 +734,9 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 
 使用后向欧拉（默认）或变步长 BDF2/gear2 积分求解拓扑定义系统的时域响应。
 
-所有晶体管族都跑在同一个编译引擎上（`circuitopt_core.DeviceTransientProblem`，由 `compact_models/bsim4/transient.py` 驱动）：原生 BSIM4 器件在四个端口上求值紧凑模型；AT4000TG OTFT 按 Verilog-A 原样实现（`co_core::otft_va`），内部节点 `d1 s1 gate1` 和 `C(V)*ddt(V)` 寄生电容的 `ddt(V)` 未知量都是电路 Newton 的未知量，和 Spectre 一样，器件内部不做任何求解。引擎接口按器件节点数泛型化，所以 recorder、线性化、预测器、LTE 控制和 SAR 续算对所有器件族都适用。内部未知量不会跨过 Python 边界：状态在进入时展开、返回时压缩。步长控制器不对它们做 LTE 控制（`Problem::lte_excluded`）：它们是代数量，而且关断开关的悬空内部节点会让步长控制卡住。除非给了 `V0`，起点是所有源取 `t0` 值时的直流解。没有晶体管的电路用同一个引擎，只是没有器件。
+所有晶体管族都跑在同一个编译引擎上（`circuitopt_core.DeviceTransientProblem`，由 `compact_models/bsim4/transient.py` 驱动）：原生 BSIM4 器件在四个端口上求值紧凑模型；AT4000TG OTFT 按 Verilog-A 原样实现（`co_core::otft_va`），内部节点 `d1 s1 gate1` 和 `C(V)*ddt(V)` 寄生电容的 `ddt(V)` 未知量都是电路 Newton 的未知量，和 Spectre 一样，器件内部不做任何求解。引擎接口按器件节点数泛型化，所以 recorder、线性化、预测器、LTE 控制和 SAR 续算对所有器件族都适用。内部未知量不会跨过 Python 边界：状态在进入时展开、返回时压缩。步长控制器不在它们身上读取误差（`Problem::lte_excluded`，由 `Problem::with_internal_unknowns` 为任何器件族填入）：它们是代数量，而且关断开关的悬空内部节点会让步长控制卡住。它们所积分的量仍受控制：BDF3 电荷亏量注入到每一个带电荷的器件行（包括内部的 `ddt(V)` 行），再经 Jacobian 投影到电路节点上。在硬开关斩波器上实测（reltol 1e-4，参考为 40 万步固定 Gear2）：排除内部未知量时 397 步，端口最大误差 2.6e-2 V，内部节点误差不超过端口；把 `d1 s1 gate1` 也纳入预算需要 116655 步、误差 2.5e-2 V，且在 reltol 1e-5/1e-6 时卡死；而把 reltol 收紧到 1e-6 只需 1655 步即达到 1.9e-3 V。AFE 阶跃响应两种做法都一样（32 步，约 1e-4 V）。它们也不会撑大稠密 Newton 求解：只属于单个器件的未知量（没有别的器件列出、也没有电路元件盖到它们，见 `transient_engine::private_groups`）在 `mna::DenseSystem` 里按器件做静态凝聚（块 LU、对该器件其余未知量做 Schur 补、回代），稠密分解只在电路自身的未知量上做。每次凝聚求解都用完整 Jacobian 校验（分量后向误差 `1e-13`，即每一行都满足 `|J x + r|_i <= 1e-13 (|J||x| + |r|)_i`，一步迭代精化），私有块主元不佳时回退到完整的部分主元 LU。这个完整 LU 在按 2 的幂做过行、列缩放的平衡矩阵上做（LAPACK `dgeequ` 的缩放，浮点下精确）。两者都让稠密求解与方程或未知量采用的单位无关：范数校验由最大的元素主导，所以一个用小单位表示的未知量（列元素很大）过去会放松对其他所有未知量的校验；不缩放的选主元则让某一行的单位决定主元。稀疏模式（≥256 个未知量）保持它自己的排序。除非给了 `V0`，起点是所有源取 `t0` 值时的直流解。没有晶体管的电路用同一个引擎，只是没有器件。
 
-引擎的直流 Newton（`bsim_transient::solve_dc`）按 Spectre 的规则判收敛：只有当每个未知量的未阻尼更新满足 `|dx| <= reltol*max(|x|, |x+dx|) + abstol`，并且每个方程的残差满足 `|f| <= reltol*（该行最大的单项贡献）+ abstol` 时，才接受这次迭代。默认值取 Spectre 的 `reltol = 1e-3`、`vabstol = 1e-6 V`、`iabstol = 1e-12 A`（`DcOptions::SPECTRE_*`）。`abstol` 按量的性质选取：节点电压和电压源方程用 `vabstol`；支路电流、KCL 行以及器件声明为 flow 的未知量（`Evaluator::flow_slots`，例如 OTFT 的 `ddt` 变量）用 `iabstol`。OTFT 把每个 `ddt(V)` 记为 `x = 1 pF * dV/dt`（`otft_va::DDT_SCALE`）。直流时 `x` 恰好为 0，所以缩放取多少不会改变工作点；按器件标称电容缩放试过，会让 chopper 陡峭边沿多出一次瞬态 Newton 失败，所以保持固定值。调用方不再自己复查残差；campaign spec 可以用 `"dc_tolerances"` 覆盖这三个容差。
+引擎的直流 Newton（`transient_engine::solve_dc`）按 Spectre 的规则判收敛：只有当每个未知量的未阻尼更新满足 `|dx| <= reltol*max(|x|, |x+dx|) + abstol`，并且每个方程的残差满足 `|f| <= reltol*（该行最大的单项贡献）+ abstol` 时，才接受这次迭代。默认值取 Spectre 的 `reltol = 1e-3`、`vabstol = 1e-6 V`、`iabstol = 1e-12 A`（`DcOptions::SPECTRE_*`）。`abstol` 按量的性质选取：节点电压和电压源方程用 `vabstol`；支路电流、KCL 行以及器件声明为 flow 的未知量（`Evaluator::flow_slots`，例如 OTFT 的 `ddt` 变量）用 `iabstol`。瞬态 Newton 的收敛判据和步长限制按伏特衡量电位，所以把所有 flow 都排除在外，器件的 flow 和支路电流一样。OTFT 把每个 `ddt(V)` 记为 `x = 1 pF * dV/dt`（`otft_va::DDT_SCALE`）；这个 1 pF 只是 `x` 采用的单位，和仿真器内部的 flow 单位一样。在 AFE、chopper PSS/PAC/PNoise（三个 corner）和 sc_lpf 上实测，单位从 1 取到 1e-18，结果相对差都 ≤3e-5（chopper 和 AFE 的输出在 1e-9..1 之间 ≤1e-8），`otft_va` 的 `results_do_not_depend_on_the_ddt_unit` 测试把这一点固定下来。在瞬态判据区分 flow、改用分量校验和平衡回退之前，单位取 1e-6 及以上会让瞬态 Newton 失败（`ddt` 的更新被按伏特容差判定），取 1e-15 及以下会让 chopper PSS 和 sc_lpf 失败（范数校验接受了不准确的凝聚解）。调用方不再自己复查残差；campaign spec 可以用 `"dc_tolerances"` 覆盖这三个容差。
 
 
 - `transient(sizes, bias, tgrid, vip=None, vin=None, nf=None, V0=None, topo=AFE_TOPO, inputs=None, node_inputs=None, integration_method="be", adaptive=False)`
@@ -730,7 +790,7 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
     驱动的 rail 和 `transient_inputs` 里的栅极。所以 du(t0) 不为零时，`dc_start=True` 也和重跑一次瞬态
     一致。2026-11-30 之前，`node_inputs` 驱动的 rail 在直流求解时取的是 `bias` 里的值，第一步才跳到
     `u(t0)`。
-- 逐采样点记录器（`co_core::bsim_recording`）。原生 BSIM 的三条求解路径（固定步长、自适应
+- 逐采样点记录器（`co_core::recording`）。引擎的三条求解路径（固定步长、自适应
   Gear2、SAR 续算）每接受一个采样点，就把它交给同一个 `Recording`。交过去的内容包括序号、
   时间、状态、输入、积分系数、器件端电压和 I/G/Q/C，以及前两个采样点的电荷。记录什么由
   `RecordSpec` 决定，与求解路径无关，所以每种记录器在每条路径上都能用：
@@ -740,7 +800,7 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   - `Linearization`：上面 `linearize=` 的记录。
 
   记录按采样点序号写入、重写时覆盖，所以 SAR 续算回滚重解不需要特殊处理。Python 端由
-  `native_record_request` 生成 `record=` 请求，`assemble_native_bsim4_result` 把任一路径的记录
+  `native_record_request` 生成 `record=` 请求，`assemble_native_result` 把任一路径的记录
   组装成结果。端电流和与由器件历史重建的结果逐位相同（BE、gear2、自适应都测过），SAR 续算
   和冻结重放仍完全一致，功耗也一样。在 22 个器件、38 万步的 ADC 上，瞬态峰值从 2.06 GB 降到
   0.58 GB（每步约 0.8 KB，主要是状态历史和结果本身）。
@@ -766,8 +826,14 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   `R_cap2` 源/漏到 gate 的泄漏支路。
 - 所有器件都保留物理 drain-current 符号，pass switch 天然双向导通，不需要逐器件标记。
 - 使用来自 `ac_solve` 的 DC 工作点作为默认初始条件。
-- 所有器件族都跑在 `DeviceTransientProblem`（`co_core::bsim_transient`）上：器件
+- 所有器件族都跑在 `DeviceTransientProblem`（`co_core::transient_engine`）上：器件
   求值、stamp、Newton 求解和步进都在 Rust 内完成；Python 只负责编组、派发和结果组装。
+  线性元件的 MNA stamp（`stamp_linear_elements`）和电路描述一起放在 `co_core::transient`。
+  Python 端入口是 `bsim4.transient.transient_native` 和
+  `bsim4.rust_transient.solve_native_transient` / `solve_native_dc`；BSIM4 时期的旧名
+  （`transient_native_bsim4`、`assemble_native_bsim4_result`、`solve_bsim4_rust`、
+  `solve_bsim4_dc_rust`）保留为弃用别名。结果和 profile 的键（`bsim4_native_transient`、
+  `backend: "bsim4_native"`、`bsim_evaluations` 等）保持原名。
 - 设置 `profile=True` 时，原生 BSIM transient 会返回
   `result["transient_profile"]`；其中 Newton 总迭代数、原生 BSIM 求值及 batch
   调用次数、solver/插入步数、失败步数量及其展开网格索引均由 Rust 热循环直接

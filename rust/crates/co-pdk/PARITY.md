@@ -274,7 +274,7 @@ Per-candidate pipeline (each step 1:1 with the frozen path):
 from the instance card; multiply the model `u0` when non-unity; error if `u0`
 is absent) → `co_bsim4` `create(polarity, temp_K)` / `set_model*` /
 `set_instance*` / `setup` (the `_NativeDevice.__init__` sequence; fresh handles
-per candidate, freed on drop) → `bsim_transient::solve_dc` (the exact kernel
+per candidate, freed on drop) → `transient_engine::solve_dc` (the exact kernel
 Python's rust engine calls through `DeviceTransientProblem.solve_dc`) → one
 `eval_vp` per device at the op (the raw 4×4 G/C are
 `get_terminal_linearization`, and the eval biases the handle for the noise

@@ -19,10 +19,13 @@ The current solver stack covers:
 - Noise analysis, including flicker noise and thermal noise.
 - Transient response simulation.
 - Periodic steady-state (PSS) shooting for periodic transient orbits.
-- PSS-assisted PAC (periodic AC) via analytic-adjoint harmonic balance (default),
-  opt-in time-domain Floquet shooting, or finite-difference shooting.
-- Periodic PNoise, with harmonic-balance and time-domain Floquet-adjoint paths
-  plus cyclostationary noise folding.
+- PSS-assisted PAC (periodic AC) solved by default on the engine's own
+  discretization of the orbit (exact discrete time domain), with the resampled
+  analytic-adjoint harmonic balance, uniform-grid time-domain Floquet shooting
+  and finite-difference shooting kept as comparison paths.
+- Periodic PNoise, by default the adjoint of that same discrete operator with
+  each noise source evaluated per step; harmonic-balance and uniform-grid
+  time-domain Floquet-adjoint comparison paths; cyclostationary noise folding.
 - Process-corner and per-device mismatch perturbations.
 - Cadence/Spectre-oriented validation for operating point, AC, noise, transient,
   PSS, PAC, and PNoise behavior.
@@ -61,7 +64,8 @@ circuitopt/
   transient_profile.py Shared transient/chopper analysis counter slots.
   pss_solver.py        Transient-shooting periodic steady-state solver.
   pac_solver.py        Generic PSS-assisted PAC solver.
-  pnoise_solver.py     Generic PNoise solver (HB + TD adjoint).
+  pnoise_solver.py     Generic PNoise solver (discrete adjoint; HB + TD adjoint).
+  periodic_discrete.py PAC/PNoise on the engine's own discretization of the orbit.
   adaptive_config.py   Shared adaptive-step configuration types and helpers.
   analysis_dispatch.py JSON analysis-configuration dispatch entry point.
   analysis_options.py  Central solver-option registry for JSON dispatch.
@@ -524,15 +528,37 @@ Solves the DC operating point and AC response:
   source ramp back to the power-up root. The campaigns run the same search, so
   a cold campaign and `ac_solve` land on the same root. The topology residual
   search (`fsolve`, bounded least squares) remains only for circuits the engine
-  does not carry and as BSIM4's last resort.
+  does not carry and as BSIM4's last resort; an OTFT circuit never reaches it
+  (a failed engine search is a retry, and the chopper's in-voltage-box guard
+  re-runs the engine's own Newton from each start).
 - Small signal: devices with their own terminal linearization (BSIM4) stamp
   their 4x4 `G`/`C`. Every other device (the OTFT) is evaluated once by the
   engine at the solved state (`device_small_signal`): an 8x8 block over its
   terminals and internal unknowns, which follow the circuit's own in the LTI
   system (labels `<device>:<node>`). Source power uses the same evaluation's
-  terminal currents, gate leakage included.
+  terminal currents, gate leakage included. `lti::System` finds, at assembly,
+  the unknowns whose rows and columns only one dense device touches and
+  eliminates them per frequency (Schur complement, then back-substitution), so
+  the dense complex LU runs on the circuit's own unknowns; the transform is
+  exact and the returned vector still holds every unknown.
 - Returns gain, bandwidth, node operating point, and extracted small-signal
-  parameters (`ss` is reporting only; it no longer drives the AC system).
+  parameters (`ss` is reporting only; it no longer drives the AC system). For
+  an engine device `ss` and `operating_regions` come from that same engine
+  evaluation, not from a second model: `DeviceTransientProblem.terminal_small_signal`
+  reduces each device's block onto its `d g s` terminals by eliminating its
+  internal unknowns (`transient_engine::reduce_to_terminals`, the Schur
+  complement of `G + sC` to first order in `s`: exact DC conductances, exact
+  low-frequency capacitances). `gm = dI_d/dV_g`, `gds = dI_d/dV_d`,
+  `Cgs = -Ct[g,s]`, `Cgd = -Ct[g,d]`, `Ich = |I_d|` (the drain terminal
+  current, so the OTFT's `Rleak` and gate-leak paths are included). The
+  region is the family's `Evaluator::saturation`: for the OTFT the intrinsic
+  `I(d1,d)` channel, `vds = V(d) - V(d1)`, `vdsat = -vods` (the model's own
+  source-end overdrive `Vss*softplus((V(d1)-V(g)+Vfb)/Vss)`), saturated when
+  `|vds| >= |vdsat|`, i.e. once the drain-end overdrive argument
+  `V(d)-V(g)+Vfb` falls through zero. Compact models (BSIM4 PDKs) keep their
+  own `get_ss_params` / `get_operating_point`. `operating_regions(...)` called
+  on bare node voltages (e.g. transient signoff checkpoints) builds the same
+  engine evaluation itself.
 - Supports both global process corners and per-device mismatch maps.
 - Uses topology metadata for output sensing, load capacitance, and AC input drive.
 
@@ -591,9 +617,19 @@ Computes gain, bandwidth, and baseband noise for chopper variants around the AFE
   `width=T/2`, finite `rise/fall`), while the older centered phase waveform is
   still available with `clock_style="phase"` for dead-time experiments. Clock
   feedthrough comes from the PDK `Cgss/Cgdd * ddt()` terms and the long-timescale
-  `R_cap2` gate-leak terms stamped by the transient solver; optional
-  charge-injection pulses are estimated from the same PDK capacitance equations
-  and stamped as time-varying current sources. The helper refines the internal
+  `R_cap2` gate-leak terms stamped by the transient solver, and so does charge
+  injection: the engine integrates each switch's own charge through every edge,
+  as Spectre does. The optional `charge_injection=True` pulses (off by default,
+  since they count that charge a second time; kept for comparison with a hand
+  estimate) carry each switch's channel charge from the device
+  engine (`EngineSmallSignal.channel_charge`): with drain/source held at the
+  conducting phase's solved values, the gate is swept from its on level to the
+  clock's off level (`terminal_sweep`, internal unknowns re-solved at each
+  point) and `|∫(Cgg(Vg) - Cgg(off)) dVg|` is the charge beyond the off-state
+  (overlap/fringe) capacitance. It counts every bias-dependent part of the
+  model's `Cgss/Cgdd` (about 4.6x the old condensed estimate, which kept only
+  the `Cgs2/Cgd2` channel-area terms times a flat-band overdrive). The pulses
+  are stamped as time-varying current sources. The helper refines the internal
   time grid around clock edges, uses signed terminal currents for the eight
   bidirectional pass switches, and keeps a tight residual tolerance so slow
   common-mode charge balance is not lost.
@@ -606,26 +642,24 @@ Computes gain, bandwidth, and baseband noise for chopper variants around the AFE
   PSS/PAC/PNoise all linearize that same engine orbit, so the OTFT enters the
   periodic analyses with its five internal unknowns per device.
 - `pmos_chopper_pac(...)` is a compatibility wrapper over the generic
-  `circuitopt.pac_solver.pac_solve(...)`. The generic solver still defaults to the
-  analytic-adjoint HB path, but the chopper wrapper defaults to the time-domain
-  Floquet path (`method="pss_time_domain"`): it builds the one-period monodromy
-  once in time domain, then solves a small quasi-periodic boundary system per
-  frequency. The orbit's small signal is the engine's own record (see
-  `pac_solver.py`), so each OTFT keeps its internal `d1 s1 gate1` nodes and
-  `ddt` unknowns. Set `time_domain=False` for the analytic-adjoint HB
-  comparison path, or `analytic=False` for the original finite-difference
-  shooting path. Static PSS orbits automatically reduce to ordinary `ac_solve`,
-  avoiding PAC transient runs.
+  `circuitopt.pac_solver.pac_solve(...)` and, like it, defaults to the exact
+  discrete path (`method="pss_discrete_orbit"`, see `periodic_discrete.py`):
+  PAC on the engine's own steps and integration rows of the orbit, so each
+  OTFT keeps its internal `d1 s1 gate1` nodes and `ddt` unknowns. With
+  `discrete=False` it takes the resampled paths: the uniform-grid time-domain
+  Floquet PAC (`time_domain=True`, `method="pss_time_domain"`), the
+  analytic-adjoint HB (`time_domain=False`), or `analytic=False` for the
+  original finite-difference shooting path. Static PSS orbits automatically
+  reduce to ordinary `ac_solve`, avoiding PAC transient runs.
 - `pmos_chopper_pnoise(...)` is a compatibility wrapper over the generic
-  `circuitopt.pnoise_solver.pnoise_solve(...)`. For chopper verification it defaults to
-  the time-domain Floquet adjoint: solve the sparse periodic adjoint BVP
-  directly, then reuse the existing cyclostationary device/resistor noise fold.
-  This removes the HB-adjoint sideband-truncation error. The harmonic-balance
-  PNoise path remains available with `time_domain=False`: sample periodic
-  small-signal G(t)/C(t), FFT to Fourier coefficients, assemble
-  `Y[kr,kc] = G_{kr-kc} + jω·C_{kr-kc}`, solve one adjoint system per baseband
-  frequency, and fold noise to the baseband output. Unlike
-  `pmos_chopper_lptv_analysis`, neither path needs a Cadence calibration factor.
+  `circuitopt.pnoise_solver.pnoise_solve(...)` and defaults to the exact
+  discrete adjoint (`method="pss_discrete_orbit_adjoint"`). With
+  `discrete=False` it takes the uniform-grid time-domain Floquet adjoint
+  (`time_domain=True`) or the harmonic-balance path (`time_domain=False`):
+  sample periodic small-signal G(t)/C(t), FFT to Fourier coefficients,
+  assemble `Y[kr,kc] = G_{kr-kc} + jω·C_{kr-kc}`, solve one adjoint system per
+  baseband frequency, and fold noise to the baseband output. Unlike
+  `pmos_chopper_lptv_analysis`, no path needs a Cadence calibration factor.
 
 The PMOS-switch sideband path was initially validated with
 `pmos_chopper_lptv_analysis` paired with Cadence calibration constants. The
@@ -687,9 +721,29 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 - `input_drive` maps small-signal complex amplitudes to transient input keys,
   e.g. `{"vip": 0.5, "vin": -0.5}` for differential input or `{"vin": 1.0}`
   for single-ended input.
-- **Orbit small signal** (`_engine_orbit_linearization`, shared by PAC and
-  PNoise): one period is re-run from the PSS `x0` on the orbit's own grid with
-  `linearize` on (input couplings and, for PNoise, device noise included), and
+- **Exact discrete PAC (default, `discrete=True`; `periodic_discrete.py`).**
+  One period is re-run from the PSS `x0` on the orbit's own grid with
+  `linearize` on, and PAC is solved on exactly the operator the transient
+  integrated: every accepted step `k` (including `max_step` refinement) keeps
+  its own row `(G_k + a0_k C_k) dx_k + a1_k C_{k-1} dx_{k-1} + a2_k C_{k-2}
+  dx_{k-2} = b_k` with the integrator's `[a0, a1, a2]`, and the boundary is
+  the shooting one (`dx_end = exp(jωT) dx_0` on the nodes, internal unknowns
+  settled from the terminals at the period start, as in `_shooting_monodromy`).
+  Sideband 0 is the periodic trapezoid of `exp(-jωt) y` over the steps. There is
+  no resampling and no cell averaging, so the result's only discretization
+  error is the transient's own; every drive (rail, vsource, current input) and
+  every bordered system goes through the record's own input couplings.
+  Structure: every step is factored once, frequency-independently, with the
+  device-private unknowns condensed by batched block elimination (groups found
+  from the internal pattern, any family; a step whose backward error exceeds
+  1e-12 is redone with a full LU); the recurrences and the monodromy run on the
+  `r` charge-carrying rows only (`pac_discrete_charge_rows`), and all
+  frequencies propagate together. The record and the operator are cached on
+  `pss_result` and shared with PNoise. A drive that is not an orbit waveform,
+  an engine without a record (ngspice) or an overflowing orbit falls back to
+  the resampled paths below. `discrete=False` selects them explicitly.
+- **Resampled orbit small signal** (`_engine_orbit_linearization`, the
+  `discrete=False` paths): the same record, and
   sample `m` of the uniform period grid is the record's exact average over its
   cell `[t_m - h/2, t_m + h/2]`. A different grid would move a `C(V)*ddt(V)`
   orbit, whose edge charge depends on the steps taken, and a point sample would
@@ -698,15 +752,21 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   the integrated charge and the HB conversion is the charge (`d/dt(C x)`) form
   for every family. The state is the nodes plus every device's internal
   unknowns (`pac_device_internal_states`); branch currents are bordered.
-- Four performance paths, tried in order:
+- Paths, tried in order:
   1. **LTI fast path** — static PSS orbits reduce to ordinary `ac_solve`.
-  2. **Time-domain Floquet PAC** (`time_domain=True`; chopper wrapper default) — samples
+  1a. **Exact discrete PAC** (`discrete=True`, default) — above.
+  2. **Time-domain Floquet PAC** (`discrete=False, time_domain=True`) — samples
      periodic G(t)/C(t) and input coupling on a uniform orbit grid, builds the
      frequency-independent monodromy once, then solves
-     `(exp(jωT)I - Ψ)x0 = g` per frequency. This avoids HB sideband truncation
+     `(exp(jωT)I - Ψ)x0 = g` per frequency. Only the states with a nonzero
+     column of `C` (the ones that carry charge) feed one step into the next, so
+     the recurrences, the monodromy and the boundary solve run on those
+     (`pac_td_dynamic_states`) and each full state is rebuilt with one product. This avoids HB sideband truncation
      and the large `(2K+1)n` conversion matrix. Bordered or vsource-driven cases
-     return `None` and continue to the next path.
-  3. **Analytic-adjoint** (generic default, `analytic=True`) — samples periodic G(t)/C(t)
+     return `None` and continue to the next path. BE/BDF2 on the uniform
+     grid is first order in `td_n_period_samples`: on the chopper it converges
+     to the discrete result as the grid is refined (the gap halves per doubling).
+  3. **Analytic-adjoint** (`discrete=False`, `analytic=True`) — samples periodic G(t)/C(t)
      and input-coupling columns G_in(t)/C_in(t) on the PSS orbit, FFTs to
      harmonic coefficients G_k/C_k, builds the harmonic-balance conversion
      matrix Y_HB(f), and reads sideband-0 gain from a single adjoint linear
@@ -718,8 +778,9 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
      orbit, then solves `(Φ-γI)dx0=-b`. Costs `n_state+2` transient runs per
      frequency. Cached on `pss_result` for repeated PAC/PNoise calls.
 - Results include counters such as `pac_period_runs`, `pac_state_cache_hit`,
-  `pac_input_cache_hits`, `pac_td_setup_time_s`, and `method`
-  (`"pss_time_domain"`, `"pss_analytic_adjoint"`, or `"pss_fd_shooting"`).
+  `pac_input_cache_hits`, `pac_td_setup_time_s`, `pac_discrete_steps`, and
+  `method` (`"pss_discrete_orbit"`, `"pss_time_domain"`,
+  `"pss_analytic_adjoint"`, or `"pss_fd_shooting"`).
   PAC condition diagnostics are off by default and are enabled only by
   `profile=True`, `debug=True`, or explicit `compute_condition=True`; the
   diagnostic does an SVD per frequency and does not affect gain/BW/noise.
@@ -733,12 +794,33 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 - Static PSS orbits use the same LTI `noise_analysis` path as normal noise
   analysis. True LPTV runs cache sampled `G(t)/C(t)`, HB blocks, and
   identical-frequency adjoint solves on `pss_result` where the HB path is used.
-- With `time_domain=True`, PNoise replaces the K-truncated HB adjoint solve with
-  a sparse Floquet adjoint BVP (`pnoise_time_domain_used=True`). This is exact in
+- **Exact discrete adjoint (default, `discrete=True`).** The adjoint is the
+  exact transpose of the discrete PAC operator (`periodic_discrete.py`): one
+  backward recurrence over the orbit's steps for all frequencies at once, on
+  the charge-carrying rows, plus a frequency-independent part for the periodic
+  boundary built once. `Z_r` (sideband `r = -K..K`) is the output response to a
+  unit current `exp(j(ω + rω0)t)` injected at each node, summed over the steps.
+  Each noise source is evaluated at every step with its own PSD at that step's
+  operating point (the engine's record for a Verilog-A device; the compact
+  model at the record's node voltages for a terminal-noise device) and its
+  harmonics are the exact periodic-trapezoid quadrature of those samples: the
+  white PSD's harmonics form the Toeplitz power matrix and the flicker source is
+  modulated by `sqrt(PSD)`, as before, but nothing is cell-averaged.
+  `max_sideband` is only the fold's sideband count and `n_period_samples` is
+  unused. Returns `method="pss_discrete_orbit_adjoint"`,
+  `pnoise_conversion="discrete"`, `pnoise_discrete_steps`.
+- With `discrete=False, time_domain=True`, PNoise replaces the K-truncated HB adjoint solve with
+  a sparse Floquet adjoint BVP (`pnoise_time_domain_used=True`). Its blocks are
+  stamped on their structural pattern only (explicit zeros would make SuperLU
+  fill every block densely), and the per-frequency Woodbury correction has the
+  rank of the corner's nonzero rows -- the charge-carrying states -- not `n`. This is exact in
   the conversion sideband index; its remaining numerical error is the time-grid
   discretization, so default-like `n_period_samples < 640` is raised to 768.
   The returned `method` is `pss_time_domain_floquet_adjoint` on this path and
-  `pss_harmonic_balance_conversion_matrix` on the HB fallback path.
+  `pss_harmonic_balance_conversion_matrix` on the HB fallback path. Its BE
+  grid is first order in `n_period_samples`: on the chopper calibration it sits
+  0.25% below the discrete result at 768 samples and converges to it as the
+  grid is refined.
 - HB adjoint solves support `hb_solver="auto" | "dense" | "sparse" |
   "iterative"`. The default keeps small systems on dense BLAS/LAPACK and switches
   large, very sparse HB matrices to SciPy sparse direct solves. Forced
@@ -748,7 +830,13 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   the compiled Rust core (`circuitopt_core`); the orbit's G/C and an OTFT's
   channel noise come from the engine's record (see `pac_solver.py`).
   Terminal-noise (BSIM4) devices and conductance-gated switch noise are still
-  evaluated on the interpolated orbit. Result flags
+  evaluated on the interpolated orbit. `gds_noise_devices` (`4kT|gds|` in
+  place of a device's own noise) gates only compact models with a terminal
+  noise matrix; an engine device always contributes its own noise statements
+  at its orbit state, as in Spectre (for an OTFT switch they already follow
+  the channel on and off). Engine devices named there are reported in
+  `pnoise_engine_noise_devices_not_gated`, the gated set in
+  `pnoise_conductance_gated_devices`. Result flags
   `pnoise_rust_hb_used` / `pnoise_rust_fold_used` report whether the Rust fast
   path applied to a given call. Compiled code mainly helps the matrix-fill and
   noise-fold loops; HB linear solves are dominated by BLAS/LAPACK, SuperLU, or
@@ -760,9 +848,9 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 
 Solves the time-domain response of the topology-defined system using backward Euler (default) or variable-step BDF2/gear2 integration.
 
-Every transistor family runs on one compiled engine (`circuitopt_core.DeviceTransientProblem`, driven by `compact_models/bsim4/transient.py`): native BSIM4 devices evaluate the compact model at their four terminals, and the AT4000TG OTFT is the Verilog-A model as written (`co_core::otft_va`). Its internal `d1 s1 gate1` nodes and the `ddt(V)` unknowns of its `C(V)*ddt(V)` parasitic caps are unknowns of the circuit Newton, as in Spectre, so nothing is solved inside the device. The engine's interface is generic over the device's node count, so recorders, linearization, predictors, LTE control and SAR continuation serve every family. Internal unknowns never cross the Python boundary: states are expanded on entry and compressed on exit. The step controller skips them (`Problem::lte_excluded`): they are algebraic, and an off switch's floating internal nodes would otherwise stall it. The start point is the DC solution at every source's `t0` value unless `V0` is given. A circuit without transistors uses the same engine with no devices.
+Every transistor family runs on one compiled engine (`circuitopt_core.DeviceTransientProblem`, driven by `compact_models/bsim4/transient.py`): native BSIM4 devices evaluate the compact model at their four terminals, and the AT4000TG OTFT is the Verilog-A model as written (`co_core::otft_va`). Its internal `d1 s1 gate1` nodes and the `ddt(V)` unknowns of its `C(V)*ddt(V)` parasitic caps are unknowns of the circuit Newton, as in Spectre, so nothing is solved inside the device. The engine's interface is generic over the device's node count, so recorders, linearization, predictors, LTE control and SAR continuation serve every family. Internal unknowns never cross the Python boundary: states are expanded on entry and compressed on exit. The step controller does not read its error off them (`Problem::lte_excluded`, filled by `Problem::with_internal_unknowns` for any device family): they are algebraic, and an off switch's floating internal nodes would otherwise stall it. What they integrate is still controlled: the BDF3 charge defect is injected on every charge-carrying device row, the internal `ddt(V)` rows included, and projected through the Jacobian onto the circuit nodes. Measured on the hard-switched chopper (reltol 1e-4, against a 400k-step fixed Gear2 reference): the exclusion takes 397 steps for 2.6e-2 V max terminal error, with internal-node errors no larger; budgeting `d1 s1 gate1` as well took 116655 steps for 2.5e-2 V and stalled at reltol 1e-5/1e-6, while tightening reltol to 1e-6 reaches 1.9e-3 V in 1655 steps. The AFE step response is unchanged either way (32 steps, ~1e-4 V). They do not inflate the dense Newton solve either: the unknowns a single device owns -- no other device lists them and no circuit element stamps them (`transient_engine::private_groups`) -- are condensed out of `mna::DenseSystem` per device (block LU, Schur complement onto the device's other unknowns, back-substitution), so the dense factorisation runs on the circuit's own unknowns. Each condensed solve is checked against the full Jacobian (componentwise backward error `1e-13`, i.e. `|J x + r|_i <= 1e-13 (|J||x| + |r|)_i` per row, one refinement step) and falls back to the full partial-pivot LU when a private block pivots badly. That full LU runs on the matrix equilibrated by power-of-two row and column scales (LAPACK `dgeequ`'s scaling, exact in floating point). Both make the dense solve independent of the units an equation or unknown is written in: a normwise check is dominated by the largest entries, so an unknown in small units (large column entries) used to loosen it for every other unknown, and unscaled pivoting let a row's units pick the pivot. Sparse-mode systems (≥256 unknowns) keep their own ordering. The start point is the DC solution at every source's `t0` value unless `V0` is given. A circuit without transistors uses the same engine with no devices.
 
-The engine's DC Newton (`bsim_transient::solve_dc`) converges by Spectre's rule: an iterate is accepted only when every unknown's undamped update satisfies `|dx| <= reltol*max(|x|, |x+dx|) + abstol` and every equation's residual satisfies `|f| <= reltol*(largest single contribution to that row) + abstol`, with Spectre's defaults `reltol = 1e-3`, `vabstol = 1e-6 V`, `iabstol = 1e-12 A` (`DcOptions::SPECTRE_*`). The `abstol` follows each quantity's nature: node voltages and voltage-source equations use `vabstol`; branch currents, KCL rows and the flow unknowns a device declares (`Evaluator::flow_slots`, e.g. the OTFT's `ddt` variables) use `iabstol`. The OTFT carries each `ddt(V)` as `x = 1 pF * dV/dt` (`otft_va::DDT_SCALE`). At DC `x = 0` exactly, so the scale never moves an operating point; a per-device scale was tried and cost the stiff chopper edges a transient Newton failure, so it stays fixed. Callers do not re-check the residual afterwards; campaign specs may override the three tolerances with `"dc_tolerances"`.
+The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rule: an iterate is accepted only when every unknown's undamped update satisfies `|dx| <= reltol*max(|x|, |x+dx|) + abstol` and every equation's residual satisfies `|f| <= reltol*(largest single contribution to that row) + abstol`, with Spectre's defaults `reltol = 1e-3`, `vabstol = 1e-6 V`, `iabstol = 1e-12 A` (`DcOptions::SPECTRE_*`). The `abstol` follows each quantity's nature: node voltages and voltage-source equations use `vabstol`; branch currents, KCL rows and the flow unknowns a device declares (`Evaluator::flow_slots`, e.g. the OTFT's `ddt` variables) use `iabstol`. The transient Newton test and its step limit budget potentials in volts, so they leave every flow out, device flows as well as branch currents. The OTFT carries each `ddt(V)` as `x = 1 pF * dV/dt` (`otft_va::DDT_SCALE`); the 1 pF is only the unit `x` is written in, like a simulator's internal flow units. Measured on the AFE, the chopper PSS/PAC/PNoise (all three corners) and sc_lpf, results agree to ≤3e-5 relative (≤1e-8 for the chopper and AFE outputs at 1e-9..1) for any unit from 1 down to 1e-18, and `otft_va`'s `results_do_not_depend_on_the_ddt_unit` pins it. Before the flow-aware transient test, the componentwise check and the equilibrated fallback, units of 1e-6 and above failed the transient Newton (the `ddt` updates were held to the volt tolerance) and 1e-15 and below failed the chopper PSS and sc_lpf (the normwise check accepted inaccurate condensed solves). Callers do not re-check the residual afterwards; campaign specs may override the three tolerances with `"dc_tolerances"`.
 
 
 - `transient(sizes, bias, tgrid, vip=None, vin=None, nf=None, V0=None, topo=AFE_TOPO, inputs=None, node_inputs=None, integration_method="be", adaptive=False)`
@@ -829,7 +917,7 @@ The engine's DC Newton (`bsim_transient::solve_dc`) converges by Spectre's rule:
     `transient_inputs`. So `dc_start=True` matches a re-run transient even when
     `du(t0) != 0`. Before 2026-11-30 the `node_inputs` rails sat at their `bias` value
     at DC, and the first step jumped to `u(t0)`.
-- Per-sample recorders (`co_core::bsim_recording`). Every native BSIM driver (fixed
+- Per-sample recorders (`co_core::recording`). Every engine driver (fixed
   grid, adaptive Gear2, SAR continuation) hands each accepted sample (index, time,
   state, inputs, integration coefficients, device terminals and I/G/Q/C, the two
   previous charge sets) to one `Recording`. What gets kept is a `RecordSpec`, not a
@@ -843,7 +931,7 @@ The engine's DC Newton (`bsim_transient::solve_dc`) converges by Spectre's rule:
 
   Rows are keyed by sample index and overwrite, so the SAR continuation's rollback
   and re-solve needs nothing special. In Python, `native_record_request` builds the
-  `record=` request, and `assemble_native_bsim4_result` turns any driver's recording
+  `record=` request, and `assemble_native_result` turns any driver's recording
   into the payload. The sums are bit-identical to reconstructing them from a device
   history (tested on BE, gear2 and adaptive). The SAR continuation still matches its
   frozen replay exactly, power included. On a 22-device, 380k-step ADC the transient
@@ -878,9 +966,16 @@ The engine's DC Newton (`bsim_transient::solve_dc`) converges by Spectre's rule:
 - Every device keeps its physical drain-current sign, so pass switches
   conduct in both directions without a per-device flag.
 - Uses the DC operating point from `ac_solve` as the default initial condition.
-- Every family runs on `DeviceTransientProblem` (`co_core::bsim_transient`):
+- Every family runs on `DeviceTransientProblem` (`co_core::transient_engine`):
   device evaluation, stamping, the Newton solve and stepping all stay in Rust;
-  Python owns marshalling, dispatch, and result assembly only.
+  Python owns marshalling, dispatch, and result assembly only. The linear
+  elements' MNA stamps (`stamp_linear_elements`) live with the circuit
+  description in `co_core::transient`. On the Python side the entry points are
+  `bsim4.transient.transient_native` and `bsim4.rust_transient.solve_native_transient`
+  / `solve_native_dc`; the BSIM4-era names (`transient_native_bsim4`,
+  `assemble_native_bsim4_result`, `solve_bsim4_rust`, `solve_bsim4_dc_rust`)
+  remain as deprecated aliases. Result and profile keys (`bsim4_native_transient`,
+  `backend: "bsim4_native"`, `bsim_evaluations`, ...) keep their names.
 - With `profile=True`, native BSIM transient runs return
   `result["transient_profile"]` populated by counters inside the Rust hot loop:
   total Newton iterations, native BSIM evaluations and batch calls,
