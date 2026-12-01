@@ -3,10 +3,12 @@
 //! Every entry borrows the caller's contiguous float64 arrays (no copy of the
 //! steps x n x n G/C stacks) and releases the GIL for the whole run.
 
-use numpy::ndarray::{Array2, Array3};
-use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2,
-            PyReadonlyArray3, PyUntypedArrayMethods};
 use co_core::ltv_noise::Stack;
+use numpy::ndarray::{Array2, Array3};
+use numpy::{
+    IntoPyArray, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -29,7 +31,14 @@ fn slice<'a, D: numpy::ndarray::Dimension>(
 #[derive(FromPyObject)]
 pub enum StackArg<'py> {
     Dense(PyReadonlyArray3<'py, f64>),
-    Packed((PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, i64>, usize, usize)),
+    Packed(
+        (
+            PyReadonlyArray2<'py, f64>,
+            PyReadonlyArray1<'py, i64>,
+            usize,
+            usize,
+        ),
+    ),
 }
 
 /// A [`StackArg`] with its index converted, ready to borrow as a `Stack`.
@@ -43,13 +52,15 @@ impl<'py> StackView<'py> {
         let index = match &arg {
             StackArg::Dense(_) => Vec::new(),
             StackArg::Packed((values, index, rows, cols)) => {
-                let index = index.as_slice().map_err(|_| PyValueError::new_err(
-                    format!("{name} index must be a contiguous int64 array")))?;
+                let index = index.as_slice().map_err(|_| {
+                    PyValueError::new_err(format!("{name} index must be a contiguous int64 array"))
+                })?;
                 if values.shape()[1] != index.len()
                     || index.iter().any(|&i| i < 0 || i as usize >= rows * cols)
                 {
                     return Err(PyValueError::new_err(format!(
-                        "{name}: packed values must be (steps, nnz) with nnz in-range indices")));
+                        "{name}: packed values must be (steps, nnz) with nnz in-range indices"
+                    )));
                 }
                 index.iter().map(|&i| i as usize).collect()
             }
@@ -138,7 +149,17 @@ pub fn ltv_functional_cov<'py>(
     flicker: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
-    let args = SystemArgs { t, g, c, b, sw, bf, kf, taus, dln };
+    let args = SystemArgs {
+        t,
+        g,
+        c,
+        b,
+        sw,
+        bf,
+        kf,
+        taus,
+        dln,
+    };
     let sys = args.system()?;
     let na = coef.shape()[1];
     let coef_s = slice(&coef, "coef")?;
@@ -171,7 +192,17 @@ pub fn ltv_probe_variance<'py>(
     flicker: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
-    let args = SystemArgs { t, g, c, b, sw, bf, kf, taus, dln };
+    let args = SystemArgs {
+        t,
+        g,
+        c,
+        b,
+        sw,
+        bf,
+        kf,
+        taus,
+        dln,
+    };
     let sys = args.system()?;
     let np = probes.shape()[0];
     let steps = sys.steps;
@@ -208,7 +239,17 @@ pub fn ltv_monte_carlo<'py>(
     flicker: bool,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
     let (g, c) = (StackView::new(g, "G")?, StackView::new(c, "C")?);
-    let args = SystemArgs { t, g, c, b, sw, bf, kf, taus, dln };
+    let args = SystemArgs {
+        t,
+        g,
+        c,
+        b,
+        sw,
+        bf,
+        kf,
+        taus,
+        dln,
+    };
     let sys = args.system()?;
     let np = probes.shape()[0];
     let probes_s = slice(&probes, "probes")?;
@@ -245,15 +286,24 @@ pub fn ltv_linear_response<'py>(
     let ni = gin.shape().2;
     let nr = du.shape()[0];
     if du.shape()[1] != steps || du.shape()[2] != ni {
-        return Err(PyValueError::new_err("du must be (perturbations, steps, inputs)"));
+        return Err(PyValueError::new_err(
+            "du must be (perturbations, steps, inputs)",
+        ));
     }
     let (gs, cs, gis, cis, cos, dus) = (
-        g.stack("G")?, c.stack("C")?, gin.stack("Gin")?, cin.stack("Cin")?,
-        slice(&coef, "coef")?, slice(&du, "du")?,
+        g.stack("G")?,
+        c.stack("C")?,
+        gin.stack("Gin")?,
+        cin.stack("Cin")?,
+        slice(&coef, "coef")?,
+        slice(&du, "du")?,
     );
     let out = py
-        .detach(|| co_core::ltv_noise::linear_response(
-            n, steps, ni, gs, cs, gis, cis, cos, dus, nr, dc_start))
+        .detach(|| {
+            co_core::ltv_noise::linear_response(
+                n, steps, ni, gs, cs, gis, cis, cos, dus, nr, dc_start,
+            )
+        })
         .map_err(core_error)?;
     Ok(Array3::from_shape_vec((nr, steps, n), out)
         .expect("nr x steps x n")

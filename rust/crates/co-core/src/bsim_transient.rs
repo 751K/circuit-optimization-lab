@@ -76,8 +76,12 @@ pub trait Evaluator {
     /// Drain-source channel noise `[white, flicker]` (A^2/Hz, the `[0, 0]`
     /// terminal entry) at `frequency_hz`, for the device last evaluated at
     /// `terminals`. Backends without a noise model return `None`.
-    fn noise_ds(&mut self, _index: usize, _terminals: [f64; 4], _frequency_hz: f64)
-        -> Option<[f64; 2]> {
+    fn noise_ds(
+        &mut self,
+        _index: usize,
+        _terminals: [f64; 4],
+        _frequency_hz: f64,
+    ) -> Option<[f64; 2]> {
         None
     }
 }
@@ -1137,8 +1141,17 @@ pub fn solve_fixed_grid<E: Evaluator>(
     inputs: Waveforms<'_>,
     options: Options,
 ) -> Result {
-    solve_fixed_grid_recording(circuit, devices, evaluator, initial, times, inputs, options,
-                               &RecordSpec::default()).0
+    solve_fixed_grid_recording(
+        circuit,
+        devices,
+        evaluator,
+        initial,
+        times,
+        inputs,
+        options,
+        &RecordSpec::default(),
+    )
+    .0
 }
 
 /// [`solve_fixed_grid`] that hands every accepted sample to the recorders in
@@ -1159,13 +1172,16 @@ pub fn solve_fixed_grid_recording<E: Evaluator>(
     if validate_fixed_grid_input(circuit, devices, initial, times, inputs).is_err()
         || spec.validate(devices.len(), inputs.rows()).is_err()
     {
-        return (Result {
-            completed: false,
-            states: Vec::new(),
-            failures: 0,
-            first_failure: Some(0),
-            profile: Profile::default(),
-        }, recording);
+        return (
+            Result {
+                completed: false,
+                states: Vec::new(),
+                failures: 0,
+                first_failure: Some(0),
+                profile: Profile::default(),
+            },
+            recording,
+        );
     }
     let mut profile = Profile::default();
     let mut states = vec![vec![0.0; circuit.size]; times.len()];
@@ -1205,7 +1221,16 @@ pub fn solve_fixed_grid_recording<E: Evaluator>(
     };
     let mut recording = std::mem::take(&mut workspace.recording);
     recording.finish(times.len());
-    (Result { completed, states, failures, first_failure, profile }, recording)
+    (
+        Result {
+            completed,
+            states,
+            failures,
+            first_failure,
+            profile,
+        },
+        recording,
+    )
 }
 
 /// The integrator state a fixed-grid step reads beyond `times`, `inputs`, and
@@ -1324,7 +1349,11 @@ pub fn begin_fixed_grid<E: Evaluator>(
     }
     if !workspace.recording.is_empty() {
         workspace.recording.record(
-            &RecordEnv { circuit, devices, gmin: options.gmin },
+            &RecordEnv {
+                circuit,
+                devices,
+                gmin: options.gmin,
+            },
             evaluator,
             &Sample {
                 index: 0,
@@ -1608,7 +1637,11 @@ pub fn advance_fixed_grid<E: Evaluator>(
         }
         if !recording.is_empty() {
             recording.record(
-                &RecordEnv { circuit, devices, gmin: options.gmin },
+                &RecordEnv {
+                    circuit,
+                    devices,
+                    gmin: options.gmin,
+                },
                 evaluator,
                 &Sample {
                     index: sample,
@@ -1641,8 +1674,17 @@ pub fn solve_adaptive_gear2<E: Evaluator>(
     source_inputs: Waveforms<'_>,
     options: AdaptiveOptions,
 ) -> AdaptiveResult {
-    solve_adaptive_gear2_recording(circuit, devices, evaluator, initial, source_times,
-                                   source_inputs, options, &RecordSpec::default()).0
+    solve_adaptive_gear2_recording(
+        circuit,
+        devices,
+        evaluator,
+        initial,
+        source_times,
+        source_inputs,
+        options,
+        &RecordSpec::default(),
+    )
+    .0
 }
 
 /// [`solve_adaptive_gear2`] that hands every accepted sample to the recorders
@@ -1672,8 +1714,16 @@ pub fn solve_adaptive_gear2_recording<E: Evaluator>(
             profile: Profile::default(),
         }
     } else {
-        solve_adaptive_gear2_impl(circuit, devices, evaluator, initial, source_times,
-                                  source_inputs, options, &mut recording)
+        solve_adaptive_gear2_impl(
+            circuit,
+            devices,
+            evaluator,
+            initial,
+            source_times,
+            source_inputs,
+            options,
+            &mut recording,
+        )
     };
     recording.finish(result.times.len());
     (result, recording)
@@ -1690,7 +1740,11 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
     options: AdaptiveOptions,
     recording: &mut Recording,
 ) -> AdaptiveResult {
-    let env = RecordEnv { circuit, devices, gmin: options.newton.gmin };
+    let env = RecordEnv {
+        circuit,
+        devices,
+        gmin: options.newton.gmin,
+    };
     let valid_options = options.reltol > 0.0
         && options.reltol.is_finite()
         && options.voltage_abstol > 0.0
@@ -1829,17 +1883,21 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
     // recorded coefficients act on (a restart resets them to the current
     // charges, but the step after a restart is backward Euler, a2 = 0).
     if !recording.is_empty() {
-        recording.record(&env, evaluator, &Sample {
-            index: 0,
-            time: current_time,
-            state: &current,
-            inputs: &input_current,
-            coefficients: [0.0; 3],
-            terminals: &terminal_batch,
-            evaluations: &evaluation_batch,
-            charge1: &current_charges,
-            charge2: &current_charges,
-        });
+        recording.record(
+            &env,
+            evaluator,
+            &Sample {
+                index: 0,
+                time: current_time,
+                state: &current,
+                inputs: &input_current,
+                coefficients: [0.0; 3],
+                terminals: &terminal_batch,
+                evaluations: &evaluation_batch,
+                charge1: &current_charges,
+                charge2: &current_charges,
+            },
+        );
     }
 
     while accepted_steps + rejected_steps < options.max_steps && !planner.is_done(current_time) {
@@ -2017,17 +2075,21 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
             input_history.push(input_current.clone());
             coefficients_history.push(integrator::backward_euler_scaled(half));
             if !recording.is_empty() {
-                recording.record(&env, evaluator, &Sample {
-                    index: times.len() - 1,
-                    time: current_time,
-                    state: &current,
-                    inputs: &input_current,
-                    coefficients: integrator::backward_euler_scaled(half),
-                    terminals: &mid_terminals,
-                    evaluations: &mid_evaluations,
-                    charge1: &previous2_charges,
-                    charge2: &previous3_charges,
-                });
+                recording.record(
+                    &env,
+                    evaluator,
+                    &Sample {
+                        index: times.len() - 1,
+                        time: current_time,
+                        state: &current,
+                        inputs: &input_current,
+                        coefficients: integrator::backward_euler_scaled(half),
+                        terminals: &mid_terminals,
+                        evaluations: &mid_evaluations,
+                        charge1: &previous2_charges,
+                        charge2: &previous3_charges,
+                    },
+                );
             }
 
             // Commit the endpoint sample.
@@ -2051,17 +2113,21 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
             input_history.push(input_current.clone());
             coefficients_history.push(integrator::gear2_or_be_scaled(half, half));
             if !recording.is_empty() {
-                recording.record(&env, evaluator, &Sample {
-                    index: times.len() - 1,
-                    time: current_time,
-                    state: &current,
-                    inputs: &input_current,
-                    coefficients: integrator::gear2_or_be_scaled(half, half),
-                    terminals: &terminal_batch,
-                    evaluations: &evaluation_batch,
-                    charge1: &previous2_charges,
-                    charge2: &previous3_charges,
-                });
+                recording.record(
+                    &env,
+                    evaluator,
+                    &Sample {
+                        index: times.len() - 1,
+                        time: current_time,
+                        state: &current,
+                        inputs: &input_current,
+                        coefficients: integrator::gear2_or_be_scaled(half, half),
+                        terminals: &terminal_batch,
+                        evaluations: &evaluation_batch,
+                        charge1: &previous2_charges,
+                        charge2: &previous3_charges,
+                    },
+                );
             }
 
             let hit_critical = planner.hit_critical(current_time);
@@ -2200,17 +2266,21 @@ fn solve_adaptive_gear2_impl<E: Evaluator>(
             input_history.push(input_current.clone());
             coefficients_history.push(coefficients);
             if !recording.is_empty() {
-                recording.record(&env, evaluator, &Sample {
-                    index: times.len() - 1,
-                    time: current_time,
-                    state: &current,
-                    inputs: &input_current,
-                    coefficients,
-                    terminals: &terminal_batch,
-                    evaluations: &evaluation_batch,
-                    charge1: &previous2_charges,
-                    charge2: &previous3_charges,
-                });
+                recording.record(
+                    &env,
+                    evaluator,
+                    &Sample {
+                        index: times.len() - 1,
+                        time: current_time,
+                        state: &current,
+                        inputs: &input_current,
+                        coefficients,
+                        terminals: &terminal_batch,
+                        evaluations: &evaluation_batch,
+                        charge1: &previous2_charges,
+                        charge2: &previous3_charges,
+                    },
+                );
             }
 
             let hit_critical = planner.hit_critical(current_time);
@@ -2593,10 +2663,21 @@ mod tests {
         let spec = RecordSpec {
             device_history: true,
             terminal_sinks: Some((2, vec![(0, 0, 0, -1.0), (0, 2, 1, 0.5)])),
-            linearization: Some(LinearizationSpec { noise_frequency: None, inputs: vec![0] }),
+            linearization: Some(LinearizationSpec {
+                noise_frequency: None,
+                inputs: vec![0],
+            }),
         };
         let (whole, reference) = solve_fixed_grid_recording(
-            &circuit, &devices, &mut LinearEvaluator, &[1.0], &times, waveforms, settings, &spec);
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &[1.0],
+            &times,
+            waveforms,
+            settings,
+            &spec,
+        );
         assert!(whole.completed);
 
         let mut states = vec![vec![0.0; circuit.size]; times.len()];
@@ -2605,26 +2686,53 @@ mod tests {
         workspace.recording = Recording::new(&spec, &circuit, &devices, times.len());
         let mut profile = Profile::default();
         let initial_inputs = waveforms.sample(0).unwrap();
-        let mut carry = begin_fixed_grid(&circuit, &devices, &mut LinearEvaluator, &mut workspace,
-                                         times[0], &[1.0], &initial_inputs, settings,
-                                         &mut profile).unwrap();
+        let mut carry = begin_fixed_grid(
+            &circuit,
+            &devices,
+            &mut LinearEvaluator,
+            &mut workspace,
+            times[0],
+            &[1.0],
+            &initial_inputs,
+            settings,
+            &mut profile,
+        )
+        .unwrap();
         for (range, rollback) in [(1..4, false), (4..7, true), (4..times.len(), false)] {
             let saved = carry.clone();
-            assert!(advance_fixed_grid(&circuit, &devices, &mut LinearEvaluator, &mut workspace,
-                                       &mut states, &times, waveforms, settings, range,
-                                       &mut carry, &mut profile));
+            assert!(advance_fixed_grid(
+                &circuit,
+                &devices,
+                &mut LinearEvaluator,
+                &mut workspace,
+                &mut states,
+                &times,
+                waveforms,
+                settings,
+                range,
+                &mut carry,
+                &mut profile
+            ));
             if rollback {
                 carry = saved;
             }
         }
         let mut recording = std::mem::take(&mut workspace.recording);
         recording.finish(times.len());
-        let (a, b) = (recording.device_history.unwrap(), reference.device_history.unwrap());
+        let (a, b) = (
+            recording.device_history.unwrap(),
+            reference.device_history.unwrap(),
+        );
         assert_eq!(a.currents, b.currents);
         assert_eq!(a.charges, b.charges);
-        assert_eq!(recording.terminal_sinks.unwrap().values,
-                   reference.terminal_sinks.unwrap().values);
-        let (la, lb) = (recording.linearization.unwrap(), reference.linearization.unwrap());
+        assert_eq!(
+            recording.terminal_sinks.unwrap().values,
+            reference.terminal_sinks.unwrap().values
+        );
+        let (la, lb) = (
+            recording.linearization.unwrap(),
+            reference.linearization.unwrap(),
+        );
         assert_eq!(la.conductance.values, lb.conductance.values);
         assert_eq!(la.capacitance.values, lb.capacitance.values);
         assert_eq!(la.input_conductance.values, lb.input_conductance.values);
@@ -2678,11 +2786,11 @@ mod tests {
             )
             .unwrap();
             let advance = |evaluator: &mut WarmStartEvaluator,
-                               workspace: &mut FixedGridWorkspace,
-                               states: &mut Vec<Vec<f64>>,
-                               carry: &mut FixedGridCarry,
-                               profile: &mut Profile,
-                               range: core::ops::Range<usize>| {
+                           workspace: &mut FixedGridWorkspace,
+                           states: &mut Vec<Vec<f64>>,
+                           carry: &mut FixedGridCarry,
+                           profile: &mut Profile,
+                           range: core::ops::Range<usize>| {
                 assert!(advance_fixed_grid(
                     &circuit, &devices, evaluator, workspace, states, &times, waveforms, settings,
                     range, carry, profile,
@@ -2852,7 +2960,10 @@ mod tests {
             &[0.0, 1.0],
             waveforms,
             solve_options,
-            &RecordSpec { device_history: true, ..RecordSpec::default() },
+            &RecordSpec {
+                device_history: true,
+                ..RecordSpec::default()
+            },
         );
 
         assert!(result.completed);

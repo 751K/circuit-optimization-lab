@@ -19,15 +19,13 @@
 //!   with a noise frequency, `"noise_white"` / `"noise_flicker"`
 //!   `(samples, devices)`.
 
-use numpy::ndarray::{Array2, Array3};
 use numpy::IntoPyArray;
+use numpy::ndarray::{Array2, Array3};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use co_core::bsim_transient::{
-    LinearizationSpec, PackedStack, RecordSpec, Recording, Tap,
-};
+use co_core::bsim_transient::{LinearizationSpec, PackedStack, RecordSpec, Recording, Tap};
 
 /// Parse a `record=` dict (or `None`) into a [`RecordSpec`].
 pub fn parse_record_spec(record: Option<&Bound<'_, PyDict>>) -> PyResult<RecordSpec> {
@@ -36,8 +34,13 @@ pub fn parse_record_spec(record: Option<&Bound<'_, PyDict>>) -> PyResult<RecordS
     };
     for key in record.keys() {
         let key: String = key.extract()?;
-        if !matches!(key.as_str(), "device_history" | "terminal_sinks" | "linearize") {
-            return Err(PyValueError::new_err(format!("unknown record request {key:?}")));
+        if !matches!(
+            key.as_str(),
+            "device_history" | "terminal_sinks" | "linearize"
+        ) {
+            return Err(PyValueError::new_err(format!(
+                "unknown record request {key:?}"
+            )));
         }
     }
     let device_history = match record.get_item("device_history")? {
@@ -59,11 +62,18 @@ pub fn parse_record_spec(record: Option<&Bound<'_, PyDict>>) -> PyResult<RecordS
                 Some(i) => i.extract::<Vec<usize>>()?,
                 None => Vec::new(),
             };
-            Some(LinearizationSpec { noise_frequency, inputs })
+            Some(LinearizationSpec {
+                noise_frequency,
+                inputs,
+            })
         }
         _ => None,
     };
-    Ok(RecordSpec { device_history, terminal_sinks, linearization })
+    Ok(RecordSpec {
+        device_history,
+        terminal_sinks,
+        linearization,
+    })
 }
 
 /// [`parse_record_spec`] checked against the circuit.
@@ -73,7 +83,8 @@ pub fn checked_record_spec(
     inputs: usize,
 ) -> PyResult<RecordSpec> {
     let spec = parse_record_spec(record)?;
-    spec.validate(devices, inputs).map_err(PyValueError::new_err)?;
+    spec.validate(devices, inputs)
+        .map_err(PyValueError::new_err)?;
     Ok(spec)
 }
 
@@ -86,23 +97,41 @@ fn packed_stack_tuple<'py>(
     let values = Array2::from_shape_vec((samples, nnz), stack.values)
         .map_err(|e| PyRuntimeError::new_err(format!("packed linearization: {e}")))?;
     let index: Vec<i64> = stack.index.iter().map(|&i| i as i64).collect();
-    (values.into_pyarray(py), index.into_pyarray(py), stack.rows, stack.cols).into_pyobject(py)
+    (
+        values.into_pyarray(py),
+        index.into_pyarray(py),
+        stack.rows,
+        stack.cols,
+    )
+        .into_pyobject(py)
 }
 
-fn rows_array<'py>(py: Python<'py>, values: Vec<f64>, samples: usize, width: usize,
-                   name: &str) -> PyResult<Bound<'py, PyAny>> {
+fn rows_array<'py>(
+    py: Python<'py>,
+    values: Vec<f64>,
+    samples: usize,
+    width: usize,
+    name: &str,
+) -> PyResult<Bound<'py, PyAny>> {
     Ok(Array2::from_shape_vec((samples, width), values)
         .map_err(|e| PyRuntimeError::new_err(format!("{name}: {e}")))?
         .into_pyarray(py)
         .into_any())
 }
 
-fn history_array<'py>(py: Python<'py>, rows: Vec<[f64; 4]>, samples: usize, devices: usize,
-                      name: &str) -> PyResult<Bound<'py, PyAny>> {
-    Ok(Array3::from_shape_vec((samples, devices, 4), rows.into_flattened())
-        .map_err(|e| PyRuntimeError::new_err(format!("{name}: {e}")))?
-        .into_pyarray(py)
-        .into_any())
+fn history_array<'py>(
+    py: Python<'py>,
+    rows: Vec<[f64; 4]>,
+    samples: usize,
+    devices: usize,
+    name: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    Ok(
+        Array3::from_shape_vec((samples, devices, 4), rows.into_flattened())
+            .map_err(|e| PyRuntimeError::new_err(format!("{name}: {e}")))?
+            .into_pyarray(py)
+            .into_any(),
+    )
 }
 
 /// A filled [`Recording`] (already `finish`ed to `samples` rows) as a dict.
@@ -114,31 +143,48 @@ pub fn recording_dict<'py>(
     let out = PyDict::new(py);
     if let Some(history) = recording.device_history {
         let devices = history.devices;
-        out.set_item("device_currents",
-                     history_array(py, history.currents, samples, devices, "device currents")?)?;
-        out.set_item("device_charges",
-                     history_array(py, history.charges, samples, devices, "device charges")?)?;
+        out.set_item(
+            "device_currents",
+            history_array(py, history.currents, samples, devices, "device currents")?,
+        )?;
+        out.set_item(
+            "device_charges",
+            history_array(py, history.charges, samples, devices, "device charges")?,
+        )?;
     }
     if let Some(sinks) = recording.terminal_sinks {
-        out.set_item("terminal_sums",
-                     rows_array(py, sinks.values, samples, sinks.columns, "terminal sums")?)?;
+        out.set_item(
+            "terminal_sums",
+            rows_array(py, sinks.values, samples, sinks.columns, "terminal sums")?,
+        )?;
     }
     if let Some(lin) = recording.linearization {
         let item = PyDict::new(py);
         if lin.noise_frequency.is_some() {
             if !lin.noise_ok {
                 return Err(PyRuntimeError::new_err(
-                    "BSIM4 device noise evaluation failed during the transient"));
+                    "BSIM4 device noise evaluation failed during the transient",
+                ));
             }
-            item.set_item("noise_white",
-                          rows_array(py, lin.noise_white, samples, lin.devices, "noise")?)?;
-            item.set_item("noise_flicker",
-                          rows_array(py, lin.noise_flicker, samples, lin.devices, "noise")?)?;
+            item.set_item(
+                "noise_white",
+                rows_array(py, lin.noise_white, samples, lin.devices, "noise")?,
+            )?;
+            item.set_item(
+                "noise_flicker",
+                rows_array(py, lin.noise_flicker, samples, lin.devices, "noise")?,
+            )?;
         }
         item.set_item("G", packed_stack_tuple(py, lin.conductance, samples)?)?;
         item.set_item("C", packed_stack_tuple(py, lin.capacitance, samples)?)?;
-        item.set_item("Gin", packed_stack_tuple(py, lin.input_conductance, samples)?)?;
-        item.set_item("Cin", packed_stack_tuple(py, lin.input_capacitance, samples)?)?;
+        item.set_item(
+            "Gin",
+            packed_stack_tuple(py, lin.input_conductance, samples)?,
+        )?;
+        item.set_item(
+            "Cin",
+            packed_stack_tuple(py, lin.input_capacitance, samples)?,
+        )?;
         out.set_item("linearization", item)?;
     }
     Ok(out)

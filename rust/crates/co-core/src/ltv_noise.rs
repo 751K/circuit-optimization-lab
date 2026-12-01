@@ -32,8 +32,11 @@
 
 // Dense kernels written as explicit index loops (row-major offsets are the
 // point); `!(x > y)` checks are deliberate so NaN inputs are rejected.
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments,
-         clippy::neg_cmp_op_on_partial_ord)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    clippy::neg_cmp_op_on_partial_ord
+)]
 
 use rayon::prelude::*;
 
@@ -55,11 +58,21 @@ pub struct Stack<'a> {
 
 impl<'a> Stack<'a> {
     pub fn dense(rows: usize, cols: usize, values: &'a [f64]) -> Self {
-        Self { rows, cols, index: None, values }
+        Self {
+            rows,
+            cols,
+            index: None,
+            values,
+        }
     }
 
     pub fn packed(rows: usize, cols: usize, index: &'a [usize], values: &'a [f64]) -> Self {
-        Self { rows, cols, index: Some(index), values }
+        Self {
+            rows,
+            cols,
+            index: Some(index),
+            values,
+        }
     }
 
     fn per_step(&self) -> usize {
@@ -71,7 +84,9 @@ impl<'a> Stack<'a> {
         self.rows == rows
             && self.cols == cols
             && self.values.len() == steps * self.per_step()
-            && self.index.is_none_or(|index| index.iter().all(|&i| i < rows * cols))
+            && self
+                .index
+                .is_none_or(|index| index.iter().all(|&i| i < rows * cols))
     }
 
     /// Matrix `k` written densely into `out` (rows * cols).
@@ -245,8 +260,14 @@ impl<'a> LtvSystem<'a> {
     }
 
     /// LU of A_k and, as requested, Mv = A^-1 C_{k-1}/h, Qw, D.
-    fn step(&self, k: usize, w: &mut StepWork, white: bool, flicker: bool, cov: bool)
-        -> Result<f64, CoreError> {
+    fn step(
+        &self,
+        k: usize,
+        w: &mut StepWork,
+        white: bool,
+        flicker: bool,
+        cov: bool,
+    ) -> Result<f64, CoreError> {
         let n = self.n;
         let h = self.t[k] - self.t[k - 1];
         let nn = n * n;
@@ -257,7 +278,9 @@ impl<'a> LtvSystem<'a> {
         }
         if !lu_factor(&mut w.lu, &mut w.piv, n) {
             return Err(CoreError::LtvSingular(format!(
-                "singular C/h + G at step {k} (t = {:.6e})", self.t[k])));
+                "singular C/h + G at step {k} (t = {:.6e})",
+                self.t[k]
+            )));
         }
         if !cov {
             return Ok(h);
@@ -304,8 +327,16 @@ impl<'a> LtvSystem<'a> {
 
     /// Covariance propagation. `coef` is steps x na (row k weights e^T v_k),
     /// `probes` is np x n; returns (Paa as na x na, probe variances steps x np).
-    fn propagate(&self, coef: &[f64], na: usize, e: &[f64], probes: &[f64], np: usize,
-                 white: bool, flicker: bool) -> Result<(Vec<f64>, Vec<f64>), CoreError> {
+    fn propagate(
+        &self,
+        coef: &[f64],
+        na: usize,
+        e: &[f64],
+        probes: &[f64],
+        np: usize,
+        white: bool,
+        flicker: bool,
+    ) -> Result<(Vec<f64>, Vec<f64>), CoreError> {
         self.validate()?;
         let (n, s) = (self.n, self.steps);
         if coef.len() != s * na || (na > 0 && e.len() != n) || probes.len() != np * n {
@@ -496,14 +527,25 @@ impl<'a> LtvSystem<'a> {
     }
 
     /// Exact covariance (na x na) of `F_a = sum_k coef[k, a] e^T v_k`.
-    pub fn functional_cov(&self, coef: &[f64], na: usize, e: &[f64], white: bool,
-                          flicker: bool) -> Result<Vec<f64>, CoreError> {
+    pub fn functional_cov(
+        &self,
+        coef: &[f64],
+        na: usize,
+        e: &[f64],
+        white: bool,
+        flicker: bool,
+    ) -> Result<Vec<f64>, CoreError> {
         Ok(self.propagate(coef, na, e, &[], 0, white, flicker)?.0)
     }
 
     /// Exact variance of each probe `e_p^T v_k` at every step (steps x np).
-    pub fn probe_variance(&self, probes: &[f64], np: usize, white: bool, flicker: bool)
-        -> Result<Vec<f64>, CoreError> {
+    pub fn probe_variance(
+        &self,
+        probes: &[f64],
+        np: usize,
+        white: bool,
+        flicker: bool,
+    ) -> Result<Vec<f64>, CoreError> {
         let coef = vec![0.0; 0];
         Ok(self.propagate(&coef, 0, &[], probes, np, white, flicker)?.1)
     }
@@ -512,8 +554,16 @@ impl<'a> LtvSystem<'a> {
     /// returns samples x np x n_mc. Runs in parallel chunks with independent
     /// seeded streams, so the result depends only on `seed` and `n_mc`.
     #[allow(clippy::too_many_arguments)]
-    pub fn monte_carlo(&self, sample_steps: &[usize], probes: &[f64], np: usize, n_mc: usize,
-                       seed: u64, white: bool, flicker: bool) -> Result<Vec<f64>, CoreError> {
+    pub fn monte_carlo(
+        &self,
+        sample_steps: &[usize],
+        probes: &[f64],
+        np: usize,
+        n_mc: usize,
+        seed: u64,
+        white: bool,
+        flicker: bool,
+    ) -> Result<Vec<f64>, CoreError> {
         self.validate()?;
         let (n, s) = (self.n, self.steps);
         if probes.len() != np * n || sample_steps.iter().any(|&k| k >= s) {
@@ -526,7 +576,16 @@ impl<'a> LtvSystem<'a> {
             .into_par_iter()
             .map(|ci| {
                 let width = CHUNK.min(n_mc - ci * CHUNK);
-                self.mc_chunk(sample_steps, probes, np, width, seed, ci as u64, white, flicker)
+                self.mc_chunk(
+                    sample_steps,
+                    probes,
+                    np,
+                    width,
+                    seed,
+                    ci as u64,
+                    white,
+                    flicker,
+                )
             })
             .collect();
         let parts = parts?;
@@ -536,7 +595,8 @@ impl<'a> LtvSystem<'a> {
             for si in 0..ns_out {
                 for p in 0..np {
                     for j in 0..width {
-                        out[(si * np + p) * n_mc + ci * CHUNK + j] = part[(si * np + p) * width + j];
+                        out[(si * np + p) * n_mc + ci * CHUNK + j] =
+                            part[(si * np + p) * width + j];
                     }
                 }
             }
@@ -545,8 +605,17 @@ impl<'a> LtvSystem<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn mc_chunk(&self, sample_steps: &[usize], probes: &[f64], np: usize, r: usize, seed: u64,
-                chunk: u64, white: bool, flicker: bool) -> Result<Vec<f64>, CoreError> {
+    fn mc_chunk(
+        &self,
+        sample_steps: &[usize],
+        probes: &[f64],
+        np: usize,
+        r: usize,
+        seed: u64,
+        chunk: u64,
+        white: bool,
+        flicker: bool,
+    ) -> Result<Vec<f64>, CoreError> {
         let (n, s) = (self.n, self.steps);
         let ns = self.ns;
         let nf = if flicker { self.nf } else { 0 };
@@ -565,8 +634,12 @@ impl<'a> LtvSystem<'a> {
         let mut f = vec![0.0; nt];
         let mut q = vec![0.0; nt];
         let mut h_prev = f64::NAN;
-        let mut want: Vec<(usize, usize)> = sample_steps.iter().copied().enumerate()
-            .map(|(i, k)| (k, i)).collect();
+        let mut want: Vec<(usize, usize)> = sample_steps
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, k)| (k, i))
+            .collect();
         want.sort_unstable();
         let mut wi = 0;
         let mut out = vec![0.0; sample_steps.len() * np * r];
@@ -695,9 +768,14 @@ pub fn linear_response(
     dc_start: bool,
 ) -> Result<Vec<f64>, CoreError> {
     let nn = n * n;
-    if steps == 0 || n == 0 || !g.fits(steps, n, n) || !c.fits(steps, n, n)
-        || !gin.fits(steps, n, ni) || !cin.fits(steps, n, ni)
-        || coef.len() != steps * 3 || du.len() != nr * steps * ni
+    if steps == 0
+        || n == 0
+        || !g.fits(steps, n, n)
+        || !c.fits(steps, n, n)
+        || !gin.fits(steps, n, ni)
+        || !cin.fits(steps, n, ni)
+        || coef.len() != steps * 3
+        || du.len() != nr * steps * ni
     {
         return Err(CoreError::LtvInput("linear_response: array shapes".into()));
     }
@@ -727,7 +805,9 @@ pub fn linear_response(
     if dc_start && ni > 0 {
         lu.copy_from_slice(&gk);
         if !lu_factor(&mut lu, &mut piv, n) {
-            return Err(CoreError::LtvSingular("singular G at sample 0 (DC start)".into()));
+            return Err(CoreError::LtvSingular(
+                "singular G at sample 0 (DC start)".into(),
+            ));
         }
         for i in 0..n {
             for r in 0..nr {
@@ -762,7 +842,9 @@ pub fn linear_response(
             lu[i] = gk[i] + a0 * ck[i];
         }
         if !lu_factor(&mut lu, &mut piv, n) {
-            return Err(CoreError::LtvSingular(format!("singular G + a0 C at sample {k}")));
+            return Err(CoreError::LtvSingular(format!(
+                "singular G + a0 C at sample {k}"
+            )));
         }
         for i in 0..n {
             for r in 0..nr {
@@ -806,7 +888,10 @@ impl Rng {
             x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
             x ^ (x >> 31)
         };
-        Self { s: [next(), next(), next(), next()], spare: None }
+        Self {
+            s: [next(), next(), next(), next()],
+            spare: None,
+        }
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -858,13 +943,31 @@ mod tests {
         let c = vec![cap; steps];
         let sw = vec![4.0 * kt / r; steps];
         let sys = LtvSystem {
-            n: 1, steps, t: &t, g: Stack::dense(1, 1, &g), c: Stack::dense(1, 1, &c), ns: 1, b: &[1.0], sw: &sw, nf: 0, bf: &[],
-            kf: &[], taus: &[], dln: 0.0,
+            n: 1,
+            steps,
+            t: &t,
+            g: Stack::dense(1, 1, &g),
+            c: Stack::dense(1, 1, &c),
+            ns: 1,
+            b: &[1.0],
+            sw: &sw,
+            nf: 0,
+            bf: &[],
+            kf: &[],
+            taus: &[],
+            dln: 0.0,
         };
         let var = sys.probe_variance(&[1.0], 1, true, false).unwrap();
         let expect = kt / cap * 2.0 / (2.0 + h / (r * cap));
-        assert!((var[steps - 1] / expect - 1.0).abs() < 1e-6, "{} vs {}", var[steps - 1], expect);
-        let mc = sys.monte_carlo(&[steps - 1], &[1.0], 1, 4000, 7, true, false).unwrap();
+        assert!(
+            (var[steps - 1] / expect - 1.0).abs() < 1e-6,
+            "{} vs {}",
+            var[steps - 1],
+            expect
+        );
+        let mc = sys
+            .monte_carlo(&[steps - 1], &[1.0], 1, 4000, 7, true, false)
+            .unwrap();
         let mean_sq = mc.iter().map(|x| x * x).sum::<f64>() / mc.len() as f64;
         assert!((mean_sq / expect - 1.0).abs() < 0.08);
         // functional = v at the last step
@@ -889,11 +992,27 @@ mod tests {
             coef[k * 3 + 1] = -1.0 / h;
         }
         let du: Vec<f64> = (0..steps).map(|k| if k >= 1 { 1.0 } else { 0.0 }).collect();
-        let out = linear_response(1, steps, 1, Stack::dense(1, 1, &g), Stack::dense(1, 1, &c),
-                                  Stack::dense(1, 1, &gin), Stack::dense(1, 1, &cin), &coef, &du, 1, true).unwrap();
+        let out = linear_response(
+            1,
+            steps,
+            1,
+            Stack::dense(1, 1, &g),
+            Stack::dense(1, 1, &c),
+            Stack::dense(1, 1, &gin),
+            Stack::dense(1, 1, &cin),
+            &coef,
+            &du,
+            1,
+            true,
+        )
+        .unwrap();
         for k in 0..steps {
             let expect = 1.0 - (1.0 + h / (r * cap)).powi(-(k as i32));
-            assert!((out[k] - expect).abs() < 1e-12, "k={k}: {} vs {expect}", out[k]);
+            assert!(
+                (out[k] - expect).abs() < 1e-12,
+                "k={k}: {} vs {expect}",
+                out[k]
+            );
         }
     }
 

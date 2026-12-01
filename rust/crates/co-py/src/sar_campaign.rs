@@ -303,7 +303,9 @@ impl CandidateEvaluator for SarTrajectoryEvaluator {
                     &t.grid,
                     t.vins[vin_index],
                     self.record.is_some(),
-                    self.record.as_ref().unwrap_or(&co_core::bsim_transient::RecordSpec::default()),
+                    self.record
+                        .as_ref()
+                        .unwrap_or(&co_core::bsim_transient::RecordSpec::default()),
                 )
                 .ok_or_else(|| format!("SAR conversion {vin_index} failed to converge"))
             })
@@ -568,8 +570,8 @@ impl PyCompiledSarConversion {
         let sample_count = template.grid.times.len();
         let state_width = template.circuit.size;
         let input_count = template.config.roles.len();
-        let spec = crate::recording::checked_record_spec(
-            record, template.devices.len(), input_count)?;
+        let spec =
+            crate::recording::checked_record_spec(record, template.devices.len(), input_count)?;
         let conversions = py
             .detach(move || evaluate_trial_conversions(template, trial, workers, Some(spec)))
             .map_err(PyValueError::new_err)?;
@@ -595,8 +597,10 @@ impl PyCompiledSarConversion {
             item.set_item("bits", conversion.bits)?;
             item.set_item("inputs", inputs)?;
             item.set_item("states", states)?;
-            item.set_item("recording",
-                          crate::recording::recording_dict(py, trajectory.recording, sample_count)?)?;
+            item.set_item(
+                "recording",
+                crate::recording::recording_dict(py, trajectory.recording, sample_count)?,
+            )?;
             item.set_item("failures", trajectory.failures)?;
             item.set_item(
                 "first_failure",

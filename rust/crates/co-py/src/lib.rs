@@ -84,9 +84,7 @@ pub(crate) fn core_error(error: co_core::CoreError) -> PyErr {
         }
         co_core::CoreError::InvalidTopology { .. }
         | co_core::CoreError::InvalidInput { .. }
-        | co_core::CoreError::LtvInput(_) => {
-            PyValueError::new_err(error.to_string())
-        }
+        | co_core::CoreError::LtvInput(_) => PyValueError::new_err(error.to_string()),
     }
 }
 
@@ -1540,19 +1538,28 @@ impl RustBsimEvaluator {
 }
 
 impl bsim_transient::Evaluator for RustBsimEvaluator {
-    fn noise_ds(&mut self, index: usize, terminals: [f64; 4], frequency_hz: f64)
-        -> Option<[f64; 2]> {
+    fn noise_ds(
+        &mut self,
+        index: usize,
+        terminals: [f64; 4],
+        frequency_hz: f64,
+    ) -> Option<[f64; 2]> {
         let handle = self.workspace.handle(index)? as *mut CoBsim4;
         if self.shared.get(index).copied().unwrap_or(true) {
             self.evaluate(index, terminals)?;
         }
         let (mut tr, mut ti, mut fr, mut fi) = ([0.0; 16], [0.0; 16], [0.0; 16], [0.0; 16]);
         let status = unsafe {
-            co_bsim4::noise(handle, frequency_hz, tr.as_mut_ptr(), ti.as_mut_ptr(),
-                            fr.as_mut_ptr(), fi.as_mut_ptr())
+            co_bsim4::noise(
+                handle,
+                frequency_hz,
+                tr.as_mut_ptr(),
+                ti.as_mut_ptr(),
+                fr.as_mut_ptr(),
+                fi.as_mut_ptr(),
+            )
         };
-        (status == OK && tr[0].is_finite() && fr[0].is_finite())
-            .then_some([tr[0] - fr[0], fr[0]])
+        (status == OK && tr[0].is_finite() && fr[0].is_finite()).then_some([tr[0] - fr[0], fr[0]])
     }
 
     fn evaluate(
@@ -1709,7 +1716,6 @@ impl Bsim4TransientProblem {
         profile: bool,
         record: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<FixedGridTuple<'py>> {
-
         let gear2 = match integration_method {
             "be" => false,
             "gear2" | "bdf2" => true,
@@ -1783,7 +1789,15 @@ impl Bsim4TransientProblem {
                 profile,
             };
             bsim_transient::solve_fixed_grid_recording(
-                &circuit, &devices, &mut evaluator, initial, times, waveforms, options, &spec)
+                &circuit,
+                &devices,
+                &mut evaluator,
+                initial,
+                times,
+                waveforms,
+                options,
+                &spec,
+            )
         });
         let (result, recording) = result;
         let states = rows_into_array2(py, result.states, width, "BSIM4 transient states")?;
@@ -1800,7 +1814,6 @@ impl Bsim4TransientProblem {
             recording::recording_dict(py, recording, sample_count)?,
         ))
     }
-
 }
 
 #[pymethods]
@@ -1943,9 +1956,19 @@ impl Bsim4TransientProblem {
         record: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<FixedGridTuple<'py>> {
         self.run_fixed_grid(
-            py, initial, times, inputs, integration_method, max_iterations,
-            voltage_tolerance, step_limit, gmin, final_load_tolerance,
-            model_bypass_tolerance, profile, record,
+            py,
+            initial,
+            times,
+            inputs,
+            integration_method,
+            max_iterations,
+            voltage_tolerance,
+            step_limit,
+            gmin,
+            final_load_tolerance,
+            model_bypass_tolerance,
+            profile,
+            record,
         )
     }
 
@@ -2035,7 +2058,7 @@ impl Bsim4TransientProblem {
             usize,
         ),
         Bound<'py, PyDict>,
-)> {
+    )> {
         let initial = initial
             .as_slice()
             .map_err(|_| PyValueError::new_err("initial must be a contiguous float64 array"))?;
