@@ -32,7 +32,10 @@ use co_core::campaign::{
 use co_core::sar::{ClockConfig, ExpandedGrid, Role, SarConfig};
 use co_core::transient;
 
-use crate::{RustBsimEvaluator, TermRecord, optional_index, required, term};
+use crate::convert::{
+    TermRecord, core_error, optional_field, optional_index, required, rows_into_array2, term,
+};
+use crate::transient::{OtftTransientProblem, RustBsimEvaluator};
 
 /// Per-device frozen card: create/setup parameters for one native handle.
 #[derive(Clone, Debug)]
@@ -586,12 +589,8 @@ impl PyCompiledSarConversion {
                     PyRuntimeError::new_err(format!("invalid SAR input history shape: {error}"))
                 })?
                 .into_pyarray(py);
-            let states = crate::rows_into_array2(
-                py,
-                trajectory.states,
-                state_width,
-                "SAR transient states",
-            )?;
+            let states =
+                rows_into_array2(py, trajectory.states, state_width, "SAR transient states")?;
             let item = PyDict::new(py);
             item.set_item("code", conversion.code)?;
             item.set_item("bits", conversion.bits)?;
@@ -645,7 +644,7 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
     let circuit_obj = spec
         .get_item("circuit")?
         .ok_or_else(|| PyKeyError::new_err("circuit"))?;
-    let circuit_ref = circuit_obj.extract::<PyRef<'_, crate::OtftTransientProblem>>()?;
+    let circuit_ref = circuit_obj.extract::<PyRef<'_, OtftTransientProblem>>()?;
     let mut circuit = circuit_ref.problem.clone();
     circuit.devices.clear();
     if !circuit.validate() {
@@ -719,7 +718,7 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
         profile: false,
     };
 
-    let clock: Option<Vec<f64>> = crate::optional_field(spec, "clock")?;
+    let clock: Option<Vec<f64>> = optional_field(spec, "clock")?;
     let clock = match clock {
         Some(values) if values.len() == 4 => Some(ClockConfig {
             high: values[0],
@@ -781,7 +780,7 @@ fn build_sar_template(spec: &Bound<'_, PyDict>) -> PyResult<SarTemplate> {
     let waveforms = transient::Waveforms::new(&zero_waveform, config.roles.len(), grid.times.len())
         .ok_or_else(|| PyValueError::new_err("invalid SAR waveform shape"))?;
     bsim_transient::validate_fixed_grid_input(&circuit, &devices, &v0, &grid.times, waveforms)
-        .map_err(crate::core_error)?;
+        .map_err(core_error)?;
 
     Ok(SarTemplate {
         circuit,

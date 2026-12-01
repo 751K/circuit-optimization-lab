@@ -42,11 +42,13 @@ use co_core::campaign::{
 use co_core::{bsim_transient, lti, mna, transient};
 use co_pdk::CompiledPdk as PdkCompiled;
 
-use crate::{
+use crate::campaign::{campaign_bias_schema, parse_campaign_bias};
+use crate::convert::{
     LtiBranchRecord, LtiCccsRecord, LtiCcvsRecord, LtiVccsRecord, LtiVcvsRecord, LtiVoltageRecord,
-    TermRecord, campaign_bias_schema, optional_field, optional_index, parse_campaign_bias,
-    required, term,
+    TermRecord, optional_field, optional_index, required, term,
 };
+use crate::pdk::pdk_error_to_py;
+use crate::transient::OtftTransientProblem;
 
 /// Boltzmann constant — `noise_solver._KB`.
 const KB: f64 = 1.380649e-23;
@@ -790,7 +792,7 @@ pub(crate) fn build_silicon_template(
 ) -> PyResult<SiliconTemplate> {
     let pdk_name: String = required(spec, "pdk")?;
     let root: Option<String> = optional_field(spec, "root")?;
-    let pdk = PdkCompiled::new(&pdk_name, root).map_err(crate::pdk_error_to_py)?;
+    let pdk = PdkCompiled::new(&pdk_name, root).map_err(pdk_error_to_py)?;
     let fold_mulu0 = pdk_name == "tsmc28";
 
     let dc_records: Vec<SilDcDeviceRecord> = required(spec, "dc_devices")?;
@@ -1053,7 +1055,7 @@ pub(crate) fn extract_circuit(spec: &Bound<'_, PyDict>) -> PyResult<transient::P
     let circuit_obj = spec
         .get_item("circuit")?
         .ok_or_else(|| PyKeyError::new_err("circuit"))?;
-    let circuit_ref = circuit_obj.extract::<PyRef<'_, crate::OtftTransientProblem>>()?;
+    let circuit_ref = circuit_obj.extract::<PyRef<'_, OtftTransientProblem>>()?;
     let mut circuit = circuit_ref.problem.clone();
     circuit.devices.clear();
     if !circuit.validate() {

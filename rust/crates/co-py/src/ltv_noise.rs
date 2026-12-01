@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 
 use co_core::ltv_noise::LtvSystem;
 
-use crate::core_error;
+use crate::convert::core_error;
 
 fn slice<'a, D: numpy::ndarray::Dimension>(
     array: &'a numpy::PyReadonlyArray<'_, f64, D>,
