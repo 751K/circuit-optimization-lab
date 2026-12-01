@@ -108,7 +108,7 @@ R0 阶段在该文档追加"结论已被 v2.0 Rust 决策取代"的注记，保�
   IRN 3%、pnoise 3-5%，`calibration.py:47-56`）+ 默认跑的 `cadence_regression`
   + 物理不变量（KCL/电荷守恒 atol 1e-18/1e-24，`test_freepdk45_native.py:69-108`）。
 - **Rust 既有痕迹**：`experiments/rust_device/`（PyO3 0.29、edition 2024、
-  cdylib、OTFT eval/newton 镜像 spike）；`frontend/src-tauri`（Tauri 2，
+  cdylib、OTFT eval/newton 镜像 spike；已删除，由 `rust/crates/` 取代）；`frontend/src-tauri`（Tauri 2，
   edition 2021）。`tools/version.py` 已会同步 Cargo.toml。CI 无 Rust 工具链；
   **本机（2026-07-17）cargo 不在 PATH**——R1 第一件事是装 rustup。
 - **数据契约现成**：`CompiledTopology.term_arrays`/`index_array` 已把电路平铺

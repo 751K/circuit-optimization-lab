@@ -29,9 +29,10 @@ def test_fit_handles_white_only_noise():
     assert a == pytest.approx(2e-23, rel=1e-6) and b < 1e-30
 
 
-def test_terminal_noise_matches_two_number_psd_on_committed_cache():
-    """The committed FreePDK45 grids (old 1/f fit) load with ef=1, and the
-    terminal-noise view the solvers use is drain-source noise of that PSD."""
+def test_terminal_noise_matches_two_number_psd_on_cached_grid():
+    """Cached FreePDK45 grids (incl. the old 1/f-fit ones) load with ef=1, and
+    the terminal-noise view the solvers use is drain-source noise of that PSD.
+    The grids are local ngspice caches (not in git), so this skips without them."""
     from circuitopt.engine_crosscheck import ensure_oracle_registered
     from circuitopt.device_model import create_device
 

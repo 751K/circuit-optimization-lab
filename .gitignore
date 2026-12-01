@@ -49,12 +49,20 @@ temp/
 # Figures can be regenerated; remove this rule if final figures should be tracked.
 figures/generated/
 
-# Characterization grids generated from externally installed foundry models.
+# Characterization grids generated from externally installed foundry models
+# (ngspice_char caches; regenerated on first use).
 data/pdk/tsmc28hpcp/
+data/pdk/freepdk45/
 
 # Licensed foundry model payloads live at a stable project-relative entry point.
 PDK/tsmc28hpcp/models/
 PDK/tsmc65n/models/
+PDK/gpdk045/
+PDK/gpdk090/
+
+# Local design runs on licensed PDKs (scripts, optimizer logs, designs, reports)
+# stay on this machine; the tracked examples are the public-PDK ones.
+examples/gpdk045_*/
 
 # Cadence/Spectre simulation outputs
 psf/
@@ -99,5 +107,3 @@ tex/
 
 # Rust core build artifacts (rust/crates/*/target share the workspace target dir)
 rust/target/
-PDK/gpdk045
-PDK/gpdk090

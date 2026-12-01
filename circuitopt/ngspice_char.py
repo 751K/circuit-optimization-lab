@@ -376,8 +376,8 @@ def characterize_noise(card_path, model_name, polarity, W, L, corner, vdd=1.0,
     legacy = os.path.join(cache_dir, key + "_noise.npz")
     if adapter is None and os.path.exists(legacy):
         # FreePDK45 grids from the old unweighted A+B/f fit. Its cards have
-        # ef=1, where that fit was exact, and these grids are committed for
-        # machines without the cards, so they stay usable with ef=1. Adapter
+        # ef=1, where that fit was exact, so existing local caches stay
+        # usable with ef=1. Adapter
         # caches (TSMC28, ...) are not reused: their ef!=1 corrupted the fit.
         d = np.load(legacy)
         return NoiseGrid(d["vgs"], d["vds"], d["vsb"], d["s_thermal"],
