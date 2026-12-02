@@ -203,7 +203,7 @@ def test_vsource_pss_periodic_orbit():
 
 def test_vsource_pac_matches_rc_transfer():
     # For a linear circuit PAC sideband-0 == AC. Both the LTI fast path and the bordered
-    # harmonic-balance path must reproduce the RC transfer through the vsource short.
+    # discrete orbit operator must reproduce the RC transfer through the vsource short.
     R, C, period = 1e5, 1e-9, 1e-3
     topo = _rc_vsource_topo(R, C)
     t = np.linspace(0.0, period, 401)
@@ -212,12 +212,11 @@ def test_vsource_pac_matches_rc_transfer():
                     V0=np.array([0.0, 0.0]), residual_tol=1e-12, max_shooting_iters=3)
     freqs = np.array([100.0, 500.0, 2000.0])
     expected = np.abs(1.0 / (1.0 + 2j * np.pi * freqs * R * C))
-    for lti in (True, False):
-        pac = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
-                        lti_fast_path=lti, discrete=False)
-        np.testing.assert_allclose(np.abs(pac["response"]), expected, rtol=1e-5)
-    # The default discrete path solves the integrator's own (gear2) transfer of
-    # the bordered RC: exact to the integration error, h = 2.5 us here.
+    pac = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0})
+    assert pac["method"] == "lti_ac_fast_path"
+    np.testing.assert_allclose(np.abs(pac["response"]), expected, rtol=1e-5)
+    # The discrete path solves the integrator's own (gear2) transfer of the
+    # bordered RC: exact to the integration error, h = 2.5 us here.
     pac = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
                     lti_fast_path=False)
     assert pac["method"] == "pss_discrete_orbit"
@@ -228,7 +227,7 @@ def test_vsource_pac_matches_rc_transfer():
 def test_vsource_pnoise_resistor_noise_through_short():
     # Resistor thermal noise filtered through the vsource short: out_psd = 4kTR/(1+(wRC)^2).
     # The ideal source is a short but carries no noise (absent from dev_psd). Both the LTI
-    # fast path and the bordered harmonic-balance path must agree with the closed form.
+    # fast path and the bordered discrete adjoint must agree with the closed form.
     R, C, period = 1e5, 1e-9, 1e-3
     topo = _rc_vsource_topo(R, C)
     t = np.linspace(0.0, period, 401)
@@ -237,12 +236,12 @@ def test_vsource_pnoise_resistor_noise_through_short():
                     V0=np.array([0.0, 0.0]), residual_tol=1e-12, max_shooting_iters=3)
     freqs = np.array([100.0, 1000.0])
     expected = 4.0 * _KB * _TEMP * R / (1.0 + (2 * np.pi * freqs * R * C) ** 2)
-    for lti in (True, False):
-        nz = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, fundamental=1.0 / period,
-                          input_drive={"vin": 1.0}, lti_fast_path=lti, discrete=False)
-        np.testing.assert_allclose(nz["out_psd"], expected, rtol=1e-6)
-        assert "R1" in nz["dev_psd"] and "V1" not in nz["dev_psd"]
-    # Default discrete adjoint through the bordered system, to integration accuracy.
+    nz = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, fundamental=1.0 / period,
+                      input_drive={"vin": 1.0})
+    assert nz["method"] == "lti_noise_fast_path"
+    np.testing.assert_allclose(nz["out_psd"], expected, rtol=1e-6)
+    assert "R1" in nz["dev_psd"] and "V1" not in nz["dev_psd"]
+    # Discrete adjoint through the bordered system, to integration accuracy.
     nz = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, fundamental=1.0 / period,
                       input_drive={"vin": 1.0}, lti_fast_path=False)
     assert nz["method"] == "pss_discrete_orbit_adjoint"
@@ -276,8 +275,7 @@ def test_sc_lpf_pss_converges_to_physical_orbit():
     assert 19.0 < vout < 21.0, f"VOUT settled to {vout:.2f} V, not the physical ~20 V"
     # PAC baseband transfer ~0 dB and -3 dB BW within ~10% of Cadence (16.96 Hz).
     pf = np.logspace(-1, 3, 41)
-    pac = pac_solve(sizes, {}, pf, pss_result=pss, input_drive={"vin": 1.0},
-                    fd_state_step=1e-4, fd_input_step=1e-4)
+    pac = pac_solve(sizes, {}, pf, pss_result=pss, input_drive={"vin": 1.0})
     g = np.asarray(pac["gains"], float)
     assert abs(g[0] - 1.0) < 0.05, f"PAC DC gain {g[0]:.3f} (expected ~1.0)"
     thr = g[0] / np.sqrt(2)
@@ -291,12 +289,10 @@ def test_sc_lpf_pss_converges_to_physical_orbit():
 @pytest.mark.cadence_regression
 @pytest.mark.slow_regression
 def test_sc_lpf_pac_is_integration_method_independent():
-    # Stiff tau>>T switched-cap PAC must come from the analytic-adjoint HB (built from
-    # the continuous small-signal G(t)/C(t) along the orbit), NOT the x0-sensitive
-    # finite-difference shooting whose near-singular (I-Phi)^-1 turned a 0.003 V
-    # be-vs-gear2 orbit difference into a 24x baseband gain. gear2 and be must agree,
-    # both ~1, via the analytic adjoint (the vsource small-signal drive is coupled into
-    # the bordered HB branch row, so the path no longer bails to FD shooting).
+    # Stiff tau>>T switched-cap PAC is solved on the orbit's own linearized steps,
+    # with the boundary from the orbit's monodromy. A finite-difference shooting
+    # kernel's near-singular (I-Phi)^-1 once turned a 0.003 V be-vs-gear2 orbit
+    # difference into a 24x baseband gain; gear2 and be must agree, both ~1.
     import examples.sc_lpf as L
     topo = L.build_sc_topo()
     sizes = {"M1": (L.W_SW, L.L_SW), "M2": (L.W_SW, L.L_SW)}
@@ -310,11 +306,7 @@ def test_sc_lpf_pac_is_integration_method_independent():
                         tstab_periods=60, residual_tol=2e-2, max_shooting_iters=20,
                         min_damping=1.0 / 256.0, integration_method=method)
         pac = pac_solve(sizes, {}, pf, pss_result=pss, input_drive={"vin": 1.0})
-        # The default discrete path (boundary from the orbit's own monodromy) or
-        # the analytic adjoint -- never the x0-sensitive FD shooting.
-        assert pac["method"] in ("pss_discrete_orbit", "pss_analytic_adjoint"), (
-            f"{method}: PAC used {pac['method']!r}, not a robust periodic path "
-            "(x0-sensitive FD shooting is unsafe for stiff tau>>T switched-cap)")
+        assert pac["method"] == "pss_discrete_orbit"
         g0[method] = float(np.abs(np.asarray(pac["gains"], float))[0])
     assert abs(g0["be"] - 1.0) < 0.05 and abs(g0["gear2"] - 1.0) < 0.05, g0
     assert abs(g0["gear2"] - g0["be"]) < 1e-2, (

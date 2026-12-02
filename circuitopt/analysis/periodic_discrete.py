@@ -41,7 +41,6 @@ from __future__ import annotations
 import numpy as np
 
 from ..run_contract import SimulationInvalid
-from .. import diagnostics
 
 def _freeze(value):
     if isinstance(value, dict):
@@ -62,9 +61,8 @@ def orbit_record(all_sizes, all_nf, tbias, pss_result, *, input_keys=(),
     """The engine's small-signal record of one PSS period on its own grid.
 
     Returns ``{"lin": transient linearization, "nodes": {node: values at
-    lin["t"]}, "inputs": {key: values at lin["t"]}, "input_keys": [...]}`` or
-    ``None`` when a requested input key is not one of the orbit's waveforms.
-    The record is cached on ``pss_result`` and widened (one re-run) when a later
+    lin["t"]}, "inputs": {key: values at lin["t"]}, "input_keys": [...]}``.
+    Every requested input key must be one of the orbit's waveforms. The record is cached on ``pss_result`` and widened (one re-run) when a later
     call needs more inputs or the noise PSDs.
     """
     from .transient_solver import transient
@@ -74,8 +72,10 @@ def orbit_record(all_sizes, all_nf, tbias, pss_result, *, input_keys=(),
     t0 = float(t_orbit[0])
     orbit_inputs = pss_result.get("inputs", {}) or {}
     input_keys = tuple(input_keys)
-    if any(key not in orbit_inputs for key in input_keys):
-        return None
+    missing = sorted(key for key in input_keys if key not in orbit_inputs)
+    if missing:
+        raise ValueError(
+            f"input key(s) {missing} are not input waveforms of the PSS orbit")
     store = pss_result.setdefault("_discrete_record_cache", {}) if cache else {}
     base = ("discrete_record_v1", _freeze(all_sizes), _freeze(all_nf),
             _freeze(tbias), float(period))
@@ -207,9 +207,11 @@ class DiscreteOrbitOperator:
         return out.reshape((int(count),) + values.shape[1:])
 
 
-def build_operator(record, topo, *, drive=None, cache=True, cache_store=None):
-    """A cached :class:`DiscreteOrbitOperator` for ``record`` (``None`` on an
-    overflowing orbit, after a diagnostics note)."""
+def build_operator(record, topo, *, drive=None, cache=True, cache_store=None,
+                   analysis="pac"):
+    """A cached :class:`DiscreteOrbitOperator` for ``record``. An orbit the
+    operator cannot be built on (too few steps, an overflowing or singular
+    step matrix) raises :class:`SimulationInvalid`."""
     out_w = topo.output_weights()
     weights = np.zeros(topo.n)
     for node, wt in out_w.items():
@@ -229,8 +231,10 @@ def build_operator(record, topo, *, drive=None, cache=True, cache_store=None):
         op = DiscreteOrbitOperator(record, topo.n, topo.n_aug, weights, drive=drive)
     except (FloatingPointError, np.linalg.LinAlgError, ValueError,
             RuntimeError) as exc:
-        diagnostics.note("periodic.discrete_operator_fail", exc)
-        return None
+        raise SimulationInvalid(
+            "periodic_operator_failed",
+            "the periodic small-signal operator could not be built on this "
+            f"orbit: {type(exc).__name__}: {exc}", analysis=analysis) from exc
     if cache and cache_store is not None:
         store[key] = op
     return op

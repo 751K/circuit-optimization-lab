@@ -42,7 +42,8 @@ def _lti(ac_result) -> Mapping[str, Any]:
 
 
 def lti_matrices(ac_result) -> dict:
-    """``G, C, b_g, b_c, w, v_norm, labels`` of the AC result's MNA system."""
+    """``G, C, b_g, b_c, w, v_norm, labels`` of the AC result's MNA system,
+    plus ``problem``: the assembled engine system, which is what solves it."""
     lti = _lti(ac_result)
     G, C, b_g, b_c = (np.asarray(x, float) for x in lti["problem"].matrices())
     w = np.zeros(len(G))
@@ -50,7 +51,29 @@ def lti_matrices(ac_result) -> dict:
         w[int(index)] = weight
     labels = [lti["labels"].get(i, f"x{i}") for i in range(len(G))]
     return {"G": G, "C": C, "b_g": b_g, "b_c": b_c, "w": w,
-            "v_norm": lti["vin_norm"], "labels": labels}
+            "v_norm": lti["vin_norm"], "labels": labels,
+            "problem": lti["problem"]}
+
+
+def lti_response(m, freqs, *, problem=None):
+    """The engine's solution vectors of ``(G + jwC) x = b`` at ``freqs``
+    (rows), on the same solver the AC analysis used."""
+    from ._rust_lti import complex_array
+
+    problem = m["problem"] if problem is None else problem
+    return complex_array(problem.solve(
+        np.ascontiguousarray(np.atleast_1d(freqs), dtype=float)))
+
+
+def lti_adjoint(m, freqs, sense=None):
+    """The engine's solutions of the transposed system ``(G + jwC)^T y = w``
+    at ``freqs`` (rows); ``sense`` defaults to the output weights."""
+    from ._rust_lti import complex_array
+
+    sense = m["w"] if sense is None else sense
+    return complex_array(m["problem"].solve_transpose(
+        np.ascontiguousarray(np.atleast_1d(freqs), dtype=float),
+        np.ascontiguousarray(sense, dtype=float)))
 
 
 def _finite_eigs(A, B, f_max, *, left=False):
@@ -101,8 +124,9 @@ def pole_zero(ac_result, *, f_max: float = 1e12, top: int = 3,
     zeros, _ = _finite_eigs(A, B, f_max)
 
     # Gain constant from the exact response at a frequency between the roots.
-    s0 = 1j * TWO_PI * _probe_frequency(poles, zeros)
-    h0 = w @ np.linalg.solve(G + s0 * C, b_g + s0 * b_c) / m["v_norm"]
+    f0 = _probe_frequency(poles, zeros)
+    s0 = 1j * TWO_PI * f0
+    h0 = w @ lti_response(m, f0)[0] / m["v_norm"]
     # In the log domain: dozens of GHz-scale roots overflow a plain product.
     k = h0 * np.exp(np.sum(np.log(s0 - poles)) - np.sum(np.log(s0 - zeros)))
 

@@ -1,7 +1,8 @@
 //! co-core - CircuitOpt numerical solver core.
 //!
 //! The crate owns the AT4000TG OTFT device equations, terminal resolution,
-//! dense MNA/GEPP, circuit Newton, fixed and adaptive transient integration,
+//! one linear-algebra layer (`linalg`: dense and sparse LU, real and
+//! complex), circuit Newton, fixed and adaptive transient integration,
 //! complex LTI solves, and the device transient engine (`transient_engine`)
 //! every compact-model family -- native BSIM4 and the Verilog-A OTFT -- runs on.
 
@@ -9,6 +10,7 @@ pub mod autodiff;
 pub mod campaign;
 pub mod error;
 pub mod integrator;
+pub mod linalg;
 pub mod lti;
 pub mod ltv_noise;
 pub mod mna;
@@ -19,7 +21,6 @@ pub mod periodic;
 pub mod periodic_orbit;
 pub mod recording;
 pub mod sar;
-pub mod sparse;
 pub mod step_control;
 pub mod stimulus;
 pub mod transient;

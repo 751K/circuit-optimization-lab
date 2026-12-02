@@ -3,10 +3,7 @@
 //! linear capacitors, and the MNA stamps of those linear elements. Devices and
 //! the Newton drivers live in `transient_engine`.
 
-use crate::{
-    CoreError,
-    mna::{DenseSystem, Term},
-};
+use crate::{CoreError, linalg::LinearSystem, mna::Term};
 
 #[derive(Clone, Debug)]
 pub struct Resistor {
@@ -470,7 +467,7 @@ pub(crate) fn stamp_linear_elements(
     history: &HistoryTerms,
     history2: &HistoryTerms,
     gmin: f64,
-    system: &mut DenseSystem,
+    system: &mut LinearSystem,
 ) -> bool {
     for resistor in &circuit.resistors {
         let Some(va) = resistor.a.resolve(state, input_now) else {

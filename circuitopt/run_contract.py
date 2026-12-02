@@ -57,6 +57,18 @@ class SignoffConfigurationError(SimulationInvalid, ValueError):
         )
 
 
+#: The failures a numerical recovery path may absorb. Everything the solvers,
+#: the Rust core and the compact models raise on purpose derives from one of
+#: these: ``SimulationInvalid``, ``Bsim4NativeError`` and pyo3's errors are
+#: ``RuntimeError``/``ValueError``, numpy's ``LinAlgError`` is a ``ValueError``,
+#: and ``FloatingPointError``/``ZeroDivisionError``/``OverflowError`` are
+#: ``ArithmeticError``. Programming errors -- ``TypeError``, ``AttributeError``,
+#: ``NameError``, ``KeyError``, ``IndexError``, ``ImportError`` -- are left out on
+#: purpose, so a bug surfaces instead of being recorded as one more
+#: non-converged seed or invalid candidate.
+NUMERICAL_FAILURES = (ArithmeticError, ValueError, RuntimeError)
+
+
 def reraise_invalid(exc: Exception) -> None:
     """Keep broad numerical-recovery handlers from swallowing strict failures."""
     # A compact-model domain failure at an intermediate Newton trial point is a
@@ -69,7 +81,7 @@ def reraise_invalid(exc: Exception) -> None:
 def _require_finite(value: Any, path: str, analysis: str) -> None:
     try:
         array = np.asarray(value)
-    except Exception as exc:
+    except (TypeError, ValueError) as exc:
         raise SimulationInvalid(
             "invalid_result_type", f"{path} is not numeric: {exc}", analysis=analysis
         ) from exc
@@ -177,30 +189,6 @@ def source_power_metric(power: Mapping[str, Any]) -> dict:
         for name in per_source
     }
     return metric(float(power["total_w"]), "W", branches=branches)
-
-
-def saturation_metric(regions: Mapping[str, Mapping[str, Any]]) -> dict:
-    """Unit-bearing aggregate and per-MOS saturation result."""
-    devices: dict[str, dict] = {}
-    known: list[Mapping[str, Any]] = []
-    for name, row in regions.items():
-        if row.get("status") == "unsupported":
-            devices[name] = metric(None, "boolean", status="unsupported")
-            continue
-        known.append(row)
-        devices[name] = metric(
-            bool(row["saturated"]),
-            "boolean",
-            vds=metric(float(row["vds_v"]), "V"),
-            vdsat=metric(float(row["vdsat_v"]), "V"),
-            headroom=metric(float(row["headroom_v"]), "V"),
-        )
-    return metric(
-        bool(known) and all(row.get("saturated") is True for row in known),
-        "boolean",
-        devices=devices,
-        status="valid" if known else "unsupported",
-    )
 
 
 def _require_mapping(value: Any, path: str) -> Mapping[str, Any]:

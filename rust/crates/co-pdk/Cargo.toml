@@ -1,18 +1,20 @@
-# co-pdk — PDK compilers for FreePDK45 / SKY130 / TSMC28.
+# co-pdk — PDK compilers for FreePDK45 / SKY130 / TSMC28 / TSMC65 / GPDK045.
 #
 # Corner/temperature/polarity normalization, geometry bin selection, and the
-# nf/mult/mismatch instance rules for three PDKs, producing numeric BSIM4 cards
+# nf/mult/mismatch instance rules for five PDKs (plus GPDK045 passives) behind
+# one device_card entry point, producing numeric BSIM4 cards
 # that co-bsim4 can consume. Reuses co-spice for all deck parsing, elaboration,
 # and expression evaluation — no second parser or evaluator. Pure std (a
 # hand-written flat-JSON reader and a Python `%g` formatter), no third-party
-# dependency, no fast-math, source operation order preserved so results match
-# the frozen Python PDK adapters bit-for-bit (or within rel <= 1e-14).
+# dependency, no fast-math. This is the PDK card implementation; it was ported
+# from the former Python adapters bit-for-bit (parameter order included) and is
+# guarded by the frozen digest baseline (tools/pdk_card_digests.py, PARITY.md).
 [package]
 name = "co-pdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "FreePDK45 / SKY130 / TSMC28 PDK compilers producing numeric BSIM4 cards for CircuitOpt."
+description = "FreePDK45 / SKY130 / TSMC28 / TSMC65 / GPDK045 PDK compilers producing numeric BSIM4 cards for CircuitOpt."
 
 [lib]
 doctest = false

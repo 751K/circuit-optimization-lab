@@ -1,4 +1,4 @@
-"""Cadence GPDK045 Spectre-deck adapter: parser, elaboration, and PDK smoke tests.
+"""Cadence GPDK045 Spectre-deck support (``co-pdk``): parser, elaboration, PDK smoke tests.
 
 The synthetic-deck tests need no PDK. Tests against the real delivery self-skip
 unless ``gpdk045_mos.scs`` resolves (``GPDK045_MODEL_DIR``/``GPDK045_PDK_ROOT``
@@ -12,11 +12,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from circuitopt.spice.spectre_models import (
-    SpectreModelSyntaxError,
-    parse_spectre_model_library_text,
-    split_assignments,
-)
+cc = pytest.importorskip("circuitopt_core")
 
 # A miniature deck with GPDK045's structure: corner sections that set deltas
 # and include a mismatch-statistics section and the device section, an inline
@@ -83,44 +79,37 @@ endlibrary mini
 """
 
 
+class _Card:
+    """Attribute view of one ``CompiledPdk.device_card`` response."""
+
+    def __init__(self, response: dict):
+        self.__dict__.update(response)
+
+
+class _MiniLibrary:
+    """A ``CompiledPdk`` over a synthetic deck directory, raising the PDK's
+    error class like the production wrappers do."""
+
+    def __init__(self, root):
+        self.pdk = cc.CompiledPdk("gpdk045", str(root))
+
+    def card(self, polarity, **kwargs) -> _Card:
+        from circuitopt.pdk.compiled import call
+        from circuitopt.pdk.errors import Gpdk045ModelError
+
+        return _Card(call(Gpdk045ModelError, self.pdk.device_card, polarity, **kwargs))
+
+
 @pytest.fixture()
 def mini_library(tmp_path):
-    from circuitopt.pdk.gpdk045.library import Gpdk045Library
-
-    path = tmp_path / "gpdk045_mos.scs"
-    path.write_text(_DECK)
-    return Gpdk045Library(str(path))
-
-
-def test_split_assignments_keeps_expressions_whole():
-    assert split_assignments(" a=1 b = c+d*(e-1)  geo=1/sqrt(m*nf) ") == {
-        "a": "1", "b": "c+d*(e-1)", "geo": "1/sqrt(m*nf)"}
-    with pytest.raises(SpectreModelSyntaxError):
-        split_assignments("stray a=1")
-
-
-def test_parser_reads_sections_subckt_bins_and_statistics():
-    lib = parse_spectre_model_library_text(_DECK)
-    tt = lib.section("tt")
-    assert tt.parameters["dvth0_n"] == "0"
-    assert tt.includes == [("gpdk045_mos.scs", "stat_mis_std"),
-                           ("gpdk045_mos.scs", "mos")]
-    subckt = lib.section("mos").subckts["g45n1svt"]
-    assert subckt.inline and subckt.ports == ("d", "g", "s", "b")
-    assert subckt.instances[0].master == "nch"
-    model = subckt.models[0]
-    assert [b.index for b in model.bins] == [1, 2]
-    assert model.bins[0].parameters["vth0"] == "0.40+dvth0_n+vthmis_n"
-    assert model.bins[1].parameters["type"] == "n"
-    assert lib.section("stat_mis_std").statistics[0].mismatch == {
-        "rn1": "dist=gauss std=1/1", "rn2": "dist=gauss std=1/1"}
-    assert lib.section("stat").statistics[0].process == {"random1": "dist=gauss std=1/1"}
+    (tmp_path / "gpdk045_mos.scs").write_text(_DECK)
+    return _MiniLibrary(tmp_path)
 
 
 def test_corner_section_sets_card_deltas_and_bin(mini_library):
-    tt, _, _ = mini_library.device_cards("nmos", width_um=1.0, length_um=1.0)
-    ff, _, _ = mini_library.device_cards("nmos", width_um=1.0, length_um=1.0, corner="ff")
-    short, _, _ = mini_library.device_cards("nmos", width_um=1.0, length_um=0.05)
+    tt = mini_library.card("nmos", width_um=1.0, length_um=1.0)
+    ff = mini_library.card("nmos", width_um=1.0, length_um=1.0, corner="ff")
+    short = mini_library.card("nmos", width_um=1.0, length_um=0.05)
     assert tt.bin_name == "nch.1" and short.bin_name == "nch.2"
     assert tt.model_parameters["vth0"] == pytest.approx(0.40)
     assert ff.model_parameters["vth0"] == pytest.approx(0.35)
@@ -132,7 +121,7 @@ def test_corner_section_sets_card_deltas_and_bin(mini_library):
 
 def test_mismatch_draw_is_pelgrom_scaled_by_area_and_multiplicity(mini_library):
     def vth(**kw):
-        card, _, _ = mini_library.device_cards(
+        card = mini_library.card(
             "nmos", width_um=kw.pop("w", 1.0), length_um=1.0,
             mismatch=(1.0, 0.0), **kw)
         return card.model_parameters["vth0"] - 0.40
@@ -143,57 +132,60 @@ def test_mismatch_draw_is_pelgrom_scaled_by_area_and_multiplicity(mini_library):
 
 
 def test_process_variables_only_apply_to_mc(mini_library):
-    from circuitopt.pdk.gpdk045.library import Gpdk045ModelError
+    from circuitopt.pdk.gpdk045 import Gpdk045ModelError
 
-    card, _, _ = mini_library.device_cards(
+    card = mini_library.card(
         "nmos", width_um=1.0, length_um=1.0, corner="mc", process={"random1": 2.0})
     assert card.model_parameters["vth0"] == pytest.approx(0.42)
     with pytest.raises(Gpdk045ModelError, match="only apply to the 'mc' corner"):
-        mini_library.device_cards(
+        mini_library.card(
             "nmos", width_um=1.0, length_um=1.0, process={"random1": 2.0})
     with pytest.raises(Gpdk045ModelError, match="unknown GPDK045 process"):
-        mini_library.device_cards(
+        mini_library.card(
             "nmos", width_um=1.0, length_um=1.0, corner="mc", process={"bogus": 1.0})
 
 
 def test_out_of_range_geometry_and_builtin_mismatchmod_are_rejected(tmp_path, mini_library):
-    from circuitopt.pdk.gpdk045.library import Gpdk045Library, Gpdk045ModelError
+    from circuitopt.pdk.gpdk045 import Gpdk045ModelError
 
     with pytest.raises(Gpdk045ModelError, match="selects 0 bins"):
-        mini_library.device_cards("nmos", width_um=1.0, length_um=50.0)
+        mini_library.card("nmos", width_um=1.0, length_um=50.0)
     path = tmp_path / "builtin" / "gpdk045_mos.scs"
     path.parent.mkdir()
     path.write_text(_DECK.replace("mismatchmod=0  // long bin", "mismatchmod=1"))
     with pytest.raises(Gpdk045ModelError, match="mismatchmod"):
-        Gpdk045Library(str(path)).device_cards("nmos", width_um=1.0, length_um=1.0)
+        _MiniLibrary(path.parent).card("nmos", width_um=1.0, length_um=1.0)
 
 
 def test_virtuoso_layout_overrides_wrapper_diffusion_geometry(mini_library):
-    card, _, _ = mini_library.device_cards("nmos", width_um=4.0, length_um=0.18)
+    card = mini_library.card("nmos", width_um=4.0, length_um=0.18)
     inst = card.instance_parameters
     # The nmos1v datasheet netlist: sa=sb=140n sd=160n, as=w*sa, ps=2*(w+sa).
     assert (inst["sa"], inst["sb"], inst["sd"]) == pytest.approx((140e-9, 140e-9, 160e-9))
     assert inst["as"] == inst["ad"] == pytest.approx(4e-6 * 140e-9)
     assert inst["ps"] == inst["pd"] == pytest.approx(2 * (4e-6 + 140e-9))
     # Even nf: the source owns both outer diffusions, the drain the smaller area.
-    even, _, _ = mini_library.device_cards("nmos", width_um=1.5, length_um=0.2, nf=6)
+    even = mini_library.card("nmos", width_um=1.5, length_um=0.2, nf=6)
     fw = 0.25e-6
     assert even.instance_parameters["as"] == pytest.approx(fw * (2 * 140e-9 + 2 * 160e-9))
     assert even.instance_parameters["ad"] == pytest.approx(fw * 3 * 160e-9)
-    wrapper, _, _ = mini_library.device_cards(
+    wrapper = mini_library.card(
         "nmos", width_um=4.0, length_um=0.18, layout="wrapper")
     assert "sa" not in wrapper.instance_parameters  # the mini wrapper sets none
     with pytest.raises(ValueError, match="layout"):
-        mini_library.device_cards("nmos", width_um=1.0, length_um=1.0, layout="lvs")
+        mini_library.card("nmos", width_um=1.0, length_um=1.0, layout="lvs")
 
 
 def test_model_names_resolve_to_flavours():
-    from circuitopt.pdk.gpdk045.library import normalize_model
+    from circuitopt.pdk.gpdk045 import Gpdk045ModelError, normalize_model
 
     assert normalize_model("nmos") == normalize_model("nmos1v") == normalize_model("g45n1svt")
     assert normalize_model("pmos1v_lvt").subckt == "g45p1lvt"
     assert normalize_model("nmos2v").subckt == "g45n2svt"
     assert normalize_model("nmos_hvt").suffix == "_hvt"
+    assert normalize_model("  PMOS1V  ").polarity == "pmos"
+    with pytest.raises(Gpdk045ModelError):
+        normalize_model("nmos9v")
 
 
 def test_pdk_is_registered():
@@ -214,13 +206,31 @@ def _real_model_path() -> str:
     return path
 
 
+def _real_card(polarity, **kwargs) -> dict:
+    """One ``device_card`` from the real delivery (Gpdk045ModelError on failure)."""
+    _real_model_path()
+    from circuitopt.pdk.compiled import call, compiled_pdk
+    from circuitopt.pdk.gpdk045 import Gpdk045ModelError
+
+    return call(Gpdk045ModelError, compiled_pdk("gpdk045").device_card, polarity, **kwargs)
+
+
+def _real_cards(polarity, **kwargs):
+    """``(Bsim4ModelCard, Bsim4InstanceCard)`` from the real delivery."""
+    from circuitopt.compact_models.bsim4 import Bsim4InstanceCard, Bsim4ModelCard
+
+    r = _real_card(polarity, **kwargs)
+    return (Bsim4ModelCard(polarity=r["polarity_sign"], parameters=r["model_parameters"],
+                           version=r["bsim4_version"]),
+            Bsim4InstanceCard(r["instance_parameters"]))
+
+
 def _drain_current(pol, W, L, corner="tt", vgs=1.1, vds=1.1, T=25.0):
     from circuitopt.compact_models.bsim4 import Bsim4Bias, NativeBsim4Backend
-    from circuitopt.pdk.gpdk045.library import load_gpdk045_library
 
     # The model report's targets carry no LOD stress: they match the wrapper's
     # own defaults (sa = sb = saref), not the Virtuoso CDF geometry.
-    _, model, instance = load_gpdk045_library(_real_model_path()).device_cards(
+    model, instance = _real_cards(
         pol, width_um=W, length_um=L, corner=corner, temperature_c=T,
         layout="wrapper")
     sign, vs = (1.0, 0.0) if pol == "nmos" else (-1.0, 1.1)
@@ -256,13 +266,11 @@ def test_real_virtuoso_layout_matches_spectre_lod_and_disables_wpe():
     from scipy.optimize import brentq
 
     from circuitopt.compact_models.bsim4 import Bsim4Bias, NativeBsim4Backend
-    from circuitopt.pdk.gpdk045.library import load_gpdk045_library
 
-    library, backend = load_gpdk045_library(_real_model_path()), NativeBsim4Backend()
+    backend = NativeBsim4Backend()
 
     def ids(W, nf, vgs, vds):
-        _, model, instance = library.device_cards(
-            "nmos", width_um=W, length_um=0.22, nf=nf)
+        model, instance = _real_cards("nmos", width_um=W, length_um=0.22, nf=nf)
         assert model.parameters["wpemod"] == 0
         return backend.evaluate(model, instance, Bsim4Bias(
             drain=vds, gate=vgs, source=0.0, bulk=0.0,
@@ -274,13 +282,10 @@ def test_real_virtuoso_layout_matches_spectre_lod_and_disables_wpe():
 
 
 def test_real_flavours_and_skewed_corners_order():
-    from circuitopt.pdk.gpdk045.library import load_gpdk045_library
-
-    library = load_gpdk045_library(_real_model_path())
     vth0 = {}
     for model in ("nmos1v_lvt", "nmos1v", "nmos1v_hvt"):
-        card, _, _ = library.device_cards("nmos", model=model, width_um=1.0, length_um=0.1)
-        vth0[model] = card.model_parameters["vth0"]
+        card = _real_card("nmos", model=model, width_um=1.0, length_um=0.1)
+        vth0[model] = card["model_parameters"]["vth0"]
     assert vth0["nmos1v_lvt"] < vth0["nmos1v"] < vth0["nmos1v_hvt"]
     n = {c: _drain_current("nmos", 1.0, 0.1, c) for c in ("ss", "sf", "tt", "fs", "ff")}
     p = {c: _drain_current("pmos", 1.0, 0.1, c) for c in ("ss", "fs", "tt", "sf", "ff")}
@@ -323,23 +328,20 @@ def test_real_cs_amp_matches_ngspice_with_the_same_flat_cards(tmp_path):
     Spectre expression evaluation (the Idsat-target test covers that)."""
     _real_model_path()
     from circuitopt.analysis.analysis_dispatch import run_analysis_suite
-    from circuitopt.pdk.gpdk045.library import load_gpdk045_library
     from circuitopt.toolchain import ngspice_binary
 
     binary = ngspice_binary()
     if not binary:
         pytest.skip("ngspice not available")
-    library = load_gpdk045_library()
     lines, models = [], []
     for name, d, g, s, b, pol in (("M1", "vout", "g", "0", "0", "nmos"),
                                    ("M2", "vout", "vbp", "vdd", "vdd", "pmos")):
-        card, _, _ = library.device_cards(pol, width_um=2.0, length_um=0.1,
-                                          layout="wrapper")
-        params = dict(card.model_parameters, version=4.5)
+        card = _real_card(pol, width_um=2.0, length_um=0.1, layout="wrapper")
+        params = dict(card["model_parameters"], version=4.5)
         models.append(f".model m{name} {pol} level=54 "
                       + " ".join(f"{k}={v:.12g}" for k, v in params.items()))
         lines.append(f"{name} {d} {g} {s} {b} m{name} "
-                     + " ".join(f"{k}={v:.12g}" for k, v in card.instance_parameters.items()))
+                     + " ".join(f"{k}={v:.12g}" for k, v in card["instance_parameters"].items()))
     netlist = tmp_path / "cs.sp"
     netlist.write_text("\n".join([
         "* gpdk045 cs", ".options temp=27 tnom=27", "VDD vdd 0 1.1", "VBP vbp 0 0.55",
@@ -453,14 +455,32 @@ endlibrary gpdk045
 """
 
 
+class _MiniPassives:
+    """``CompiledPdk.expand_passive`` over a synthetic deck directory, shaped
+    as :class:`circuitopt.pdk.gpdk045.ExpandedPassive` like the production
+    ``expand_passive``."""
+
+    def __init__(self, root):
+        self.pdk = cc.CompiledPdk("gpdk045", str(root))
+
+    def expand(self, model, name, terminals, **kwargs):
+        from circuitopt.pdk.compiled import call
+        from circuitopt.pdk.gpdk045 import ExpandedPassive, Gpdk045PassiveError
+
+        r = call(Gpdk045PassiveError, self.pdk.expand_passive, model, name,
+                 dict(terminals), **kwargs)
+        return ExpandedPassive(model=r["model"], subckt=r["subckt"],
+                               internal_nodes=list(r["internal_nodes"]),
+                               resistors=[tuple(e) for e in r["resistors"]],
+                               capacitors=[tuple(e) for e in r["capacitors"]])
+
+
 @pytest.fixture()
 def mini_passives(tmp_path):
-    from circuitopt.pdk.gpdk045.passives import Gpdk045PassiveLibrary
-
     (tmp_path / "gpdk045.scs").write_text(_TOP)
     (tmp_path / "gpdk045_resistor.scs").write_text(_RES)
     (tmp_path / "gpdk045_mimcap.scs").write_text(_MIM)
-    return Gpdk045PassiveLibrary(str(tmp_path))
+    return _MiniPassives(tmp_path)
 
 
 def test_resistor_expands_to_zero_bias_chain_with_body_caps(mini_passives):
@@ -497,7 +517,7 @@ def test_mim_shorts_inductors_scales_temperature_and_mismatch(mini_passives):
 
 
 def test_passive_errors_are_explicit(mini_passives):
-    from circuitopt.pdk.gpdk045.passives import Gpdk045PassiveError
+    from circuitopt.pdk.gpdk045 import Gpdk045PassiveError
 
     term = {"p": "A", "n": "B", "body": "GND"}
     with pytest.raises(Gpdk045PassiveError, match="junction diodes"):
@@ -509,11 +529,17 @@ def test_passive_errors_are_explicit(mini_passives):
                              mismatch={"bogus": 1.0})
 
 
+class _RealPassives:
+    @staticmethod
+    def expand(*args, **kwargs):
+        from circuitopt.pdk.gpdk045 import expand_passive
+
+        return expand_passive(*args, **kwargs)
+
+
 def _real_passives():
     _real_model_path()
-    from circuitopt.pdk.gpdk045.passives import load_gpdk045_passives
-
-    return load_gpdk045_passives()
+    return _RealPassives()
 
 
 def test_real_poly_resistor_and_mim_match_deck_formulas():
@@ -580,7 +606,7 @@ def test_real_segmented_resistors_follow_the_virtuoso_pcell():
     _real_model_path()
     from circuitopt.analysis.analysis_dispatch import run_analysis_suite
     from circuitopt.circuit.circuit_loader import circuit_from_dict
-    from circuitopt.pdk.gpdk045.passives import load_gpdk045_passives
+    from circuitopt.pdk.gpdk045 import expand_passive
 
     def poly(name, a, b, l, **kw):
         return {"name": name, "a": a, "b": b, "pdk": "gpdk045", "model": "resnsppoly",
@@ -601,7 +627,7 @@ def test_real_segmented_resistors_follow_the_virtuoso_pcell():
             "analyses": {"ac": {"freqs": [1e3]}},
         })
 
-    one = load_gpdk045_passives().expand(
+    one = expand_passive(
         "resnsppoly", "R", {"p": "a", "n": "b", "body": "GND"},
         width_um=0.4, length_um=100.0).terminal_resistance
     spec = divider(poly("RT", "VDD", "MID", 100.0, segments=4),
@@ -622,17 +648,16 @@ def test_real_segmented_resistors_follow_the_virtuoso_pcell():
 
 
 def test_real_instance_overrides_win_over_the_virtuoso_layout():
-    from circuitopt.pdk.gpdk045.library import Gpdk045ModelError, load_gpdk045_library
+    from circuitopt.pdk.gpdk045 import Gpdk045ModelError, Gpdk045NativeNfet
 
-    library = load_gpdk045_library(_real_model_path())
-    wrapper, _, _ = library.device_cards("nmos", width_um=0.25, length_um=0.22,
-                                         layout="wrapper")
-    pinned, _, _ = library.device_cards(
-        "nmos", width_um=0.25, length_um=0.22, instance={"sa": "610n", "sb": 6.1e-7})
-    assert pinned.instance_parameters["sa"] == pytest.approx(wrapper.instance_parameters["sa"])
-    assert pinned.instance_parameters["sd"] == pytest.approx(160e-9)   # still the CDF's
+    _real_model_path()
+    wrapper = Gpdk045NativeNfet(W=0.25, L=0.22, layout="wrapper").instance_card.parameters
+    pinned = Gpdk045NativeNfet(
+        W=0.25, L=0.22, instance={"sa": "610n", "sb": 6.1e-7}).instance_card.parameters
+    assert pinned["sa"] == pytest.approx(wrapper["sa"])
+    assert pinned["sd"] == pytest.approx(160e-9)   # still the CDF's
     with pytest.raises(Gpdk045ModelError, match="not a parameter"):
-        library.device_cards("nmos", width_um=0.25, length_um=0.22, instance={"spa": 1e-7})
+        Gpdk045NativeNfet(W=0.25, L=0.22, instance={"spa": 1e-7})
 
 
 def test_real_instance_overrides_through_the_json_binding():
@@ -659,27 +684,3 @@ def test_real_instance_overrides_through_the_json_binding():
     assert vg(spec(instance={"sa": "610n", "sb": "610n"})) == pytest.approx(
         vg(spec(layout="wrapper")), abs=2e-3)
     assert vg(spec()) - vg(spec(layout="wrapper")) > 0.01
-
-
-def test_real_invariant_bin_reuse_matches_a_cold_build():
-    """Geometry-independent bin parameters are reused across W/L, mismatch and
-    overrides; every card must equal the one a library with empty caches builds."""
-    from circuitopt.pdk.gpdk045.library import Gpdk045Library
-
-    path = _real_model_path()
-    warm = Gpdk045Library(path)
-    cases = [
-        dict(width_um=1.0, length_um=0.1),
-        dict(width_um=2.3, length_um=0.12),            # same bin, new geometry
-        dict(width_um=2.3, length_um=0.12, mismatch=(1.0, -0.5)),
-        dict(width_um=0.5, length_um=1.5, nf=2),        # another bin
-        dict(width_um=2.3, length_um=0.12, corner="ss", temperature_c=-40.0),
-        dict(width_um=2.3, length_um=0.12, instance={"sa": 1.0e-6}),
-    ]
-    for kw in cases:
-        warm_card = warm.device_cards("nmos", **kw)[0]
-        cold_card = Gpdk045Library(path).device_cards("nmos", **kw)[0]
-        assert warm_card.bin_name == cold_card.bin_name
-        assert dict(warm_card.model_parameters) == dict(cold_card.model_parameters)
-        assert list(warm_card.model_parameters) == list(cold_card.model_parameters)
-    assert warm._invariant_values   # the reuse path actually ran

@@ -67,11 +67,6 @@ def _bias_arrays(vs, vd, vg):
     return bias
 
 
-def has_native_batch(device) -> bool:
-    """True when ``device`` runs batched in compiled code (native BSIM4)."""
-    return callable(getattr(device, "create_native_solver_handle", None))
-
-
 def _native(device, unique, noise_frequency, copies):
     """``unique`` through the shared batch core, as ``copies`` device columns.
 

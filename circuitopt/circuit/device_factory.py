@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
 from .device_model import create_device, get_default_model_type, get_model_class
-from ..run_contract import ModelBindingError
+from ..run_contract import NUMERICAL_FAILURES, ModelBindingError
 
 if TYPE_CHECKING:
     from .device_model import TransistorModel
@@ -177,7 +177,9 @@ def build_devices(sizes: Mapping[str, tuple[float, float]], *,
                     f"{resolved_section!r}")
         except ModelBindingError:
             raise
-        except Exception as exc:
+        # TypeError included: an unsupported instance parameter in the circuit's
+        # binding reaches the constructor as an unexpected keyword argument.
+        except (*NUMERICAL_FAILURES, TypeError) as exc:
             raise ModelBindingError(
                 f"explicit model/bin construction failed: "
                 f"{type(exc).__name__}: {exc}",

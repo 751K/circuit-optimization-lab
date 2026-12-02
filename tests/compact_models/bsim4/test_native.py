@@ -12,7 +12,6 @@ from circuitopt.compact_models.bsim4 import (
     Bsim4NativeError,
     NativeBsim4Backend,
 )
-from circuitopt.pdk.tsmc28 import load_tsmc28_core_library
 from circuitopt.toolchain import tsmc28_model_dir
 
 
@@ -31,14 +30,11 @@ pytestmark = [
 
 
 def _cards(polarity="nmos", *, corner="tt", temperature_c=27.0):
-    card = load_tsmc28_core_library(_PATH).core_card(
-        polarity,
-        width_um=1.0,
-        length_um=0.03,
-        corner=corner,
-        temperature_c=temperature_c,
-    )
-    return card.to_bsim4_cards()
+    from circuitopt.pdk.tsmc28 import Tsmc28NativeNfet, Tsmc28NativePfet
+
+    cls = Tsmc28NativeNfet if polarity == "nmos" else Tsmc28NativePfet
+    device = cls(W=1.0, L=0.03, corner=corner, temperature=temperature_c + 273.15)
+    return device.model_card, device.instance_card
 
 
 @pytest.mark.parametrize(

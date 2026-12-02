@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from ..run_contract import ModelEvaluationError, SimulationInvalid
 
 
@@ -74,7 +75,7 @@ def source_power(topo, bias, node_vals, devices, branch_currents,
             try:
                 currents = np.asarray(
                     dev.get_terminal_currents(vs, vd, vg), float)
-            except Exception as exc:
+            except NUMERICAL_FAILURES as exc:
                 raise ModelEvaluationError(
                     name, "DC terminal-current power evaluation", exc) from exc
             if currents.shape != (4,) or not np.all(np.isfinite(currents)):
@@ -98,7 +99,7 @@ def source_power(topo, bias, node_vals, devices, branch_currents,
                     getattr(dev, "kcl_sign", 1.0)
                     * abs(dev.get_Idc(vs, vd, vg))
                 )
-            except Exception as exc:
+            except NUMERICAL_FAILURES as exc:
                 raise ModelEvaluationError(
                     name, "DC power evaluation", exc) from exc
             add(drain, -current)
@@ -192,7 +193,7 @@ def operating_regions(topo, bias, node_vals, devices, *, margin=0.0,
     if engine is None:
         try:
             engine = _engine_at_node_voltages(topo, bias, node_vals, devices)
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             raise ModelEvaluationError(
                 "circuit", "saturation operating-point evaluation", exc) from exc
     rows = {}
@@ -213,7 +214,7 @@ def operating_regions(topo, bias, node_vals, devices, *, margin=0.0,
         vg = topo.node_v(gate, node_vals, bias)
         try:
             op = dict(getter(vs, vd, vg))
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             raise ModelEvaluationError(
                 name, "saturation operating-point evaluation", exc) from exc
         row = _region_row(float(op["vds"]), float(op["vdsat"]), margin)

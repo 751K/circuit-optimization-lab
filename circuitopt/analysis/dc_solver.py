@@ -8,6 +8,7 @@ residual search: the residual acceptance test and the bounded least-squares
 last resort. ``is_afe_topology`` is a structural check other modules use.
 """
 import numpy as np
+from ..run_contract import NUMERICAL_FAILURES
 from ..circuit.topology import AFE_TOPO
 from .. import diagnostics
 
@@ -32,7 +33,7 @@ def is_afe_topology(topo):
 def dc_residual_ok(residuals, x, tol=1e-9):
     try:
         return np.linalg.norm(residuals(x), ord=np.inf) < tol
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         diagnostics.note("dc.residual_eval_fail", exc)
         return False
 
@@ -69,7 +70,7 @@ def bounded_least_squares_dc(residuals, guesses, topo, bias, tol=DC_FALLBACK_TOL
             if norm < best_norm:
                 best_norm = norm
                 best_x = sol.x
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             diagnostics.note("dc.bounded_lsq_fail", exc)
     if best_x is not None and best_norm < tol:
         return best_x

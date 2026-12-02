@@ -199,8 +199,6 @@ def main(argv=None):
     pac = pac_solve(
         sizes, bias, pac_freqs, pss_result=pss,
         input_drive={"vin": 1.0},
-        fd_state_step=1e-4, fd_input_step=1e-4,
-        cache_linearization=True, cache_forcing=True,
     )
     gains = pac.get("gains", [])
     if len(gains) == 0:
@@ -236,7 +234,7 @@ def main(argv=None):
     pnoise = pnoise_solve(
         sizes, bias, nfreqs, pss_result=pss,
         fundamental=F_CLK, input_drive={"vin": 1.0},
-        max_sideband=10, n_period_samples=64,
+        max_sideband=10,
     )
     irn = pnoise.get("irn_uV_band")
     outp = pnoise.get("out_uV_band")

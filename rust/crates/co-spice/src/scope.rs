@@ -1,7 +1,7 @@
 //! Evaluator, lazy scope, and built-in functions.
 //!
-//! A 1:1 port of the Python `EvaluationScope`, `Expression.evaluate` methods,
-//! and `_builtin`. The delicate behaviours are reproduced deliberately:
+//! Ported from the former Python `EvaluationScope`, `Expression.evaluate`
+//! methods and `_builtin`. The delicate behaviours are reproduced deliberately:
 //!
 //! * `&&` / `||` short-circuit; the left operand is always evaluated first.
 //! * Booleans are `0.0` / `1.0`; truthiness is `value != 0.0`.
@@ -25,7 +25,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::ast::{BinaryOp, Expr, UnaryOp};
 use crate::error::{ErrorKind, SpiceError, SpiceResult};
+use crate::params::ParamMap;
 use crate::parser::compile_expression;
+use crate::pystr::py_repr;
 
 #[inline]
 fn truthy(value: f64) -> bool {
@@ -92,34 +94,76 @@ impl EvalCtx {
     }
 }
 
+/// A `dict[str, str]` with Python's insertion-order semantics: re-defining a
+/// key keeps its position; removing and re-adding moves it to the end.
+#[derive(Default)]
+struct OrderedExpressions {
+    map: HashMap<String, (u64, String)>,
+    next: u64,
+}
+
+impl OrderedExpressions {
+    fn insert(&mut self, key: String, expression: &str) {
+        if let Some(slot) = self.map.get_mut(&key) {
+            slot.1 = expression.to_string();
+        } else {
+            self.map.insert(key, (self.next, expression.to_string()));
+            self.next += 1;
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.map.remove(key);
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.map.get(key).map(|(_, expression)| expression.clone())
+    }
+
+    fn keys_in_order(&self) -> Vec<String> {
+        let mut keys: Vec<(u64, &String)> =
+            self.map.iter().map(|(key, (seq, _))| (*seq, key)).collect();
+        keys.sort_unstable();
+        keys.into_iter().map(|(_, key)| key.clone()).collect()
+    }
+}
+
 /// A case-insensitive lazy parameter scope with user-defined functions.
 ///
 /// Held behind an `Arc` so child scopes (function-call frames) can reference
 /// their lexical parent and so the scope can be shared across threads.
 pub struct ScopeInner {
     parent: Option<Arc<ScopeInner>>,
-    values: Mutex<HashMap<String, f64>>,
-    expressions: RwLock<HashMap<String, String>>,
+    /// Eager/resolved values in the reference's `dict` insertion order (what
+    /// `evaluate_all` returns).
+    values: Mutex<ParamMap>,
+    /// Lazy expressions in definition order (the reference's `dict`):
+    /// `evaluate_all` resolves them in that order, so the first failing
+    /// parameter it reports is the reference's.
+    expressions: RwLock<OrderedExpressions>,
     function_defs: RwLock<HashMap<String, (Vec<String>, String)>>,
 }
 
 impl ScopeInner {
     /// Create a root scope seeded with eager values (keys already lower-cased by
     /// the caller, mirroring the Python constructor).
-    pub fn new_root(values: HashMap<String, f64>) -> Arc<Self> {
+    pub fn new_root(values: impl Into<ParamMap>) -> Arc<Self> {
         Arc::new(Self {
             parent: None,
-            values: Mutex::new(values),
-            expressions: RwLock::new(HashMap::new()),
+            values: Mutex::new(values.into()),
+            expressions: RwLock::new(OrderedExpressions::default()),
             function_defs: RwLock::new(HashMap::new()),
         })
     }
 
-    pub(crate) fn new_child(parent: Arc<ScopeInner>, values: HashMap<String, f64>) -> Arc<Self> {
+    /// Create a child scope with lexical `parent` fallback, seeded with eager
+    /// `values` (keys already lower-cased by the caller) — the reference's
+    /// `EvaluationScope(parent=parent, values=values)`.
+    pub fn new_child(parent: Arc<ScopeInner>, values: impl Into<ParamMap>) -> Arc<Self> {
         Arc::new(Self {
             parent: Some(parent),
-            values: Mutex::new(values),
-            expressions: RwLock::new(HashMap::new()),
+            values: Mutex::new(values.into()),
+            expressions: RwLock::new(OrderedExpressions::default()),
             function_defs: RwLock::new(HashMap::new()),
         })
     }
@@ -135,7 +179,7 @@ impl ScopeInner {
         self.expressions
             .write()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(key.clone(), expression.to_string());
+            .insert(key.clone(), expression);
         self.values
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -184,8 +228,7 @@ impl ScopeInner {
             .expressions
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .get(&key)
-            .cloned();
+            .get(&key);
         if let Some(expression) = expression {
             let scope_id = self.id();
             if ctx.is_resolving(scope_id, &key) {
@@ -209,21 +252,32 @@ impl ScopeInner {
             let evaluated =
                 compile_expression(&expression).and_then(|tree| evaluate(&tree, self, ctx));
             ctx.pop();
-            let value = evaluated?;
+            let value = evaluated.map_err(|err| {
+                if err.kind == ErrorKind::Arithmetic {
+                    SpiceError::expression(format!(
+                        "failed to evaluate parameter {}: {}",
+                        py_repr(name),
+                        err.message
+                    ))
+                } else {
+                    err
+                }
+            })?;
 
             if !value.is_finite() {
                 return Err(SpiceError::expression(format!(
-                    "parameter {name:?} evaluated to non-finite value {value}"
+                    "parameter {} evaluated to non-finite value {}",
+                    py_repr(name),
+                    py_nonfinite(value)
                 )));
             }
             // `setdefault`: under concurrent resolution the first completed
             // (deterministic) value wins; every writer computes the same number.
-            let stored = *self
+            let stored = self
                 .values
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .entry(key)
-                .or_insert(value);
+                .setdefault(key, value);
             return Ok(stored);
         }
 
@@ -237,7 +291,8 @@ impl ScopeInner {
             "true" => Ok(1.0),
             "false" => Ok(0.0),
             _ => Err(SpiceError::unknown(format!(
-                "unknown HSPICE symbol {name:?}"
+                "unknown HSPICE symbol {}",
+                py_repr(name)
             ))),
         }
     }
@@ -267,7 +322,7 @@ impl ScopeInner {
                     arguments.len()
                 )));
             }
-            let child_values: HashMap<String, f64> =
+            let child_values: ParamMap =
                 formals.into_iter().zip(arguments.iter().copied()).collect();
             let child = ScopeInner::new_child(self.clone(), child_values);
             let tree = compile_expression(&expression)?;
@@ -289,10 +344,22 @@ impl ScopeInner {
     pub fn evaluate(self: &Arc<Self>, expression: &str) -> SpiceResult<f64> {
         let mut ctx = EvalCtx::new();
         let tree = compile_expression(expression)?;
-        let value = evaluate(&tree, self, &mut ctx)?;
+        let value = evaluate(&tree, self, &mut ctx).map_err(|err| {
+            if err.kind == ErrorKind::Arithmetic {
+                SpiceError::expression(format!(
+                    "failed to evaluate expression {}: {}",
+                    py_repr(expression),
+                    err.message
+                ))
+            } else {
+                err
+            }
+        })?;
         if !value.is_finite() {
             return Err(SpiceError::expression(format!(
-                "expression {expression:?} evaluated to non-finite value {value}"
+                "expression {} evaluated to non-finite value {}",
+                py_repr(expression),
+                py_nonfinite(value)
             )));
         }
         Ok(value)
@@ -300,14 +367,12 @@ impl ScopeInner {
 
     /// Resolve every lazy parameter and return a snapshot of all values
     /// (`evaluate_all`).
-    pub fn evaluate_all(self: &Arc<Self>) -> SpiceResult<HashMap<String, f64>> {
+    pub fn evaluate_all(self: &Arc<Self>) -> SpiceResult<ParamMap> {
         let names: Vec<String> = self
             .expressions
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .keys()
-            .cloned()
-            .collect();
+            .keys_in_order();
         for name in names {
             let mut ctx = EvalCtx::new();
             self.resolve_symbol(&name, &mut ctx)?;
@@ -358,7 +423,7 @@ fn evaluate(expr: &Expr, scope: &Arc<ScopeInner>, ctx: &mut EvalCtx) -> SpiceRes
                         BinaryOp::Mul => Ok(left_value * right_value),
                         BinaryOp::Div => {
                             if right_value == 0.0 {
-                                Err(SpiceError::expression("float division by zero"))
+                                Err(SpiceError::arithmetic("float division by zero"))
                             } else {
                                 Ok(left_value / right_value)
                             }
@@ -396,36 +461,98 @@ fn evaluate(expr: &Expr, scope: &Arc<ScopeInner>, ctx: &mut EvalCtx) -> SpiceRes
     }
 }
 
-/// `left ** right` with the reference's Python-`float.__pow__` semantics:
+/// `left ** right` with the reference's Python `float.__pow__` semantics — a
+/// step-for-step port of CPython's `float_pow`:
 ///
-/// * `x ** 0 == 1` for every `x`;
-/// * a zero base with a negative exponent raises (Python `ZeroDivisionError`);
-/// * a negative base with a fractional exponent is complex in Python — there it
-///   propagates as a `TypeError` from `float(complex)`; we raise a
-///   `SpiceExpressionError` (both raise; see the crate notes on this one corner);
-/// * a finite-operand overflow to `inf` raises (Python `OverflowError`).
+/// * `x ** 0 == 1` for every `x`; NaN / infinite operands follow C99 `pow`
+///   without raising;
+/// * a zero base with a negative exponent raises `ZeroDivisionError`;
+/// * a negative finite base with a fractional exponent is complex in Python
+///   (it surfaces later as a raw `TypeError` from `float(complex)`); we raise a
+///   `SpiceExpressionError` instead (both raise; see the crate notes);
+/// * a finite-operand overflow to `inf` raises `OverflowError(ERANGE, ...)`.
 fn spice_pow(base: f64, exponent: f64) -> SpiceResult<f64> {
-    if exponent == 0.0 {
+    fn is_odd_integer(x: f64) -> bool {
+        (x.abs() % 2.0) == 1.0
+    }
+    let (iv, iw) = (base, exponent);
+    if iw == 0.0 {
         return Ok(1.0);
     }
-    if base == 0.0 {
-        if exponent < 0.0 {
-            return Err(SpiceError::expression(
+    if iv.is_nan() {
+        return Ok(iv);
+    }
+    if iw.is_nan() {
+        return Ok(if iv == 1.0 { 1.0 } else { iw });
+    }
+    if iw.is_infinite() {
+        let iv = iv.abs();
+        return Ok(if iv == 1.0 {
+            1.0
+        } else if (iw > 0.0) == (iv > 1.0) {
+            iw.abs()
+        } else {
+            0.0
+        });
+    }
+    if iv.is_infinite() {
+        let odd = is_odd_integer(iw);
+        return Ok(if iw > 0.0 {
+            if odd { iv } else { iv.abs() }
+        } else if odd {
+            0.0f64.copysign(iv)
+        } else {
+            0.0
+        });
+    }
+    if iv == 0.0 {
+        let odd = is_odd_integer(iw);
+        if iw < 0.0 {
+            return Err(SpiceError::arithmetic(
                 "0.0 cannot be raised to a negative power",
             ));
         }
-        return Ok(base.powf(exponent));
+        return Ok(if odd { iv } else { 0.0 });
     }
-    if base < 0.0 && exponent.fract() != 0.0 {
-        return Err(SpiceError::expression(
-            "negative number cannot be raised to a fractional power",
-        ));
+    let mut iv = iv;
+    let mut negate = false;
+    if iv < 0.0 {
+        if iw != iw.floor() {
+            return Err(SpiceError::expression(
+                "negative number cannot be raised to a fractional power",
+            ));
+        }
+        iv = -iv;
+        negate = is_odd_integer(iw);
     }
-    let result = base.powf(exponent);
-    if result.is_infinite() && base.is_finite() && exponent.is_finite() {
-        return Err(SpiceError::expression("math range error"));
+    if iv == 1.0 {
+        return Ok(if negate { -1.0 } else { 1.0 });
     }
-    Ok(result)
+    let result = iv.powf(iw);
+    if result.is_infinite() {
+        return Err(SpiceError::arithmetic(PY_ERANGE_OVERFLOW));
+    }
+    Ok(if negate { -result } else { result })
+}
+
+/// `str(OverflowError(errno.ERANGE, os.strerror(errno.ERANGE)))` — what
+/// CPython's `float_pow` raises on overflow (the C library's `strerror`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const PY_ERANGE_OVERFLOW: &str = "(34, 'Numerical result out of range')";
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const PY_ERANGE_OVERFLOW: &str = "(34, 'Result too large')";
+
+/// Python `str(float)` of a non-finite value (`inf`, `-inf`, `nan`).
+fn py_nonfinite(value: f64) -> String {
+    if value.is_nan() {
+        "nan".to_string()
+    } else if value > 0.0 {
+        "inf".to_string()
+    } else if value < 0.0 {
+        "-inf".to_string()
+    } else {
+        format!("{value}")
+    }
 }
 
 fn require_arity(name: &str, arguments: &[f64], count: usize) -> SpiceResult<()> {
@@ -446,12 +573,21 @@ fn require_arity(name: &str, arguments: &[f64], count: usize) -> SpiceResult<()>
 /// `ValueError` vs `OverflowError`, but both are caught into the same class).
 fn checked_math(x: f64, result: f64) -> SpiceResult<f64> {
     if result.is_nan() && !x.is_nan() {
-        return Err(SpiceError::expression("math domain error"));
+        return Err(SpiceError::arithmetic("math domain error"));
     }
     if result.is_infinite() && x.is_finite() {
-        return Err(SpiceError::expression("math range error"));
+        return Err(SpiceError::arithmetic("math range error"));
     }
     Ok(result)
+}
+
+/// CPython's `math.log`/`math.log10`: a non-positive argument is a domain
+/// error (`log(0)` included, which libm returns as `-inf`).
+fn checked_log(x: f64, result: f64) -> SpiceResult<f64> {
+    if x <= 0.0 {
+        return Err(SpiceError::arithmetic("math domain error"));
+    }
+    checked_math(x, result)
 }
 
 /// The `_builtin` table. Names are matched case-insensitively.
@@ -470,17 +606,31 @@ fn builtin(name: &str, arguments: &[f64]) -> SpiceResult<f64> {
             require_arity(name, arguments, 1)?;
             checked_math(arguments[0], arguments[0].exp())
         }
+        "tanh" => {
+            require_arity(name, arguments, 1)?;
+            checked_math(arguments[0], arguments[0].tanh())
+        }
+        "log" => {
+            require_arity(name, arguments, 1)?;
+            checked_log(arguments[0], arguments[0].ln())
+        }
         "log10" => {
             require_arity(name, arguments, 1)?;
-            checked_math(arguments[0], arguments[0].log10())
+            checked_log(arguments[0], arguments[0].log10())
         }
         "int" => {
             require_arity(name, arguments, 1)?;
             let x = arguments[0];
-            if !x.is_finite() {
-                // Python: math.trunc(inf|nan) raises Overflow/ValueError.
-                return Err(SpiceError::expression(
-                    "cannot truncate non-finite value to an integer",
+            if x.is_nan() {
+                // Python: math.trunc(nan) raises ValueError ...
+                return Err(SpiceError::arithmetic(
+                    "cannot convert float NaN to integer",
+                ));
+            }
+            if x.is_infinite() {
+                // ... and math.trunc(inf) OverflowError.
+                return Err(SpiceError::arithmetic(
+                    "cannot convert float infinity to integer",
                 ));
             }
             let truncated = x.trunc();
@@ -544,7 +694,8 @@ fn builtin(name: &str, arguments: &[f64]) -> SpiceResult<f64> {
             Ok(arguments[0])
         }
         _ => Err(SpiceError::unknown(format!(
-            "unknown HSPICE function {name:?}"
+            "unknown HSPICE function {}",
+            py_repr(name)
         ))),
     }
 }
@@ -552,7 +703,7 @@ fn builtin(name: &str, arguments: &[f64]) -> SpiceResult<f64> {
 /// Convenience: evaluate one expression in a fresh root scope seeded with
 /// `values` (already lower-cased by the caller). Equivalent to
 /// `ScopeInner::new_root(values).evaluate(expression)`.
-pub fn spice_eval(expression: &str, values: HashMap<String, f64>) -> SpiceResult<f64> {
+pub fn spice_eval(expression: &str, values: impl Into<ParamMap>) -> SpiceResult<f64> {
     ScopeInner::new_root(values).evaluate(expression)
 }
 
@@ -570,6 +721,24 @@ mod tests {
 
     fn ok(expr: &str) -> f64 {
         eval(expr).unwrap()
+    }
+
+    #[test]
+    fn unknown_symbol_names_the_symbol_and_child_scopes_fall_back() {
+        let parent = root();
+        parent.define("a", "b_mc + 1");
+        let child = ScopeInner::new_child(parent.clone(), HashMap::new());
+        let err = child.evaluate("a").unwrap_err();
+        assert_eq!(err.message, "unknown HSPICE symbol 'b_mc'");
+        assert_eq!(err.unknown_symbol_name(), Some("b_mc"));
+        // Inject the nominal value where the reference does and retry.
+        child.set_value("b_mc", 0.0);
+        assert!(child.evaluate("a").is_err());
+        parent.set_value("B_MC", 0.0);
+        assert_eq!(child.evaluate("a").unwrap(), 1.0);
+        let err = child.evaluate("nofunc(1)").unwrap_err();
+        assert_eq!(err.message, "unknown HSPICE function 'nofunc'");
+        assert_eq!(err.unknown_symbol_name(), None);
     }
 
     #[test]
@@ -623,6 +792,12 @@ mod tests {
         assert_eq!(ok("abs(-4.5)"), 4.5);
         assert_eq!(ok("exp(0)"), 1.0);
         assert_eq!(ok("log10(1000)"), 3.0);
+        assert_eq!(ok("log(1)"), 0.0);
+        assert_eq!(ok("tanh(0)"), 0.0);
+        assert_eq!(
+            eval("log(0)").unwrap_err().message,
+            "failed to evaluate expression 'log(0)': math domain error"
+        );
         // int truncates toward zero and normalises the sign of zero.
         assert!(ok("int(-0.5)").to_bits() == 0.0f64.to_bits());
     }

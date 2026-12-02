@@ -33,10 +33,12 @@ apply_engine_env()
 # Single-source version: the number lives only in pyproject.toml. When installed
 # (pip / wheel) importlib.metadata reads it back; a bare repo checkout with no
 # `pip install` falls back to a local sentinel.
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _pkg_version
+
 try:
-    from importlib.metadata import version as _pkg_version
     __version__ = _pkg_version("circuit-optimization")
-except Exception:  # not installed (repo checkout w/o pip install)
+except _PackageNotFoundError:  # not installed (repo checkout w/o pip install)
     __version__ = "0.0.0+local"
 
 from .analysis.ac_solver import ac_solve
@@ -72,12 +74,6 @@ from .adc.sar_explore import (apply_sar_variables, evaluate_sar,
                               load_sar_explore_json, sar_explore_from_dict)
 from .campaign.signoff_campaign import load_campaign_json, run_signoff_campaign
 
-# ``explore`` / ``sar_explore`` (the driver functions) are *not* re-exported here
-# because ``circuitopt.explore`` / ``circuitopt.sar_explore`` (the deprecated
-# pre-subpackage module names, see ``_MOVED_MODULES`` below) refer to the *modules*.
-# Use ``from circuitopt.campaign.explore import explore`` /
-# ``from circuitopt.adc.sar_explore import sar_explore`` to reach the driver functions.
-# All other top-level names exported below have no module-name collision.
 
 __all__ = [
     # package metadata
@@ -136,45 +132,3 @@ __all__ = [
 # before the v2.0.0 numba teardown; deep-path importers keep working.
 NumbaParams = OtftParams
 __all__.append("NumbaParams")
-
-# Pre-subpackage module names (moved into analysis/ circuit/ campaign/ adc/ after
-# 2.7.0). ``import circuitopt.<old>`` goes through the one-version shim file at the
-# old path; this hook covers plain attribute access (``circuitopt.<old>``,
-# ``from circuitopt import <old>``) with the same DeprecationWarning, and keeps
-# the old names in ``dir(circuitopt)``.
-_MOVED_MODULES = {
-    name: f"{pkg}.{name}"
-    for pkg, names in {
-        "analysis": ("ac_mna", "ac_solver", "adaptive_config", "analysis_dispatch",
-                     "analysis_options", "chopper", "dc_measurements", "dc_solver",
-                     "frequency_metrics", "ltv_noise", "noise_solver", "pac_solver",
-                     "parasitic_sensitivity", "periodic_discrete", "pnoise_solver",
-                     "pole_zero", "pss_solver", "startup", "transient_noise",
-                     "transient_profile", "transient_solver", "_rust_lti",
-                     "_rust_periodic", "_rust_transient"),
-        "circuit": ("topology", "compiled_topology", "circuit_loader", "device_factory",
-                    "device_model", "device_batch", "_device_batch", "pmos_tft_model",
-                    "passive_bom"),
-        "campaign": ("corners", "_campaign_sweep", "_rust_campaign", "signoff_campaign",
-                     "dataset", "surrogate", "surrogate_torch", "explore", "search",
-                     "optimize"),
-        "adc": ("sar", "sar_explore", "sar_mc", "sar_rust"),
-    }.items()
-    for name in names
-}
-
-
-def __getattr__(name):
-    moved = _MOVED_MODULES.get(name)
-    if moved is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-    import warnings
-
-    warnings.warn(f"circuitopt.{name} is deprecated; import circuitopt.{moved} instead",
-                  DeprecationWarning, stacklevel=2)
-    return importlib.import_module(f"{__name__}.{moved}")
-
-
-def __dir__():
-    return sorted(set(globals()) | set(_MOVED_MODULES))

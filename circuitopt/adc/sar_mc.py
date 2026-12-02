@@ -38,6 +38,7 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from .. import diagnostics
 from .metrics import sampled_transfer_metrics, static_ramp_metrics
 from .._parallel import worker_device_eval
@@ -257,7 +258,7 @@ def _rust_batch_rows(spec: CircuitSpec, cfg: dict, corner: str | None,
         codes_list = batch.run(trials, workers)
     except SarRustUnavailable:
         return None
-    except Exception as exc:  # pragma: no cover - defensive reference fallback
+    except NUMERICAL_FAILURES as exc:  # pragma: no cover - defensive reference fallback
         diagnostics.note("sar_mc.rust_batch_fallback", exc)
         return None
     rows = []

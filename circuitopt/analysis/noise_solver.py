@@ -1,6 +1,6 @@
 """
 Small-signal NOISE solver for the AFE, built on the same validated MNA used by
-ac_solver/ac_mna.
+ac_solver.
 
 Method (matches what Spectre does):
   1. DC solve -> operating point of every device (reuse ac_solver.ac_solve).
@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
+from ..run_contract import NUMERICAL_FAILURES
 from ..circuit.device_model import create_device, get_default_model_type
 from .ac_solver import ac_solve
 from ..circuit.device_factory import (apply_silicon_corner, build_devices, dev_corner,
@@ -86,7 +87,7 @@ def device_psd(W, L, Vs, Vd, Vg, freqs, corner=None, nf=1, model_type=None,
         t = dev_inst
     try:
         S_th, S_fl_1 = t.get_noise_psd(Vs, Vd, Vg, frequency=1.0)
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         raise ModelEvaluationError(
             str(model_type or "device"), "noise PSD evaluation", exc) from exc
     return S_th + S_fl_1 / freqs, S_th, S_fl_1
@@ -143,7 +144,7 @@ def _native_terminal_noise(dev_inst, bpts, freqs):
         # and silently demote this to the scalar terminal-noise path.
         return NativeBsim4Backend.noise_batch(
             native_handles, np.ascontiguousarray(freqs, dtype=float))
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         diagnostics.note(
             "model.terminal_noise_batch_fallback", exc,
             detail="BSIM4 noise batch unavailable; using scalar terminal noise",
@@ -162,7 +163,7 @@ def _scalar_terminal_noise(name, dev, bias_point, freqs):
     for fi, frequency in enumerate(freqs):
         try:
             noise = dev.get_terminal_noise(Vs, Vd, Vg, float(frequency))
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             raise ModelEvaluationError(
                 name, "terminal-noise evaluation", exc) from exc
         total[fi] = noise.spectral_density
@@ -379,12 +380,6 @@ def noise_analysis(sizes: Mapping[str, tuple[float, float]],
     }
     ensure_analysis_valid("noise", result)
     return result
-
-
-def bpts_order(sizes):
-    afe_order = ["M6","M7","M8","M9","M10","M11","M12","M13","M14","M15"]
-    ordered = [m for m in afe_order if m in sizes]
-    return ordered + [m for m in sizes if m not in ordered]
 
 
 def band_rms(freqs, psd, f_lo, f_hi):

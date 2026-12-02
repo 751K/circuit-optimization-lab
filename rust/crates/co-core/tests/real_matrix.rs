@@ -1,7 +1,7 @@
 //! Sparse path against the real extracted-ADC Jacobian, when it is available.
 //!
 //! Skips silently without the exported matrix so the suite stays hermetic.
-use co_core::sparse::SymbolicAnalysis;
+use co_core::linalg::sparse::SymbolicAnalysis;
 use std::time::Instant;
 
 #[test]

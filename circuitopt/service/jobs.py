@@ -46,6 +46,7 @@ is unit-testable on its own and the app layer just wires it in.
 """
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -58,7 +59,10 @@ from ..analysis.analysis_dispatch import _frequency_grid
 from ..campaign.explore import explore_from_dict
 from ..campaign.corners import (circuit_corner_names, corner_table_from_dict,
                        mismatch_mc_from_dict)
+from ..run_contract import NUMERICAL_FAILURES
 from .serialize import to_jsonable
+
+logger = logging.getLogger(__name__)
 
 # How many jobs to retain in memory before evicting the oldest terminal one.
 MAX_JOBS = 50
@@ -327,6 +331,10 @@ class JobManager:
             result = self._runners[job.kind](
                 job.params, emit, job._cancel.is_set)
         except Exception as exc:  # any solver/parse failure -> failed, no traceback leak
+            if not isinstance(exc, NUMERICAL_FAILURES):
+                # Not a numerical or input failure: likely a bug. The client still
+                # gets only the message; the traceback goes to the server log.
+                logger.exception("job %s (%s) failed unexpectedly", job.id, job.kind)
             job.status = "failed"
             job.error = {"stage": "solve", "message": str(exc)}
             job.finished = time.time()

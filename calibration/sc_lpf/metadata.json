@@ -33,8 +33,7 @@
     "adaptive_vabstol": 0.00001,
     "adaptive_h0": 0.0000001,
     "adaptive_max_steps": 20000,
-    "pnoise_max_sideband": 20,
-    "pnoise_n_period_samples": 512
+    "pnoise_max_sideband": 20
   },
   "analyses": ["pac", "pnoise"],
   "reference_files": {"pac": "pac.0.pac", "pnoise": "pnoise.pnoise"},

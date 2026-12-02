@@ -1,5 +1,5 @@
 //! Python `format(x, "g")` (default precision 6), used to build SKY130 card
-//! filenames (`W{width:g}_L{length:g}`) exactly as `circuitopt.pdk.sky130`.
+//! filenames (`W{width:g}_L{length:g}`) exactly as the bundled card set names them.
 //!
 //! The C `%g` rule: with precision `P = 6` (treated as 1 if 0), format with `%e`
 //! to find the decimal exponent `X`; if `-4 <= X < P` use `%f` with precision

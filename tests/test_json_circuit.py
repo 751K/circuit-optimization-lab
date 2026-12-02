@@ -104,7 +104,6 @@ def test_periodic_json_dispatch_runs_generic_pss_pac_pnoise():
     assert set(results) == {"ac", "noise", "pss", "pac", "pnoise"}
     assert results["pss"]["converged"]
     assert results["pss"]["nfail"] == 0
-    assert results["pac"]["pac_condition_computed"] is False
 
     freqs = np.array([100.0, 1000.0])
     R = 1e5
@@ -117,7 +116,6 @@ def test_periodic_json_dispatch_runs_generic_pss_pac_pnoise():
     expected_noise = np.abs(z) ** 2 * (4.0 * _KB * _TEMP / R)
     np.testing.assert_allclose(results["pnoise"]["out_psd"], expected_noise, rtol=1e-5)
     assert results["pnoise"]["method"] == "lti_noise_fast_path"
-    assert results["pnoise"]["pnoise_hb_solve_count"] == 0
     assert results["pnoise"]["irn_uV_band"] > 0.0
 
 
@@ -338,24 +336,34 @@ def test_dispatch_forwards_pac_algorithm_options(monkeypatch):
             "pac": {
                 "freqs": [100.0],
                 "input_drive": {"vin": 1.0},
-                "analytic": False,
-                "max_sideband": 7,
-                "n_period_samples": 96,
-                "time_domain": True,
-                "td_integration": "be",
-                "td_n_period_samples": 128,
+                "cache_linearization": False,
+                "lti_fast_path": False,
                 "pacmag": 2.0,
             }
         },
     )
 
-    assert seen["analytic"] is False
-    assert seen["max_sideband"] == 7
-    assert seen["n_period_samples"] == 96
-    assert seen["time_domain"] is True
-    assert seen["td_integration"] == "be"
-    assert seen["td_n_period_samples"] == 128
+    assert seen["cache_linearization"] is False
+    assert seen["lti_fast_path"] is False
     assert seen["pacmag"] == 2.0
+
+
+@pytest.mark.parametrize("analysis, option", [
+    ("pac", "discrete"), ("pac", "time_domain"), ("pac", "analytic"),
+    ("pac", "max_sideband"), ("pac", "fd_state_step"),
+    ("pnoise", "discrete"), ("pnoise", "time_domain"),
+    ("pnoise", "n_period_samples"), ("pnoise", "hb_solver"),
+])
+def test_removed_periodic_method_options_say_why(analysis, option):
+    # The resampled PAC/PNoise methods are gone. A config that still selects
+    # one is told so, not handed a bare "unknown option" as for a typo.
+    from circuitopt.analysis.analysis_options import validate_analysis_cfg
+
+    with pytest.raises(ValueError, match="Removed option.*resampled") as err:
+        validate_analysis_cfg(analysis, {"freqs": [1.0], option: 1})
+    assert option in str(err.value)
+    with pytest.raises(ValueError, match="Unknown option"):
+        validate_analysis_cfg(analysis, {"freqs": [1.0], "no_such_option": 1})
 
 
 def test_dispatch_rejects_mixed_pss_and_pac_corners(monkeypatch):
@@ -434,7 +442,6 @@ def test_dispatch_accepts_mixed_dispatch_and_solver_keys(monkeypatch):
                 "corner": "typical",
                 "band": [1.0, 100.0],
                 "max_sideband": 4,
-                "n_period_samples": 32,
                 "lti_fast_path": True,
             },
         },

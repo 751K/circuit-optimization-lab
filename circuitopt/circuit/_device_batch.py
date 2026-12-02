@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from .. import diagnostics
 
 
@@ -290,7 +291,7 @@ def open_orbit_batch(devices, n_samples=ORBIT_BATCH_SAMPLES):
         return NativeOrbitBatch(
             handles, [float(getattr(dev, "vb", 0.0)) for dev in devices],
             len(devices))
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         for handle in handles:
             handle.close()
         diagnostics.note(

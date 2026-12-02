@@ -1,6 +1,6 @@
 """Observability for the solvers' deliberate exception-fallback paths.
 
-The numerical solvers here catch broad exceptions on purpose: a diverged Newton
+The numerical solvers here catch numerical failures on purpose: a diverged Newton
 re-seeds, a singular Jacobian drops to least-squares, a failed device evaluation
 substitutes zero current / gm so a design sweep keeps going instead of aborting
 on one bad bias point. That resilience is intentional and must stay -- recovering
@@ -12,8 +12,9 @@ physically wrong answer -- with nothing recorded. This module makes every such
 fallback observable **without changing any numerical result**::
 
     from . import diagnostics
+    from .run_contract import NUMERICAL_FAILURES
     ...
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         diagnostics.note_critical(
             "model.ss_params_zeroed", exc, detail="gm/gds -> 0/1e-12")
         return {"gm": 0.0, "gds": 1e-12, ...}

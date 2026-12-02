@@ -390,7 +390,7 @@ def _temperature_binding(binding, temp_c, devices):
     ``temperature`` kwarg (Kelvin) rides on ``device_kwargs`` exactly as
     :func:`_silicon_sample_binding` rides ``delvto`` on it. Both arms then pick it up
     identically: the compiled campaign (``dev.temperature`` -> the template device
-    record -> ``CompiledPdk::numeric_card`` card selection for tsmc28 +
+    record -> ``CompiledPdk::device_card`` card selection +
     ``co_bsim4::create`` handle temperature) and the scalar ``metrics`` reference (the
     ctor ``temperature`` kwarg -> ``Bsim4Bias.temperature_k``). ``temp_c is None``
     returns ``binding`` unchanged (the frozen 300.15 K device default)."""

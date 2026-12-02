@@ -7,6 +7,7 @@ identical across transports.
 """
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, Iterable
 
@@ -18,13 +19,17 @@ from ..campaign.corners import corner_plan
 from ..circuit.device_factory import CORNERS, SKY130_CORNERS
 from ..circuit.device_model import registered_models
 from ..pdk.freepdk45 import FREEPDK45_CORNERS
+from ..pdk.tsmc28 import TSMC28_CORE_CORNERS
 from ..run_contract import (
+    NUMERICAL_FAILURES,
     SimulationInvalid,
     evaluate_signoff,
     validate_signoff_config,
 )
 from .jobs import JOB_KINDS
 from .serialize import serialize_results, to_jsonable
+
+logger = logging.getLogger(__name__)
 
 
 class OperationError(RuntimeError):
@@ -60,10 +65,9 @@ def build_capabilities(*, jobs: Iterable[str] = JOB_KINDS) -> dict[str, Any]:
             "otft": sorted(CORNERS),
             "sky130": sorted(SKY130_CORNERS),
             "freepdk45": sorted(FREEPDK45_CORNERS),
-            # TSMC28HPC+ takes the same tt/ss/ff/sf/fs card sections as SKY130
-            # (device_factory.SKY130_CORNERS documents the shared set); it is a
-            # separate family here because it is a separate model namespace.
-            "tsmc28": sorted(SKY130_CORNERS),
+            # A separate family because it is a separate model namespace (its
+            # tt/ss/ff/sf/fs sections match SKY130's).
+            "tsmc28": sorted(TSMC28_CORE_CORNERS),
         },
         "jobs": list(jobs),
     }
@@ -134,6 +138,9 @@ def solve_circuit(
             "solve", message, status="invalid", **payload
         ) from exc
     except Exception as exc:
+        if not isinstance(exc, NUMERICAL_FAILURES):
+            # Likely a bug rather than a numerical failure: keep the traceback.
+            logger.exception("solve failed unexpectedly")
         raise OperationError("solve", str(exc)) from exc
 
     return {

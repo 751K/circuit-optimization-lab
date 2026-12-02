@@ -25,7 +25,7 @@ release checklist.
 
   **English:** Added a `gpdk045` adapter for the Cadence Generic PDK 45 nm
   (v6.0) Spectre MOS deck, backed by a new structural Spectre model-library
-  parser (`circuitopt.spice.spectre_models`). It evaluates the corner sections
+  parser in the Rust core (`co-spice`). It evaluates the corner sections
   (TT/FF/SS/FS/SF/MC), the `inline subckt` wrappers and the 30-bin BSIM4 cards
   in memory, binds 1.1 V standard/high/low/native and 1.8 V devices by short,
   Virtuoso-cell or Spectre-wrapper name, and exposes the deck's per-instance
@@ -42,7 +42,7 @@ release checklist.
   (`GPDK045_MODEL_DIR` or `PDK/gpdk045`).
 
   **中文：** 新增 Cadence Generic PDK 45 nm（v6.0）Spectre MOS 模型库的 `gpdk045`
-  适配器，以及新的 Spectre 模型库结构解析器（`circuitopt.spice.spectre_models`）。
+  适配器，以及 Rust core 中新的 Spectre 模型库结构解析器（`co-spice`）。
   在内存中求值 TT/FF/SS/FS/SF/MC 工艺角 section、`inline subckt` 器件包装和 30 个
   分箱的 BSIM4 模型卡；1.1 V 标准/高/低/native Vt 与 1.8 V 器件可用简称、Virtuoso
   cell 名或 Spectre 子电路名绑定；通过 Python 器件 API 暴露逐器件失配和全局工艺随机量。
@@ -68,23 +68,6 @@ release checklist.
   card、端口线性化/噪声以及 native transient。JSON 中可通过
   `pdk: "tsmc65n"` 使用，foundry 模型文件保持外部提供。新增最小反相器示例和集成
   测试，覆盖 card 展开与 801 点 native transient。
-
-- **Persistent native-BSIM4 model-library cache / native-BSIM4 模型库持久化缓存**
-
-  **English:** TSMC28HPC+ and TSMC65N native adapters now persist the parsed
-  SPICE/HSPICE AST between Python processes. Cache entries are keyed by the
-  model-content digest, parser contract, and Python version, and are atomically
-  written and automatically invalidated when any of those inputs change. The
-  cache is best-effort and never changes numerical BSIM4 evaluation; set
-  `CIRCUITOPT_SPICE_CACHE=0` to disable it or
-  `CIRCUITOPT_SPICE_CACHE_DIR` to select its location. A TSMC65N cold model
-  load measured about 4.0 s and a warm process about 0.6 s.
-
-  **中文：** TSMC28HPC+ 和 TSMC65N native 适配器现在会在 Python 进程之间持久化
-  SPICE/HSPICE AST。缓存键包含模型内容摘要、解析器契约和 Python 版本；缓存采用原子
-  写入，并在任一输入变化时自动失效。缓存只优化解析，不改变 BSIM4 数值计算；可用
-  `CIRCUITOPT_SPICE_CACHE=0` 关闭，或用 `CIRCUITOPT_SPICE_CACHE_DIR` 指定目录。
-  TSMC65N 模型冷加载约 4.0 s，缓存命中后的新进程加载约 0.6 s。
 
 - **Sparse MNA solver for large circuits / 大规模电路的稀疏 MNA 求解器**
 
@@ -116,10 +99,81 @@ release checklist.
   在该 ADC 上实测：DC 单次 Newton 迭代由 815 ms 降至 13.1 ms，全片瞬态从「十分钟
   跑不完两个时间步」变为约 13 ms/步且无失败步。纯 Rust 实现，未引入新依赖。
 
+- **One linear-algebra layer under every analysis / 所有分析共用一个线性求解层**
+
+  **English:** Linear solves were written in six places in `co-core`: the
+  Newton system in `mna.rs` (the only one with sparse storage, condensation
+  and a backward-error check), two complex LUs plus a second, unchecked
+  internal-unknown elimination in `lti.rs`, and private LUs in
+  `periodic_orbit.rs`, `ltv_noise.rs` and the terminal reduction. They are now
+  one module, `co_core::linalg`: dense and sparse LU generic over a `Scalar`
+  (`f64` or `Complex64`), and `LinearSystem<T>` (the former
+  `mna::DenseSystem`), which picks dense or sparse storage by size, condenses
+  device-private unknowns, checks the componentwise backward error and
+  retains factors. Everything above it only stamps and solves.
+  - AC and noise (`lti::System`) inherit sparse solves: from 256 unknowns the
+    pattern and minimum-degree ordering are found once per assembly. On an RC
+    grid with VCCS, a source branch and devices with internal nodes, per
+    frequency: 327 unknowns 8.4 ms -> 0.08 ms, 1309 unknowns 345 ms ->
+    0.57 ms, 2951 unknowns 4.17 s -> 2.5 ms, within 4e-15 of a full dense
+    solve.
+  - New in the layer: `solve_neg_rhs_transposed`, an adjoint solve from the
+    matrix's own factors (dense, condensed and sparse). The noise adjoint
+    uses it instead of factoring a transposed matrix, whose rows carry the
+    unknowns' mixed units and pivot poorly inside a device block.
+    `declare_pattern` lets a caller that knows its structure pay for the
+    sparse ordering once and makes a dense system clear and read only its
+    nonzeros.
+  - A circuit with no transistors now finds its DC point in the engine
+    instead of SciPy `fsolve` with a finite-difference Jacobian: AC on a
+    2000-node RC ladder 7.1 s -> 0.03 s. `pole_zero` and
+    `parasitic_sensitivity` solve through the engine's system
+    (`LtiProblem.with_grounded_capacitance` for the what-if case) rather than
+    `numpy.linalg.solve` on exported dense matrices.
+  - Numbers: real-valued paths (DC, transient, periodic) are unchanged. AC
+    and noise move by at most 5e-14 on the silicon goldens and 4.5e-11 on the
+    OTFT amplifier, whose system has condition number 1e11; against a
+    40-digit reference the old and new solves have the same 5e-9 error.
+    Calibration is unchanged. Small circuits pay for the backward-error check
+    AC never had: on the 56-unknown amplifier a 121-point sweep goes
+    0.29 -> 0.35 ms forward and 0.31 -> 0.37 ms adjoint (`ac121`
+    0.92 -> 0.98 ms, `noise121` 1.35 -> 1.52 ms end to end).
+  - `lti::Complex` is now `num_complex::Complex64`. The assembled `G` / `C`
+    are still stored densely (`n^2` memory). The fixed-size solves inside
+    `co-bsim4` (one device's internal nodes) stay where they are.
+
+  **中文：** 此前 `co-core` 里有六处各自实现的线性求解：`mna.rs` 的 Newton 系统（唯一
+  带稀疏存储、凝聚和后向误差校验的）、`lti.rs` 里的两个复数 LU 和另一套不带校验的内部
+  未知量消去，以及 `periodic_orbit.rs`、`ltv_noise.rs` 和端口约化里各自的 LU。现在统一成
+  一个模块 `co_core::linalg`：对 `Scalar`（`f64` 或 `Complex64`）通用的稠密与稀疏 LU，
+  以及 `LinearSystem<T>`（原 `mna::DenseSystem`），它按规模选择稠密或稀疏存储、凝聚器件
+  私有未知量、校验分量后向误差并保留分解。上层只负责填矩阵和调用求解。
+  - AC 和噪声（`lti::System`）由此获得稀疏求解：未知量达到 256 个时，非零模式和最小度
+    排序每次组装只求一次。在带 VCCS、电压源支路和含内部节点器件的 RC 网格上，每个频点：
+    327 个未知量 8.4 ms -> 0.08 ms，1309 个 345 ms -> 0.57 ms，2951 个 4.17 s -> 2.5 ms，
+    与全稠密求解的差异不超过 4e-15。
+  - 求解层的新能力：`solve_neg_rhs_transposed`，直接用矩阵自身的分解解伴随（转置）系统，
+    稠密、凝聚和稀疏三条路径都支持。噪声伴随改用它，不再去分解转置后的矩阵；转置矩阵
+    的各行带着未知量各自的量纲，在器件块内选主元很差。`declare_pattern` 让知道自身结构
+    的调用方只为稀疏排序付一次代价，并让稠密系统只清零和读取非零位置。
+  - 没有晶体管的电路现在在引擎里求 DC 工作点，不再用 SciPy `fsolve` 加有限差分
+    Jacobian：2000 节点 RC 梯形电路的 AC 从 7.1 s 降到 0.03 s。`pole_zero` 和
+    `parasitic_sensitivity` 的线性求解改走引擎的系统（what-if 情形用
+    `LtiProblem.with_grounded_capacitance`），不再对导出的稠密矩阵调
+    `numpy.linalg.solve`。
+  - 数值：实数路径（DC、瞬态、周期分析）不变。AC 和噪声在硅工艺 golden 上的变化不超过
+    5e-14，在 OTFT 放大器上不超过 4.5e-11，该系统的条件数为 1e11；对照 40 位高精度参考
+    解，新旧求解的误差同为 5e-9。校准结果不变。小电路为 AC 以前没有的后向误差校验付出
+    一点代价：56 个未知量的放大器上，121 点扫描正向 0.29 -> 0.35 ms、伴随
+    0.31 -> 0.37 ms（端到端 `ac121` 0.92 -> 0.98 ms，`noise121` 1.35 -> 1.52 ms）。
+  - `lti::Complex` 现在就是 `num_complex::Complex64`。组装出的 `G` / `C` 仍以稠密方式
+    存储（内存为 `n^2`）。`co-bsim4` 内部固定规模的求解（单个器件的内部节点）保持原样。
+
 - **Spectre netlist import / Spectre 网表导入**
 
-  **English:** `circuitopt.spice.spectre_netlist` reads a flat Cadence `.scs`
-  export and `circuitopt.spice.spectre_import` maps it onto a circuit
+  **English:** An escape-aware reader in the Rust core (`co-spice`, called by
+  `circuitopt.spice.spectre_import.parse_spectre_netlist`) reads a flat Cadence
+  `.scs` export and `circuitopt.spice.spectre_import` maps it onto a circuit
   dictionary. Extracted netlists escape every character that would otherwise be
   syntax (`I11\|I214\|D3\(5\)`), so scanning is escape-aware rather than
   regex-based; a naive terminal match reads net names as device masters. A
@@ -134,7 +188,8 @@ release checklist.
   take every transistor and not one coupling capacitor — and reports the
   boundary nets a caller must drive.
 
-  **中文：** `circuitopt.spice.spectre_netlist` 读取平铺的 Cadence `.scs` 导出，
+  **中文：** Rust core 中的转义感知读取器（`co-spice`，由
+  `circuitopt.spice.spectre_import.parse_spectre_netlist` 调用）读取平铺的 Cadence `.scs` 导出，
   `circuitopt.spice.spectre_import` 将其映射为电路字典。提取网表会转义所有本应
   是语法的字符（`I11\|I214\|D3\(5\)`），因此扫描按转义感知逐字符进行而非依赖
   正则——朴素的端子匹配会把网名读成器件型号。一份 58,403 行的版图提取 ADC 用
@@ -187,9 +242,115 @@ release checklist.
 
 ### Changed / 变更
 
+- **SPICE/Spectre parsing and PDK card compilation run in one Rust implementation / SPICE/Spectre 解析与 PDK 建卡只保留一份 Rust 实现**
+
+  **English:** Deck parsing, section/subcircuit elaboration and expression
+  evaluation for HSPICE decks, Spectre model libraries and Spectre netlists now
+  live only in `co-spice`, and the card compilers for all five PDKs (FreePDK45,
+  SKY130, TSMC28HPC+, TSMC65N, GPDK045) only in `co-pdk`; Python calls them
+  through `circuitopt_core` and no longer carries a second implementation. Every
+  card comes from one entry point, `CompiledPdk.device_card(...)` (plus
+  `macro_parameters` for TSMC28 and `expand_passive` for GPDK045). On the Python
+  side one wrapper, `circuitopt.pdk.native_device.NativeBsim4Fet`, serves every
+  PDK; each PDK subclass only states its defaults, accepted keywords and error
+  class, and `circuitopt.pdk.compiled` resolves the delivery paths and keeps one
+  shared `CompiledPdk` per PDK. The compiled silicon campaign rebuilds candidate
+  cards from each device's `card_request` through the same `device_card`, so
+  scalar devices and campaign candidates take one card path. Behaviour changes:
+  - Card parameters keep the deck's insertion order. The Rust compiler used to
+    return them in hash order, which moved native BSIM4 terminal currents on the
+    campaign path by about 5e-10 relative, because the vendored setup is not
+    perfectly order-neutral. Campaign and scalar cards are now identical,
+    parameter order included.
+  - The campaign now honours the device binding's model, section, bin and
+    instance parameters; it used to ignore them and build the default device.
+  - Campaign TSMC28 `layout="virtuoso"` values for `nf >= 3` now come from the
+    scalar path (differences of about 1 ulp).
+  - The expression engine gained `tanh` and `log`, which some decks need.
+  - PDK errors keep their per-PDK classes and messages. The SPICE/Spectre error
+    classes (`SpiceSyntaxError`, `SpiceExpressionError`, ...) now come from
+    `circuitopt_core`. Arguments are type-checked more strictly at the core
+    boundary (`TypeError`), and a corrupt TSMC deck is reported after a binding
+    error rather than before. `rust/crates/co-pdk/PARITY.md` lists every
+    deviation.
+  - The never-released on-disk SPICE AST cache is gone, together with
+    `CIRCUITOPT_SPICE_CACHE` / `CIRCUITOPT_SPICE_CACHE_DIR`. Parsed decks are
+    cached in memory per process, keyed on path + mtime/size. A fresh process now
+    builds its first TSMC65N device in about 0.6 s, which used to take about 4.0 s
+    without the disk cache.
+  First device construction is 20–65 % faster: FreePDK45 101 -> 35 µs,
+  SKY130 229 -> 112 µs, TSMC28 3426 -> 2730 µs, TSMC65 2324 -> 1829 µs, GPDK045
+  248 -> 142 µs. Rebuilding an already-built device is much faster again,
+  because a bounded Python LRU reuses the built card pair while the card file
+  keeps its identity. Before the Python reference was deleted, a differential
+  sweep matched it bit for bit on about 50k cards and 15k error outcomes, and on
+  about 5.5k native BSIM4 evaluations. `tools/pdk_card_digests.py` keeps that
+  result as a regression check: it compares the Rust output with SHA-256 digests
+  frozen from the reference. The digests live in the local, gitignored
+  `data/pdk_digests/`, cannot be regenerated, and become invalid if a PDK
+  delivery file changes.
+
+  **中文：** HSPICE 模型库、Spectre 模型库和 Spectre 网表的解析、section/子电路展开与表达式求值
+  现在只在 `co-spice` 中实现，五个 PDK（FreePDK45、SKY130、TSMC28HPC+、TSMC65N、GPDK045）的
+  建卡只在 `co-pdk` 中实现；Python 通过 `circuitopt_core` 调用，不再保留第二份实现。所有卡都来自
+  同一个入口 `CompiledPdk.device_card(...)`（另有 TSMC28 的 `macro_parameters` 和 GPDK045 的
+  `expand_passive`）。Python 侧只有一个器件包装 `circuitopt.pdk.native_device.NativeBsim4Fet`，
+  各 PDK 子类只声明默认值、接受的关键字和错误类；`circuitopt.pdk.compiled` 解析模型文件路径，
+  并为每个 PDK 维护一个共享的 `CompiledPdk`。编译式硅 campaign 用每个器件的 `card_request` 经同一个
+  `device_card` 重建候选卡，标量器件与 campaign 候选走同一条建卡路径。行为变化：
+  - 卡参数保持模型库中的插入顺序。Rust 编译器原先按哈希顺序返回参数，而 vendor BSIM4 的 setup
+    并非完全与顺序无关，campaign 路径上的原生 BSIM4 端电流因此有约 5e-10 的相对偏移。现在
+    campaign 卡与标量卡完全一致，参数顺序也相同。
+  - campaign 现在遵从器件绑定里的 model、section、bin 和实例参数；原先会忽略它们、按默认器件建卡。
+  - campaign 中 TSMC28 `layout="virtuoso"` 在 `nf >= 3` 时的取值改为与标量路径一致（差约 1 ulp）。
+  - 表达式引擎补上了部分模型库需要的 `tanh` 和 `log`。
+  - PDK 错误保持各自的错误类和报错文本。SPICE/Spectre 错误类（`SpiceSyntaxError`、
+    `SpiceExpressionError` 等）改由 `circuitopt_core` 提供。core 边界上的参数类型检查更严格
+    （`TypeError`）；损坏的 TSMC 模型库会在绑定错误之后、而不是之前报出。全部差异见
+    `rust/crates/co-pdk/PARITY.md`。
+  - 从未发布过的 SPICE AST 磁盘缓存连同 `CIRCUITOPT_SPICE_CACHE` / `CIRCUITOPT_SPICE_CACHE_DIR`
+    一并删除。解析后的模型库只在进程内存中缓存，按路径 + mtime/大小失效。新进程构建第一个
+    TSMC65N 器件现在约 0.6 s，没有磁盘缓存时原先约 4.0 s。
+  首次构建器件快 20–65 %：FreePDK45 101 -> 35 µs、SKY130 229 -> 112 µs、TSMC28
+  3426 -> 2730 µs、TSMC65 2324 -> 1829 µs、GPDK045 248 -> 142 µs。重复构建同一器件还要快得多：
+  一个有界的 Python LRU 在卡文件标识不变时直接复用已建好的卡对。删除 Python 参考实现之前，差分
+  扫描在约 5 万张卡、1.5 万个错误结果和约 5500 次原生 BSIM4 求值上与其逐位一致。
+  `tools/pdk_card_digests.py` 把这个结果保留为回归检查：用从参考实现冻结下来的 SHA-256 摘要核对
+  Rust 输出。摘要放在本地、被 gitignore 的 `data/pdk_digests/` 中，无法重新生成，PDK 模型文件一旦
+  变化就会失效。
+
+- **Recovery paths catch numerical failures only / 回退路径只接住数值错误**
+
+  **English:** The solvers' recovery paths (DC seed and least-squares fallbacks,
+  PSS monodromy and seeding, batched-noise and campaign-build fallbacks, device
+  evaluation wrappers, sweep and search candidates) used to catch every
+  `Exception`. They now catch `circuitopt.run_contract.NUMERICAL_FAILURES`
+  (`ArithmeticError`, `ValueError`, `RuntimeError`), which covers every failure
+  the solvers, the Rust core and the compact models raise on purpose
+  (`SimulationInvalid`, `LinAlgError`, `FloatingPointError`, ...). A programming
+  error such as `TypeError`, `AttributeError`, `NameError`, `KeyError` or
+  `IndexError` now propagates instead of being recorded as one more
+  non-converged seed or invalid candidate. A `search` cost function that raises
+  one of these now stops the search. Import probes catch `ImportError`, the
+  version lookup `PackageNotFoundError`, and the dataset git provenance
+  `OSError`/`SubprocessError`. The service and MCP boundaries still turn any
+  failure into an error response, and now log the traceback when the failure is
+  not a numerical one.
+
+  **中文：** 求解器的回退路径（DC 初值与最小二乘兜底、PSS monodromy 与初值、批量噪声和
+  campaign 构建的兜底、器件求值包装、扫描与搜索的候选点）原先接住所有 `Exception`，现在只
+  接住 `circuitopt.run_contract.NUMERICAL_FAILURES`（`ArithmeticError`、`ValueError`、
+  `RuntimeError`）。求解器、Rust core 和紧凑模型刻意抛出的错误（`SimulationInvalid`、
+  `LinAlgError`、`FloatingPointError` 等）都在其中。`TypeError`、`AttributeError`、
+  `NameError`、`KeyError`、`IndexError` 这类代码错误现在会直接抛出，不再被记成又一个不收敛
+  的初值或无效候选点。`search` 的代价函数抛出这类错误时，搜索会停止。导入探测只接住
+  `ImportError`，版本查询只接住 `PackageNotFoundError`，数据集的 git 溯源只接住
+  `OSError`/`SubprocessError`。服务和 MCP 边界仍把任何失败转成错误响应，并在失败不属于数值
+  错误时把 traceback 写进日志。
+
 - **Discrete PAC/PNoise and the PSS monodromy run in the Rust core / 离散 PAC/PNoise 与 PSS monodromy 移入 Rust core**
 
-  **English:** The default (`discrete=True`) periodic small-signal operator now
+  **English:** The periodic small-signal operator now
   lives in `co_core::periodic_orbit` (bound as
   `circuitopt_core.DiscreteOrbitOperator` and
   `circuitopt_core.periodic_shooting_monodromy`): per-step factorisation
@@ -207,7 +368,7 @@ release checklist.
   43 -> 7.4 ms warm; shooting monodromy 211 -> 42 ms; `calibration --all`
   4.95 -> 3.5 s.
 
-  **中文：** 默认（`discrete=True`）的周期小信号算子移入 `co_core::periodic_orbit`
+  **中文：** 周期小信号算子移入 `co_core::periodic_orbit`
   （绑定为 `circuitopt_core.DiscreteOrbitOperator` 和
   `circuitopt_core.periodic_shooting_monodromy`）：逐步分解走引擎自己的凝聚
   `mna::DenseSystem`（私有分组由记录的模式求出，逐列分量后向误差校验，平衡后完整 LU
@@ -218,6 +379,23 @@ release checklist.
   1.9e-8）；calibration 在显示精度下不变。斩波器 bench：PAC 冷 500 -> 180 ms、热
   29.5 -> 3.0 ms；PNoise 冷 88 -> 11 ms、热 43 -> 7.4 ms；shooting monodromy 211 -> 42 ms；
   `calibration --all` 4.95 -> 3.5 s。
+
+- **`transient_engine.rs` split into a module directory / `transient_engine.rs` 拆成模块目录**
+
+  **English:** The 3530-line `co-core/src/transient_engine.rs` is now
+  `transient_engine/`: `mod.rs` (the `Device` / `Evaluation` / `Evaluator`
+  types, options and results, input validation), `dc.rs` (Newton and the
+  homotopy search), `settle.rs` (settling device-private unknowns, reduction to
+  terminals), `fixed_grid.rs` (fixed-grid and resumable drivers),
+  `adaptive.rs` (adaptive Gear2) and `tests.rs`. Code moved verbatim;
+  `mod.rs` re-exports every item, so `transient_engine::…` paths are unchanged
+  and results are bit-identical.
+
+  **中文：** 3530 行的 `co-core/src/transient_engine.rs` 拆成了 `transient_engine/`
+  目录：`mod.rs`（`Device` / `Evaluation` / `Evaluator` 类型、选项与结果、输入校验）、
+  `dc.rs`（Newton 与同伦搜索）、`settle.rs`（器件私有未知量的求解与端口约化）、
+  `fixed_grid.rs`（定步长与可续跑驱动）、`adaptive.rs`（自适应 Gear2）和 `tests.rs`。
+  代码原样移动；`mod.rs` 重新导出全部条目，`transient_engine::…` 路径不变，结果逐位一致。
 
 - **TSMC28HPC+ instances default to the Virtuoso geometry / TSMC28HPC+ 实例默认采用 Virtuoso 几何**
 
@@ -244,8 +422,8 @@ release checklist.
   `ngspice_device`, `ngspice_process`, `ngspice_render`, `ngspice_ac`,
   `ngspice_transient`, `freepdk45_model`, `tsmc28_model`, `sky130_model`,
   `engine_crosscheck`) now live in `circuitopt.oracle`, apart from the production
-  analysis path. The old `circuitopt.<name>` imports still work for one version
-  and emit a `DeprecationWarning`. The characterization cache under
+  analysis path. The old `circuitopt.<name>` paths are gone: import
+  `circuitopt.oracle.<name>`. The characterization cache under
   `data/pdk/<namespace>/` is unchanged and stays valid. The service no longer
   imports the FreePDK45 oracle for its corner list, so `/capabilities` lists
   `freepdk45_ngspice.*` only once an oracle module has been imported.
@@ -253,7 +431,7 @@ release checklist.
   **中文：** ngspice 参考与交叉比对模块（`ngspice_char`、`ngspice_device`、`ngspice_process`、
   `ngspice_render`、`ngspice_ac`、`ngspice_transient`、`freepdk45_model`、`tsmc28_model`、
   `sky130_model`、`engine_crosscheck`）迁入 `circuitopt.oracle`，与生产分析路径分离。旧的
-  `circuitopt.<name>` 导入在一个版本内仍可用，并发出 `DeprecationWarning`。`data/pdk/<namespace>/`
+  `circuitopt.<name>` 路径已删除，请改为导入 `circuitopt.oracle.<name>`。`data/pdk/<namespace>/`
   下的表征缓存不变、继续有效。服务层不再为取 corner 列表而导入 FreePDK45 oracle，因此
   `/capabilities` 只有在 oracle 模块被导入后才列出 `freepdk45_ngspice.*`。
 
@@ -270,9 +448,10 @@ release checklist.
   `toolchain`, `_engine`, `_parallel`) and the Cadence calibration layer
   (`calibration`, `psf`, `cadence_netlist`) stay top-level, so
   `python -m circuitopt.calibration` is unchanged. The public `circuitopt` API is
-  unchanged. Old imports such as `circuitopt.ac_solver` still work for one version
-  and emit a `DeprecationWarning`, and old `python -m circuitopt.surrogate` style
-  entry points still run. `registered_models()` now reports
+  unchanged. The old module paths are gone, with no forwarding: code that
+  imports `circuitopt.ac_solver` or runs `python -m circuitopt.surrogate` must
+  use `circuitopt.analysis.ac_solver` / `python -m circuitopt.campaign.surrogate`.
+  `registered_models()` now reports
   `circuitopt.circuit.pmos_tft_model.PMOS_TFT` for the OTFT model.
 
   **中文：** 平铺的 `circuitopt/*.py` 模块迁入四个子包：`circuitopt.analysis`（DC/AC/噪声/
@@ -282,10 +461,156 @@ release checklist.
   `circuitopt.adc`（ADC 指标，现为 `circuitopt.adc.metrics`，以及 SAR 模块）。`circuitopt.adc`
   仍提供同样的指标函数。基础设施（`run_contract`、`diagnostics`、`toolchain`、`_engine`、
   `_parallel`）和 Cadence 校准层（`calibration`、`psf`、`cadence_netlist`）留在顶层，
-  `python -m circuitopt.calibration` 不变。`circuitopt` 公共 API 不变。`circuitopt.ac_solver`
-  等旧导入在一个版本内仍可用，并发出 `DeprecationWarning`；`python -m circuitopt.surrogate`
-  这类旧入口仍可运行。`registered_models()` 对 OTFT 模型现报告
+  `python -m circuitopt.calibration` 不变。`circuitopt` 公共 API 不变。旧模块路径已删除，
+  不做转发：导入 `circuitopt.ac_solver` 或运行 `python -m circuitopt.surrogate` 的代码
+  需改为 `circuitopt.analysis.ac_solver` / `python -m circuitopt.campaign.surrogate`。
+  `registered_models()` 对 OTFT 模型现报告
   `circuitopt.circuit.pmos_tft_model.PMOS_TFT`。
+
+### Removed (breaking) / 移除（破坏性）
+
+- **Python SPICE parser and PDK card libraries / Python 版 SPICE 解析器与 PDK 建卡库**
+
+  **English:** The Python implementations replaced by `co-spice` / `co-pdk` are
+  gone, with no forwarding:
+  - Modules `circuitopt.spice.parser`, `.expressions`, `.elaborator`, `.cache`,
+    `.spectre_models` and `.spectre_netlist`, and every name `circuitopt.spice`
+    re-exported from them (`parse_spice_library`, `parse_spice_library_text`,
+    `parse_spice_number`, `elaborate_library`, `select_library_sections`,
+    `EvaluationScope`, `compile_expression`, `SpiceModelLibrary`,
+    `ElaboratedLibrary`, ...). The core equivalents are the
+    `circuitopt_core.spice_*` / `spectre_*` functions and `SpiceScope`
+    (documented in `rust/crates/co-pdk/PARITY.md`);
+    `circuitopt.spice.spectre_import` stays.
+  - `circuitopt.pdk.<pdk>.library` modules and their names:
+    `load_freepdk45_library`, `Freepdk45Library`, `Freepdk45Card`;
+    `load_sky130_card`, `load_sky130_device_cards`, `Sky130Card`,
+    `clear_sky130_card_cache`, `sky130_card_cache_info`;
+    `load_tsmc28_core_library`, `Tsmc28CoreLibrary`, `Tsmc28CoreCard`;
+    `load_tsmc65_core_library`, `Tsmc65CoreLibrary`, `Tsmc65CoreCard`,
+    `Tsmc65CardCacheInfo`; `load_gpdk045_library`, `Gpdk045Library`,
+    `Gpdk045Card`, `Gpdk045CardCacheInfo`. Build the device instead
+    (`Fp45Nfet`, `Sky130Nfet`, `Tsmc28NativeNfet`, ...); its `card`,
+    `model_card` and `instance_card` hold what the card objects carried.
+    TSMC28 macro parameters are `circuitopt.pdk.tsmc28.macro_parameters(...)`.
+  - `circuitopt.pdk.gpdk045.passives` (`load_gpdk045_passives`,
+    `Gpdk045PassiveLibrary`); use `circuitopt.pdk.gpdk045.expand_passive(...)`.
+  - `circuitopt.pdk.instance_overrides`.
+  - `circuitopt.compact_models.bsim4.card_cache` and its exports
+    `Bsim4CardCache`, `Bsim4CardCacheInfo`, `Bsim4CardCacheKey`,
+    `Bsim4SourceFingerprint`, `freeze_card_parameters`,
+    `make_bsim4_card_cache_key`. `circuitopt.pdk.native_device.clear_card_cache()`
+    clears the new card cache.
+  - The `CIRCUITOPT_SPICE_CACHE` / `CIRCUITOPT_SPICE_CACHE_DIR` environment
+    variables, which are no longer read.
+  - In the Rust core, `CompiledPdk::numeric_card`; `device_card` replaces it.
+
+  **中文：** 被 `co-spice` / `co-pdk` 取代的 Python 实现已删除，不做转发：
+  - 模块 `circuitopt.spice.parser`、`.expressions`、`.elaborator`、`.cache`、`.spectre_models`、
+    `.spectre_netlist`，以及 `circuitopt.spice` 从中重新导出的所有名字（`parse_spice_library`、
+    `parse_spice_library_text`、`parse_spice_number`、`elaborate_library`、`select_library_sections`、
+    `EvaluationScope`、`compile_expression`、`SpiceModelLibrary`、`ElaboratedLibrary` 等）。core 中的
+    对应接口是 `circuitopt_core.spice_*` / `spectre_*` 函数和 `SpiceScope`（见
+    `rust/crates/co-pdk/PARITY.md`）；`circuitopt.spice.spectre_import` 保留。
+  - `circuitopt.pdk.<pdk>.library` 模块及其名字：`load_freepdk45_library`、`Freepdk45Library`、
+    `Freepdk45Card`；`load_sky130_card`、`load_sky130_device_cards`、`Sky130Card`、
+    `clear_sky130_card_cache`、`sky130_card_cache_info`；`load_tsmc28_core_library`、
+    `Tsmc28CoreLibrary`、`Tsmc28CoreCard`；`load_tsmc65_core_library`、`Tsmc65CoreLibrary`、
+    `Tsmc65CoreCard`、`Tsmc65CardCacheInfo`；`load_gpdk045_library`、`Gpdk045Library`、
+    `Gpdk045Card`、`Gpdk045CardCacheInfo`。请直接构建器件（`Fp45Nfet`、`Sky130Nfet`、
+    `Tsmc28NativeNfet` 等），原卡对象携带的内容在器件的 `card`、`model_card`、`instance_card` 上。
+    TSMC28 macro 参数改用 `circuitopt.pdk.tsmc28.macro_parameters(...)`。
+  - `circuitopt.pdk.gpdk045.passives`（`load_gpdk045_passives`、`Gpdk045PassiveLibrary`），
+    改用 `circuitopt.pdk.gpdk045.expand_passive(...)`。
+  - `circuitopt.pdk.instance_overrides`。
+  - `circuitopt.compact_models.bsim4.card_cache` 及其导出的 `Bsim4CardCache`、`Bsim4CardCacheInfo`、
+    `Bsim4CardCacheKey`、`Bsim4SourceFingerprint`、`freeze_card_parameters`、
+    `make_bsim4_card_cache_key`。新的卡缓存用 `circuitopt.pdk.native_device.clear_card_cache()` 清空。
+  - 环境变量 `CIRCUITOPT_SPICE_CACHE` / `CIRCUITOPT_SPICE_CACHE_DIR`，已不再读取。
+  - Rust core 中的 `CompiledPdk::numeric_card`，由 `device_card` 取代。
+
+- **Unused leftovers / 无人使用的残留代码**
+
+  **English:** Removed code nothing called any more. `circuitopt.analysis.ac_mna`
+  (Python MNA stamps; AC/noise assembly is in `co_core::lti`). The Python
+  adaptive-step helpers `adaptive_done_tol`, `adaptive_min_h`,
+  `adaptive_initial_h`, `adaptive_next_h`, `adaptive_lte_wrms`,
+  `adaptive_critical_times` and the `ADAPTIVE_*` constants
+  (`co_core::step_control` is the only step policy; `AdaptiveConfig` and
+  `resolve_adaptive_config` stay). `freepdk45_model_names`, `bpts_order`,
+  `has_native_batch`, `saturation_metric`, `read_spectre_netlist`, and
+  `compiled_topology.term_arrays` / `index_array`. In the Rust core,
+  `LinearSystem::stamp_gmin`, `stamp_capacitor`, `stamp_vcvs`, `stamp_cccs`
+  and `stamp_ccvs`.
+
+  **中文：** 删除已无调用方的代码：`circuitopt.analysis.ac_mna`（Python 版 MNA stamp；
+  AC/噪声矩阵组装在 `co_core::lti`）；Python 自适应步长函数 `adaptive_done_tol`、
+  `adaptive_min_h`、`adaptive_initial_h`、`adaptive_next_h`、`adaptive_lte_wrms`、
+  `adaptive_critical_times` 及 `ADAPTIVE_*` 常量（步长策略只在 `co_core::step_control`；
+  `AdaptiveConfig` 与 `resolve_adaptive_config` 保留）；`freepdk45_model_names`、
+  `bpts_order`、`has_native_batch`、`saturation_metric`、`read_spectre_netlist`，以及
+  `compiled_topology.term_arrays` / `index_array`。Rust core 中删除
+  `LinearSystem::stamp_gmin`、`stamp_capacitor`、`stamp_vcvs`、`stamp_cccs`、`stamp_ccvs`。
+
+- **Resampled PAC/PNoise methods / 重采样的 PAC/PNoise 方法**
+
+  **English:** PAC and PNoise now have one method: the discrete orbit operator
+  on the transient's own accepted steps (`method="pss_discrete_orbit"` /
+  `"pss_discrete_orbit_adjoint"`), plus the exact reduction of a static orbit
+  to ordinary AC / noise. The comparison methods are gone: harmonic balance
+  (dense, sparse and block-Jacobi GMRES solves), the uniform-grid time-domain
+  Floquet PAC and Woodbury PNoise adjoint, and finite-difference shooting PAC.
+  `pac_solver.py` shrinks 1334 -> 311 lines and `pnoise_solver.py`
+  1594 -> 773; `periodic_hb_blocks` leaves the Rust core.
+  - `pac_solve` / `pmos_chopper_pac` no longer accept `discrete`,
+    `time_domain`, `analytic`, `n_period_samples`, `max_sideband`,
+    `td_integration`, `td_n_period_samples`, `fd_state_step`, `fd_input_step`,
+    `transient_kwargs`, `cache_forcing`, `compute_condition`, `profile`,
+    `debug`. `pnoise_solve` / `pmos_chopper_pnoise` no longer accept
+    `discrete`, `time_domain`, `n_period_samples`, `hb_solver`, `hb_sparse_*`,
+    `iterative_tol`, `iterative_maxiter`, `profile`. `max_sideband` stays on
+    PNoise as the fold's sideband count.
+  - A JSON `analyses` block that still sets one of these is rejected with a
+    "Removed option" message naming it; delete the key. The schema drops them.
+  - There is no fallback left. A PAC `input_drive` key that is not one of the
+    orbit's input waveforms raises `ValueError`; an orbit the operator cannot
+    be built on (fewer than two steps, a singular or overflowing step) or a
+    non-finite response raises `SimulationInvalid`. In the test suite nothing
+    relied on the fallback except one hand-built single-step orbit.
+  - Result fields that only described the removed methods are gone
+    (`pac_residual`, `pac_condition*`, `pac_period_runs`, `pac_*_cache_hit*`,
+    `pnoise_hb_*`, `pnoise_adjoint_cache_hits`, `pnoise_conversion`,
+    `pnoise_discrete_used`, `pnoise_time_domain_used`, `pnoise_rust_hb_used`,
+    `pnoise_degraded`, `pnoise_warnings`, and PNoise's `n_period_samples`; use
+    `pnoise_discrete_steps`). `pnoise_hb_solve_time_s` is now
+    `pnoise_adjoint_time_s`.
+  - Calibration metadata no longer carries `pnoise_n_period_samples`.
+
+  **中文：** PAC 和 PNoise 现在只有一种方法：在瞬态实际接受的步上求解的离散轨道算子
+  （`method="pss_discrete_orbit"` / `"pss_discrete_orbit_adjoint"`），外加静态轨道到
+  普通 AC / 噪声分析的精确退化。对照用的方法已删除：谐波平衡（稠密、稀疏和
+  block-Jacobi GMRES 求解）、均匀网格时域 Floquet PAC 与 Woodbury PNoise 伴随、
+  有限差分 shooting PAC。`pac_solver.py` 从 1334 行减到 311 行，`pnoise_solver.py` 从
+  1594 行减到 773 行；Rust core 去掉了 `periodic_hb_blocks`。
+  - `pac_solve` / `pmos_chopper_pac` 不再接受 `discrete`、`time_domain`、`analytic`、
+    `n_period_samples`、`max_sideband`、`td_integration`、`td_n_period_samples`、
+    `fd_state_step`、`fd_input_step`、`transient_kwargs`、`cache_forcing`、
+    `compute_condition`、`profile`、`debug`。`pnoise_solve` / `pmos_chopper_pnoise`
+    不再接受 `discrete`、`time_domain`、`n_period_samples`、`hb_solver`、`hb_sparse_*`、
+    `iterative_tol`、`iterative_maxiter`、`profile`。PNoise 保留 `max_sideband`，含义是
+    噪声折叠的边带数。
+  - JSON `analyses` 块里仍带这些键时会被拒绝，报错写明 "Removed option" 和键名；
+    删掉该键即可。schema 里也已去掉。
+  - 不再有回退路径。PAC 的 `input_drive` 键若不是轨道的输入波形，抛 `ValueError`；
+    算子无法构建的轨道（少于两步、某一步奇异或溢出）或响应非有限，抛
+    `SimulationInvalid`。测试里只有一个手工构造的单步轨道依赖过回退。
+  - 只描述已删除方法的结果字段随之去掉（`pac_residual`、`pac_condition*`、
+    `pac_period_runs`、`pac_*_cache_hit*`、`pnoise_hb_*`、`pnoise_adjoint_cache_hits`、
+    `pnoise_conversion`、`pnoise_discrete_used`、`pnoise_time_domain_used`、
+    `pnoise_rust_hb_used`、`pnoise_degraded`、`pnoise_warnings`，以及 PNoise 的
+    `n_period_samples`，请改用 `pnoise_discrete_steps`）。`pnoise_hb_solve_time_s` 改名为
+    `pnoise_adjoint_time_s`。
+  - 校准 metadata 不再带 `pnoise_n_period_samples`。
 
 ### Fixed / 修复
 

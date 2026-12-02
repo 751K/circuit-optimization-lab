@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from .. import diagnostics
 from ..circuit.circuit_loader import circuit_from_dict, models_from_config
 from ..circuit.device_factory import (CORNERS, SKY130_CORNERS, CircuitBinding,
@@ -68,7 +69,7 @@ PSS_LABELS = ("pss_converged", "pss_residual", "pss_iters", "pss_out_pp", "pss_o
 # pac / pnoise groups: the LPTV small-signal transfer and folded periodic noise
 # around the PSS orbit — the chopper's actual figures of merit (conversion gain,
 # band-integrated input-referred noise). Both require the config's validated
-# ``analyses.pac`` / ``analyses.pnoise`` blocks (drive, freqs, time_domain, band):
+# ``analyses.pac`` / ``analyses.pnoise`` blocks (drive, freqs, max_sideband, band):
 # a hard-switched circuit measured with the wrong PAC settings converges to a
 # silently wrong gain, so these are never fabricated.
 PAC_LABELS = ("pac_gain", "pac_gain_dB", "pac_bw_Hz")
@@ -111,7 +112,7 @@ def _git_provenance(cwd=None):
                 capture_output=True, text=True, timeout=5).stdout
             dirty = bool(status.strip())
         return {"commit": commit, "dirty": dirty}
-    except Exception:
+    except (OSError, subprocess.SubprocessError):  # no git, or it timed out
         return {"commit": None, "dirty": None}
 
 
@@ -292,7 +293,7 @@ _PERIODIC_RUNNERS = {"transient": _run_transient_features}
 
 # Suite label groups: the PSS→PAC→PNoise chain, routed through
 # ``run_analysis_suite`` so the config's ``analyses`` solver settings (integration
-# method, shooting tolerances, ``time_domain``, drive, band) apply exactly as in
+# method, shooting tolerances, ``max_sideband``, drive, band) apply exactly as in
 # ``run -a pss,pac,pnoise``; the PSS orbit is computed once and shared, and PNoise
 # reuses the PAC gains for input referral.
 _SUITE_GROUPS = ("pss", "pac", "pnoise")
@@ -595,7 +596,7 @@ def build_dataset(topo, base_sizes, base_bias, nf, cfg, *, n=200, seed=0,
         raise ValueError(f"label group(s) {periodic_groups} require a 'periodic' "
                          "stimulus block in the config")
     # PAC/PNoise labels are only meaningful under the config's validated analysis
-    # settings (drive, freqs, time_domain, band) — fail fast rather than label 5000
+    # settings (drive, freqs, max_sideband, band) — fail fast rather than label 5000
     # candidates with a fabricated setup.
     for g in ("pac", "pnoise"):
         if g in groups:
@@ -677,7 +678,7 @@ def build_dataset(topo, base_sizes, base_bias, nf, cfg, *, n=200, seed=0,
             campaign_rows = _campaign_dataset_rows(
                 samples, size_vars, size_names, base_sizes, base_bias, nf, topo,
                 base_binding, si_corner, cfg.freqs, cfg.band, labels, workers)
-        except Exception as exc:  # noqa: BLE001 - fall back to the scalar path
+        except NUMERICAL_FAILURES as exc:  # fall back to the scalar path
             diagnostics.note("dataset.campaign_build_fail", exc)
             campaign_rows = {}
 

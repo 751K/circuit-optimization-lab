@@ -19,13 +19,11 @@ The current solver stack covers:
 - Noise analysis, including flicker noise and thermal noise.
 - Transient response simulation.
 - Periodic steady-state (PSS) shooting for periodic transient orbits.
-- PSS-assisted PAC (periodic AC) solved by default on the engine's own
-  discretization of the orbit (exact discrete time domain), with the resampled
-  analytic-adjoint harmonic balance, uniform-grid time-domain Floquet shooting
-  and finite-difference shooting kept as comparison paths.
-- Periodic PNoise, by default the adjoint of that same discrete operator with
-  each noise source evaluated per step; harmonic-balance and uniform-grid
-  time-domain Floquet-adjoint comparison paths; cyclostationary noise folding.
+- PSS-assisted PAC (periodic AC), solved on the engine's own discretization
+  of the orbit (exact discrete time domain): no resampling, no sideband
+  truncation.
+- Periodic PNoise: the adjoint of that same discrete operator with each noise
+  source evaluated per step, then cyclostationary noise folding.
 - Process-corner and per-device mismatch perturbations.
 - Cadence/Spectre-oriented validation for operating point, AC, noise, transient,
   PSS, PAC, and PNoise behavior.
@@ -34,9 +32,10 @@ The implementation is intentionally small and self-contained. Its modules includ
 `__init__.py`, the CLI entry `__main__.py`,
 calibration/PSF/Cadence-netlist helpers, shared diagnostics/profiling
 modules, the main solver stack, an ML-surrogate layer (dataset builder, surrogate
-training, screen-and-verify optimizer), three silicon PDKs — SKY130 (via bundled
-resolved cards and native Berkeley BSIM4.5), FreePDK45 (via a flat-card loader and native Berkeley
-BSIM4.5), and TSMC28HPC+ (via the internal HSPICE parser and the same native backend) — plugged into the
+training, screen-and-verify optimizer), five silicon PDKs — SKY130 (bundled resolved
+cards), FreePDK45 (flat cards), TSMC28HPC+ and TSMC65N (HSPICE decks), and GPDK045 (Spectre deck), all
+compiled into BSIM4 cards by the Rust core (`co-spice` + `co-pdk`) and evaluated by native Berkeley
+BSIM4.5 — plugged into the
 same `TransistorModel` interface as the original AT4000TG OTFT model, and an
 optional local HTTP service layer (`circuitopt/service/`) over the whole stack.
 
@@ -45,9 +44,8 @@ optional local HTTP service layer (`circuitopt/service/`) over the whole stack.
 ```text
 circuitopt/
   analysis/            Analyses on the native device engine (DC/AC/noise/transient/periodic, dispatch).
-    ac_mna.py          MNA stamping primitives.
     ac_solver.py       Pure AC small-signal solver: DC operating point + AC response (ac_solve).
-    adaptive_config.py Shared adaptive-step configuration types and helpers.
+    adaptive_config.py Shared adaptive-step configuration types.
     analysis_dispatch.py JSON analysis-configuration dispatch entry point.
     analysis_options.py Central solver-option registry for JSON dispatch.
     chopper.py         Ideal and PMOS-switch differential chopper analyses.
@@ -61,7 +59,7 @@ circuitopt/
     parasitic_sensitivity.py Per-node parasitic-cap sensitivities and pre-layout error band.
     periodic_discrete.py PAC/PNoise on the engine's own discretization of the orbit
                         (orchestration; numerics in the Rust core's `co_core::periodic_orbit`).
-    pnoise_solver.py   Generic PNoise solver (discrete adjoint; HB + TD adjoint).
+    pnoise_solver.py   Generic PNoise solver (discrete orbit adjoint + noise fold).
     pole_zero.py       Poles/zeros, node attribution and phase-margin budget of an AC result.
     pss_solver.py      Transient-shooting periodic steady-state solver.
     startup.py         Power-up check: ramp a supply from the all-off state, compare with the DC point.
@@ -109,8 +107,15 @@ circuitopt/
   psf.py               PSFASCII parser for Spectre reference data.
   calibration.py       Local-vs-Cadence calibration comparison helpers.
   cadence_netlist.py   Spectre netlist generation helpers for validation runs.
-  pdk/freepdk45/       Flat-card loader and native FreePDK45 nmos/pmos adapter.
-  pdk/sky130/          Bundled resolved-card loader and native SKY130 nmos/pmos adapter.
+  pdk/                 Silicon PDK registration over the compiled PDK core (card building is in Rust).
+    native_device.py   NativeBsim4Fet: the one device wrapper every PDK subclasses (card request → BSIM4 cards → native eval).
+    compiled.py        Path resolution, the shared circuitopt_core.CompiledPdk per PDK, per-PDK error re-raise.
+    errors.py          Per-PDK model error classes (all ValueError subclasses).
+    freepdk45/ sky130/ tsmc28/ tsmc65/ gpdk045/
+                       Per-PDK constants/normalizers (__init__) + device.py family subclass and registration;
+                       gpdk045/passive_expansion.py shapes the resistor/MIM-capacitor expansion.
+  spice/               Spectre circuit-netlist import (spectre_import.py) on the core's netlist reader;
+                       all SPICE/Spectre parsing and expression evaluation is in co-spice.
   compact_models/bsim4/ Native Berkeley BSIM4 host, ABI, and the ctypes bridge into the compiled Rust core.
   oracle/              Independent ngspice reference oracles + engine cross-check (not on the production path).
     __init__.py        Package docstring only; nothing in the production analysis path imports oracle/.
@@ -124,12 +129,6 @@ circuitopt/
     ngspice_ac.py      Full-circuit .ac / .noise / .op / loop-gain ngspice oracles.
     ngspice_transient.py Full-circuit .tran ngspice oracle (also the `*_ngspice` transient backend).
     engine_crosscheck.py Two-engine cross-check (native vs ngspice) + `ensure_oracle_registered`.
-  freepdk45_model.py, sky130_model.py, tsmc28_model.py, ngspice_*.py, engine_crosscheck.py
-                       Deprecated one-version shims: alias circuitopt.oracle.<name> and warn on import.
-  ac_solver.py, topology.py, corners.py, sar.py, ... (every module moved
-                       into analysis/ circuit/ campaign/ adc/)
-                       Deprecated one-version shims at the pre-subpackage paths: each aliases
-                       circuitopt.<pkg>.<name> and warns on import.
   service/             Optional local FastAPI HTTP service layer (the `serve` extra) — see below.
     __init__.py        Re-exports CLI glue only; never imports fastapi (import circuitopt stays fastapi-free).
     app.py             create_app() — /api/v1 routes (health/capabilities/validate/solve/jobs/*); thin adapter, no numerics.
@@ -169,7 +168,7 @@ flowchart TB
     direction LR
     D1["circuit_loader"]
     D2["device_factory"]
-    D3["pdk/* · compact_models/bsim4<br/>spice/*"]
+    D3["pdk/* · compact_models/bsim4<br/>spice/spectre_import"]
   end
 
   subgraph SOLV["L2–L4 — solvers"]
@@ -240,7 +239,6 @@ circuit/topology.py    <- no internal dependency
 circuit/compiled_topology.py <- no internal dependency; consumes Topology-like objects at runtime
 circuit/device_model.py <- no internal dependency (abc, dataclasses only)
 circuit/device_batch.py <- circuit/_device_batch
-analysis/ac_mna.py     <- no internal dependency
 run_contract.py        <- no internal dependency (analysis/dc_measurements imported lazily)
 analysis/analysis_options.py <- no internal dependency (registry)
 analysis/adaptive_config.py <- no internal dependency (dataclass only)
@@ -260,9 +258,7 @@ _parallel.py           <- no internal dependency
 analysis/_rust_lti.py  <- no internal dependency (serialization bridge)
 analysis/_rust_transient.py <- no internal dependency (serialization bridge)
 analysis/_rust_periodic.py <- no internal dependency (serialization bridge)
-spice/parser.py        <- no internal dependency
-spice/expressions.py   <- no internal dependency
-spice/elaborator.py    <- spice/parser, spice/expressions
+spice/spectre_import.py <- no internal dependency (circuitopt_core netlist reader)
 circuit/circuit_loader.py <- circuit/topology, circuit/device_model
 circuit/device_factory.py <- circuit/device_model, run_contract (leaf device layer; no solver/workflow imports)
 analysis/dc_measurements.py <- run_contract
@@ -270,12 +266,14 @@ circuit/pmos_tft_model.py <- circuit/device_model (equations in circuitopt_core.
 cadence_netlist.py     <- circuit/topology
 campaign/_campaign_sweep.py <- _engine
 compact_models/bsim4/abi.py         <- no internal dependency
-compact_models/bsim4/card_cache.py  <- no internal dependency
 compact_models/bsim4/native.py      <- compact_models/bsim4/abi
 compact_models/bsim4/rust_transient.py <- analysis/_rust_transient, circuit/compiled_topology, bsim4/native
 compact_models/bsim4/transient.py   <- analysis/adaptive_config, circuit/compiled_topology, circuit/device_factory
-pdk/<name>/library.py  <- compact_models/bsim4, spice, toolchain
-pdk/<name>/device.py   <- compact_models/bsim4, circuit/device_model, pdk/<name>/library
+pdk/errors.py          <- no internal dependency
+pdk/compiled.py        <- pdk/errors, toolchain (circuitopt_core.CompiledPdk)
+pdk/native_device.py   <- pdk/compiled, compact_models/bsim4, circuit/device_model
+pdk/<name>/device.py   <- pdk/native_device, pdk/compiled, compact_models/bsim4, circuit/device_model
+pdk/gpdk045/passive_expansion.py <- pdk/compiled, pdk/errors
 oracle/sky130_model.py      <- pdk/sky130, toolchain
 oracle/freepdk45_model.py   <- pdk/freepdk45, circuit/device_model, oracle/ngspice_device
 oracle/tsmc28_model.py      <- circuit/device_model, oracle/ngspice_device, oracle/ngspice_process, toolchain
@@ -291,9 +289,9 @@ analysis/noise_solver.py <- analysis/ac_solver, circuit/compiled_topology, circu
 analysis/transient_solver.py <- analysis/ac_solver, analysis/adaptive_config, circuit/compiled_topology, circuit/device_factory, circuit/topology, analysis/transient_profile
 analysis/transient_noise.py <- diagnostics, circuit/device_factory, analysis/noise_solver, circuit/topology
 analysis/ltv_noise.py  <- no internal dependency (circuitopt_core.ltv_*)
-analysis/pss_solver.py <- analysis/ac_mna, analysis/ac_solver, analysis/adaptive_config, circuit/device_factory, circuit/topology, analysis/transient_solver
-analysis/pac_solver.py <- analysis/ac_mna, analysis/ac_solver, circuit/device_factory, circuit/topology, analysis/transient_solver
-analysis/pnoise_solver.py <- circuit/_device_batch, analysis/ac_mna, circuit/device_factory, analysis/noise_solver, analysis/pac_solver, run_contract
+analysis/pss_solver.py <- analysis/ac_solver, analysis/adaptive_config, circuit/device_factory, circuit/topology, analysis/transient_solver
+analysis/pac_solver.py <- analysis/ac_solver, circuit/device_factory, circuit/topology, analysis/transient_solver
+analysis/pnoise_solver.py <- circuit/_device_batch, circuit/device_factory, analysis/noise_solver, analysis/pac_solver, run_contract
 analysis/analysis_dispatch.py <- analysis/ac_solver, analysis/noise_solver, analysis/transient_solver, analysis/pss_solver, analysis/pac_solver,
                           analysis/pnoise_solver, circuit/circuit_loader, analysis/analysis_options, analysis/adaptive_config, run_contract
 calibration.py         <- analysis/ac_solver, analysis/adaptive_config, analysis/noise_solver
@@ -502,12 +500,6 @@ Builds a runtime plan from a declarative `Topology` and a bias/input context. It
 
 This keeps AC, noise, and transient on the same indexing/stamping convention while preserving the ability to swap in a different JSON-defined circuit.
 
-It also hosts the small marshalling helpers `term_arrays()` (splits `(kind, ref_or_value)` terminal
-tokens into parallel `kind`/`ref`/`value` int/float arrays) and `index_array()` (packs optional
-integer indices into an int64 array, `None` → `-1`). The generic and native-BSIM
-transient marshals build the same stamp-ready arrays from these, so the
-helpers live with the topology tokens they share instead of being duplicated per backend.
-
 ### `circuit/circuit_loader.py`
 
 Loads JSON circuit descriptions and returns a `CircuitSpec` containing:
@@ -563,15 +555,6 @@ thermal, total)` struct is width 3; a resistor's `(rn, total)` struct is width
 contribution and check `.shape[1]` before slicing a specific field — never
 assume width 3.
 
-### `analysis/ac_mna.py`
-
-Provides the low-level MNA stamping primitives used by the small-signal solvers:
-
-- Admittance stamping.
-- VCCS, VCVS, CCCS, and CCVS stamping.
-- Ideal voltage source stamping (bordered MNA).
-- MOS small-signal stamping.
-
 ### `analysis/ac_solver.py`
 
 Solves the DC operating point and AC response:
@@ -595,11 +578,16 @@ Solves the DC operating point and AC response:
   engine at the solved state (`device_small_signal`): an 8x8 block over its
   terminals and internal unknowns, which follow the circuit's own in the LTI
   system (labels `<device>:<node>`). Source power uses the same evaluation's
-  terminal currents, gate leakage included. `lti::System` finds, at assembly,
-  the unknowns whose rows and columns only one dense device touches and
-  eliminates them per frequency (Schur complement, then back-substitution), so
-  the dense complex LU runs on the circuit's own unknowns; the transform is
-  exact and the returned vector still holds every unknown.
+  terminal currents, gate leakage included. `lti::System` only assembles and
+  sweeps: every frequency is solved by the shared `linalg::LinearSystem` (the
+  same type the Newton solves use) over complex scalars. Below 256 unknowns
+  (`SPARSE_THRESHOLD`) that is the dense solve with each device's private
+  unknowns condensed out and the answer checked against the componentwise
+  backward error; from 256 up it is the sparse LU, whose pattern and
+  minimum-degree ordering are found once per assembly. The noise adjoint
+  solves the transposed system from the same matrix's factors, so it pivots
+  exactly as the forward solve does. A circuit with no transistors finds its
+  DC point in the engine too (the device problem with no devices).
 - Returns gain, bandwidth, node operating point, and extracted small-signal
   parameters (`ss` is reporting only; it no longer drives the AC system). For
   an engine device `ss` and `operating_regions` come from that same engine
@@ -704,33 +692,25 @@ Computes gain, bandwidth, and baseband noise for chopper variants around the AFE
   `circuitopt.analysis.pac_solver.pac_solve(...)` and, like it, defaults to the exact
   discrete path (`method="pss_discrete_orbit"`, see `analysis/periodic_discrete.py`):
   PAC on the engine's own steps and integration rows of the orbit, so each
-  OTFT keeps its internal `d1 s1 gate1` nodes and `ddt` unknowns. With
-  `discrete=False` it takes the resampled paths: the uniform-grid time-domain
-  Floquet PAC (`time_domain=True`, `method="pss_time_domain"`), the
-  analytic-adjoint HB (`time_domain=False`), or `analytic=False` for the
-  original finite-difference shooting path. Static PSS orbits automatically
-  reduce to ordinary `ac_solve`, avoiding PAC transient runs.
+  OTFT keeps its internal `d1 s1 gate1` nodes and `ddt` unknowns. Static PSS
+  orbits automatically reduce to ordinary `ac_solve`.
 - `pmos_chopper_pnoise(...)` is a compatibility wrapper over the generic
   `circuitopt.analysis.pnoise_solver.pnoise_solve(...)` and defaults to the exact
-  discrete adjoint (`method="pss_discrete_orbit_adjoint"`). With
-  `discrete=False` it takes the uniform-grid time-domain Floquet adjoint
-  (`time_domain=True`) or the harmonic-balance path (`time_domain=False`):
-  sample periodic small-signal G(t)/C(t), FFT to Fourier coefficients,
-  assemble `Y[kr,kc] = G_{kr-kc} + jω·C_{kr-kc}`, solve one adjoint system per
-  baseband frequency, and fold noise to the baseband output. Unlike
-  `pmos_chopper_lptv_analysis`, no path needs a Cadence calibration factor.
+  discrete adjoint (`method="pss_discrete_orbit_adjoint"`): the transpose of
+  the PAC operator, with every noise source evaluated at each step and folded
+  to the baseband output. Unlike `pmos_chopper_lptv_analysis`, it needs no
+  Cadence calibration factor.
 
 The PMOS-switch sideband path was initially validated with
 `pmos_chopper_lptv_analysis` paired with Cadence calibration constants. The
 native `pmos_chopper_pac` and `pmos_chopper_pnoise` now replace those
 calibration-dependent paths with first-principles periodic small-signal and
 noise solves. The finite-edge transient path has been checked against Spectre
-`tran`. For the D3 `chop_tb_d3` slow-corner PSS/PAC/PNoise reference, native
-default time-domain PAC is about +0.03%, and native TD PNoise IRN is about
-+0.02%. The old HB-K32 PNoise IRN errors across slow/typical/fast were
-+1.81% / +1.05% / +0.66%; the TD-adjoint errors are +0.02% / -0.00% / +0.57%.
-This closes the earlier false comfort from sideband truncation while remaining
-first-principles.
+`tran`. Against the three-corner Spectre chopper calibration the periodic path
+lands within 0.1% on gain and 0.7% on IRN (see `calibration/README.md`). The
+resampled methods it replaced (harmonic balance truncated at K sidebands, the
+uniform-grid Floquet adjoint, finite-difference shooting) were removed: they
+could only approach this result as their own grid or sideband count grew.
 
 ### `analysis/pss_solver.py`
 
@@ -782,11 +762,12 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 
 - `pac_solve(sizes, bias, freqs, pss_result=..., input_drive=...)`
 - Circuit-generic: it only requires the PSS result to carry `topology`, `t`,
-  `nodes`, `x0`, `x_end`, `output`, and periodic input-waveform metadata.
+  `nodes`, `x0`, and its periodic input waveforms (`inputs`).
 - `input_drive` maps small-signal complex amplitudes to transient input keys,
   e.g. `{"vip": 0.5, "vin": -0.5}` for differential input or `{"vin": 1.0}`
-  for single-ended input.
-- **Exact discrete PAC (default, `discrete=True`; `analysis/periodic_discrete.py`).**
+  for single-ended input. Every key must be one of the orbit's input
+  waveforms (`ValueError` otherwise).
+- **Exact discrete PAC (`analysis/periodic_discrete.py`).**
   One period is re-run from the PSS `x0` on the orbit's own grid with
   `linearize` on, and PAC is solved on exactly the operator the transient
   integrated: every accepted step `k` (including `max_step` refinement) keeps
@@ -802,7 +783,7 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   bound as `circuitopt_core.DiscreteOrbitOperator`; `periodic_discrete.py` only
   re-runs the period, caches, and maps drives/outputs). Every step is factored
   once, frequency-independently and in parallel across steps, through the
-  engine's own `mna::DenseSystem`: the device-private unknowns are condensed
+  engine's own `linalg::LinearSystem`: the device-private unknowns are condensed
   (groups found from the record's pattern by `PrivateGroup::from_pattern`, any
   family), every column of a step is solved as one block and checked against
   the componentwise backward error `1e-13` (one refinement step), and a step
@@ -810,51 +791,19 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   and the monodromy run on the `r` charge-carrying rows only
   (`pac_discrete_charge_rows`), and frequencies run in parallel. The record and
   the operator (~70 MB for the 4570-step chopper record) are cached on
-  `pss_result` and shared with PNoise. A drive that is not an orbit waveform,
-  an engine without a record (ngspice) or an overflowing orbit falls back to
-  the resampled paths below. `discrete=False` selects them explicitly.
-- **Resampled orbit small signal** (`_engine_orbit_linearization`, the
-  `discrete=False` paths): the same record, and
-  sample `m` of the uniform period grid is the record's exact average over its
-  cell `[t_m - h/2, t_m + h/2]`. A different grid would move a `C(V)*ddt(V)`
-  orbit, whose edge charge depends on the steps taken, and a point sample would
-  alias the `ddt` unknowns' spikes at clock edges. Because the OTFT's
-  `C(V)*ddt(V)` is carried by explicit `ddt` unknowns, `C` is the derivative of
-  the integrated charge and the HB conversion is the charge (`d/dt(C x)`) form
-  for every family. The state is the nodes plus every device's internal
-  unknowns (`pac_device_internal_states`); branch currents are bordered.
-- Paths, tried in order:
-  1. **LTI fast path** — static PSS orbits reduce to ordinary `ac_solve`.
-  1a. **Exact discrete PAC** (`discrete=True`, default) — above.
-  2. **Time-domain Floquet PAC** (`discrete=False, time_domain=True`) — samples
-     periodic G(t)/C(t) and input coupling on a uniform orbit grid, builds the
-     frequency-independent monodromy once, then solves
-     `(exp(jωT)I - Ψ)x0 = g` per frequency. Only the states with a nonzero
-     column of `C` (the ones that carry charge) feed one step into the next, so
-     the recurrences, the monodromy and the boundary solve run on those
-     (`pac_td_dynamic_states`) and each full state is rebuilt with one product. This avoids HB sideband truncation
-     and the large `(2K+1)n` conversion matrix. Bordered or vsource-driven cases
-     return `None` and continue to the next path. BE/BDF2 on the uniform
-     grid is first order in `td_n_period_samples`: on the chopper it converges
-     to the discrete result as the grid is refined (the gap halves per doubling).
-  3. **Analytic-adjoint** (`discrete=False`, `analytic=True`) — samples periodic G(t)/C(t)
-     and input-coupling columns G_in(t)/C_in(t) on the PSS orbit, FFTs to
-     harmonic coefficients G_k/C_k, builds the harmonic-balance conversion
-     matrix Y_HB(f), and reads sideband-0 gain from a single adjoint linear
-     solve per frequency. Cost is O(1) per frequency with zero extra transient
-     runs. Controlled by `n_period_samples` (time resolution) and `max_sideband`
-     (sideband count).
-  4. **Finite-difference shooting** (`analytic=False`) — finite-differences the
-     state transition matrix Φ and the complex input forcing around the PSS
-     orbit, then solves `(Φ-γI)dx0=-b`. Costs `n_state+2` transient runs per
-     frequency. Cached on `pss_result` for repeated PAC/PNoise calls.
-- Results include counters such as `pac_period_runs`, `pac_state_cache_hit`,
-  `pac_input_cache_hits`, `pac_td_setup_time_s`, `pac_discrete_steps`, and
-  `method` (`"pss_discrete_orbit"`, `"pss_time_domain"`,
-  `"pss_analytic_adjoint"`, or `"pss_fd_shooting"`).
-  PAC condition diagnostics are off by default and are enabled only by
-  `profile=True`, `debug=True`, or explicit `compute_condition=True`; the
-  diagnostic does an SVD per frequency and does not affect gain/BW/noise.
+  `pss_result` and shared with PNoise (`cache_linearization=False` keeps
+  neither). The state is the nodes plus every device's internal unknowns
+  (`pac_device_internal_states`); branch currents are bordered.
+- Paths: a static PSS orbit reduces exactly to ordinary `ac_solve`
+  (`method="lti_ac_fast_path"`, `lti_fast_path=False` skips it); every other
+  orbit takes the discrete operator (`method="pss_discrete_orbit"`). There is
+  no other method and nothing to fall back to: an orbit whose re-run does not
+  converge, whose operator cannot be built (fewer than two steps, a singular
+  or overflowing step), or whose response is non-finite raises
+  `SimulationInvalid`.
+- Results include `pac_discrete_steps`, `pac_state_size`,
+  `pac_discrete_charge_rows`, `pac_device_internal_states`,
+  `pac_discrete_setup_time_s`, `pac_cache_enabled` and `method`.
 
 ### `analysis/pnoise_solver.py`
 
@@ -863,9 +812,9 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   sampled along the PSS orbit; resistor thermal noise is folded as a stationary
   source.
 - Static PSS orbits use the same LTI `noise_analysis` path as normal noise
-  analysis. True LPTV runs cache sampled `G(t)/C(t)`, HB blocks, and
-  identical-frequency adjoint solves on `pss_result` where the HB path is used.
-- **Exact discrete adjoint (default, `discrete=True`).** The adjoint is the
+  analysis. True LPTV runs share the orbit record and factored operator with
+  PAC and cache the per-step noise-source harmonics on `pss_result`.
+- **Exact discrete adjoint.** The adjoint is the
   exact transpose of the discrete PAC operator (`analysis/periodic_discrete.py`,
   numerics in `co_core::periodic_orbit`): one backward recurrence over the
   orbit's steps per frequency (frequencies in parallel), on the
@@ -881,41 +830,22 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   quadrature runs in the Rust operator (`DiscreteOrbitOperator.harmonics`); a
   device the engine carries reads its per-step PSDs from the record in one
   vectorized read.
-  `max_sideband` is only the fold's sideband count and `n_period_samples` is
-  unused. Returns `method="pss_discrete_orbit_adjoint"`,
-  `pnoise_conversion="discrete"`, `pnoise_discrete_steps`.
-- With `discrete=False, time_domain=True`, PNoise replaces the K-truncated HB adjoint solve with
-  a sparse Floquet adjoint BVP (`pnoise_time_domain_used=True`). Its blocks are
-  stamped on their structural pattern only (explicit zeros would make SuperLU
-  fill every block densely), and the per-frequency Woodbury correction has the
-  rank of the corner's nonzero rows -- the charge-carrying states -- not `n`. This is exact in
-  the conversion sideband index; its remaining numerical error is the time-grid
-  discretization, so default-like `n_period_samples < 640` is raised to 768.
-  The returned `method` is `pss_time_domain_floquet_adjoint` on this path and
-  `pss_harmonic_balance_conversion_matrix` on the HB fallback path. Its BE
-  grid is first order in `n_period_samples`: on the chopper calibration it sits
-  0.25% below the discrete result at 768 samples and converges to it as the
-  grid is refined.
-- HB adjoint solves support `hb_solver="auto" | "dense" | "sparse" |
-  "iterative"`. The default keeps small systems on dense BLAS/LAPACK and switches
-  large, very sparse HB matrices to SciPy sparse direct solves. Forced
-  `iterative` uses block-Jacobi preconditioned GMRES, with per-harmonic diagonal
-  block LU factors, and falls back to sparse direct if convergence fails.
-- HB block assembly and scalar `freq × source × sideband²` noise folding run in
-  the compiled Rust core (`circuitopt_core`); the orbit's G/C and an OTFT's
-  channel noise come from the engine's record (see `analysis/pac_solver.py`).
-  Terminal-noise (BSIM4) devices and conductance-gated switch noise are still
-  evaluated on the interpolated orbit. `gds_noise_devices` (`4kT|gds|` in
+  `max_sideband` is only the fold's sideband count: the adjoint itself is
+  exact in the sideband index. Returns `method="pss_discrete_orbit_adjoint"`,
+  `pnoise_discrete_steps`, `pnoise_state_size`,
+  `pnoise_device_internal_states` and the timings
+  `pnoise_linearization_time_s` / `pnoise_adjoint_time_s` /
+  `pnoise_fold_time_s`. As for PAC there is no other method: an orbit the
+  operator cannot be built on raises `SimulationInvalid`.
+- The scalar `freq × source × sideband²` noise fold runs in the compiled Rust
+  core (`pnoise_rust_fold_used`); terminal-noise (BSIM4) sources carry a
+  correlated 4×4 matrix and fold in Python. `gds_noise_devices` (`4kT|gds|` in
   place of a device's own noise) gates only compact models with a terminal
   noise matrix; an engine device always contributes its own noise statements
   at its orbit state, as in Spectre (for an OTFT switch they already follow
   the channel on and off). Engine devices named there are reported in
   `pnoise_engine_noise_devices_not_gated`, the gated set in
-  `pnoise_conductance_gated_devices`. Result flags
-  `pnoise_rust_hb_used` / `pnoise_rust_fold_used` report whether the Rust fast
-  path applied to a given call. Compiled code mainly helps the matrix-fill and
-  noise-fold loops; HB linear solves are dominated by BLAS/LAPACK, SuperLU, or
-  GMRES rather than Python loop overhead.
+  `pnoise_conductance_gated_devices`.
 - If `gains` or `pac_result` are not provided, pass the same `input_drive` and
   the function will call generic `pac_solve` for input-referred noise.
 
@@ -1028,9 +958,8 @@ The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rul
   `adaptive_max_steps`, and `adaptive_h0`; internally these are normalized into
   `AdaptiveConfig` and shared by transient/PSS/chopper paths. PSS additionally
   uses `adaptive_freeze_factor` from the same config.
-  The adaptive LTE policy constants and Python helpers live in
-  `circuitopt/analysis/adaptive_config.py`; the compiled Rust core (`co-core`) keeps a
-  matching mirror, with tests checking the two implementations agree. Newton failure rejects now shrink
+  The adaptive LTE policy (error norm, step growth/shrink, minimum step) lives
+  only in the Rust core (`co_core::step_control`). Newton failure rejects now shrink
   the candidate step, while zero-error accepted steps may grow it.
 - `max_step` refines the grid; a step whose Newton fails is bracketed and
   retried inside the engine.
@@ -1351,8 +1280,8 @@ accelerates the *screening* of a large candidate pool.
   output), `pac` (baseband conversion gain + PAC-grid −3 dB corner) and `pnoise`
   (band-integrated output / input-referred periodic noise — the chopper figures of
   merit). The `pss`/`pac`/`pnoise` groups run one shared `run_analysis_suite` chain per
-  candidate, so the config's validated `analyses` solver settings (`time_domain`,
-  drive, band, shooting tolerances) apply exactly; `pac`/`pnoise` require their
+  candidate, so the config's validated `analyses` solver settings (drive, band,
+  `max_sideband`, shooting tolerances) apply exactly; `pac`/`pnoise` require their
   `analyses` blocks. **Design-axis grammar** extends beyond `DEV.W/.L/.NF`/bias:
   `<Cap>.C` / `<Res>.R` (named passive values — *structural*, rebuilds the circuit per
   candidate via `candidate_circuit()`), `periodic.frequency` (clock), and `pvt0`/`pbeta0`
@@ -1385,19 +1314,28 @@ tolerates this by design: the solver, not the surrogate, has the final word on f
 
 ### Silicon PDK and compact-model backends
 
-The three silicon PDK adapters expose BSIM4 through the same `TransistorModel`
-interface as the AT4000TG OTFT model. SKY130, FreePDK45, and TSMC28HPC+ all use
-the in-process native Berkeley BSIM4 backend for normal DC, AC, noise, transient,
+The silicon PDK adapters expose BSIM4 through the same `TransistorModel`
+interface as the AT4000TG OTFT model. SKY130, FreePDK45, TSMC28HPC+, TSMC65N and
+GPDK045 all use the in-process native Berkeley BSIM4 backend for normal DC, AC, noise, transient,
 PSS, PAC, and PNoise operation.
 
-`compact_models/bsim4/card_cache.py` provides their shared immutable-card cache.
-The bounded, thread-safe LRU keys complete PDK/model/section/bin bindings,
-geometry, NF/multiplicity, temperature, corner, mismatch, source fingerprint,
-and adapter-specific instance fields. It caches only PDK/model/instance cards,
-never mutable device objects or runtime terminal biases. Per-key single-flight
-construction preserves parallel PVT work while preventing duplicate cold-card
-elaboration; path/mtime/size fingerprints invalidate entries when a model source
-is replaced.
+Every card comes from one Rust implementation. `co-spice` parses SPICE/HSPICE
+decks and Spectre model libraries, elaborates sections/subcircuits and evaluates
+expressions; `co-pdk` turns a device request into a numeric BSIM4 card through
+one entry point, `circuitopt_core.CompiledPdk.device_card(...)`, for all five
+PDKs (plus `macro_parameters` for TSMC28 and `expand_passive` for GPDK045).
+Card parameters keep the deck's insertion order, because the vendored BSIM4
+setup is not perfectly order-neutral. On the Python side
+`pdk/native_device.py` (`NativeBsim4Fet`) is the single device wrapper: a PDK
+subclass only states its compiler, defaults, accepted keywords and error class.
+The compiled silicon campaign rebuilds candidate cards from each device's
+`card_request` through the same `device_card`, so scalar and campaign devices
+cannot diverge. `CompiledPdk` keeps an in-memory, process-local deck/program
+cache keyed on path + mtime/size; `native_device` adds a bounded LRU of built
+card pairs, served only while the card file keeps its identity. No card
+content is persisted. `tools/pdk_card_digests.py` checks the cards against
+SHA-256 digests frozen from the former Python adapters (`data/pdk_digests/`,
+local only; see `rust/crates/co-pdk/PARITY.md`).
 
 `compact_models/bsim4/native.py` separately owns a bounded pool of
 setup-complete mutable native handles. Each immutable card key may have several
@@ -1421,8 +1359,8 @@ standard bypass during Newton. This option defaults to zero, may not exceed
 `newton_vtol`, and is restored after every exclusive transient evaluation;
 scalar analyses and regenerative SAR remain on the exact path.
 
-- **`pdk/sky130/library.py` / `device.py`** — loads the bundled geometry-resolved
-  BSIM4.5 cards and registers native `sky130.nmos` / `sky130.pmos`. `extract_w`
+- **`pdk/sky130/`** — the bundled geometry-resolved BSIM4.5 cards (`cards/`,
+  read by `co-pdk`) and the native `sky130.nmos` / `sky130.pmos` registration. `extract_w`
   selects a reference-width card while the instance keeps its actual geometry.
   Missing geometries fail clearly rather than launching an external simulator.
 - **`oracle/sky130_model.py`** — compatibility exports plus the explicit
@@ -1430,7 +1368,7 @@ scalar analyses and regenerative SAR remain on the exact path.
   the bundled cards and does not call this extraction path.
 
 A **third PDK, FreePDK45**, now uses the same native Berkeley BSIM4.5 kernel as
-TSMC28HPC+. `pdk/freepdk45/library.py` parses each flat level-54 VTG card into a
+TSMC28HPC+. `co-pdk` reads each flat level-54 VTG card into a
 numeric model card; `pdk/freepdk45/device.py` exposes four-terminal current,
 conductance, charge, capacitance, and correlated noise through
 `freepdk45.nmos` / `.pmos`. The source cards declare `version=4.0`; the bundled
@@ -1482,26 +1420,25 @@ ctypes binding is the Python-facing entry point onto the same compiled library
 for op-point/AC/noise device calls. There is no separate Python numeric
 implementation in production as of v2.0.0.
 
-- **`pdk/freepdk45/library.py`** — portable card resolution, strict binding,
-  corner and polarity validation, numeric parsing, and shared immutable-card
-  caching.
+- **`pdk/freepdk45/__init__.py`** — card-path helpers and corner/polarity
+  normalizers over `co-pdk` (card resolution, strict binding and validation run
+  in Rust).
 - **`pdk/freepdk45/device.py`** — native `TransistorModel` adapter and default
   `freepdk45.*` registration.
 - **`oracle/freepdk45_model.py`** — compatibility exports and the optional historical
   `freepdk45_ngspice.*` grid aliases.
 - **`oracle/ngspice_char.py` / `oracle/ngspice_device.py` / `oracle/ngspice_transient.py`** — retained
   external regression-oracle infrastructure, not the default FreePDK45 runtime.
-  The whole ngspice reference layer lives in `circuitopt/oracle/`; the old
-  top-level `circuitopt.<name>` modules are one-version deprecation shims. Moving
+  The whole ngspice reference layer lives in `circuitopt/oracle/`. Moving
   it did not move the characterization cache: `oracle/ngspice_char.py` still
   resolves `data/pdk/<namespace>/*.npz` from the repository root, and cache keys
   contain no module path.
 
-### TSMC28HPC+ native adapter (`spice/` / `compact_models/bsim4/` / `pdk/tsmc28/`)
+### TSMC28HPC+ native adapter (`co-spice` / `co-pdk` / `compact_models/bsim4/` / `pdk/tsmc28/`)
 
-The internal HSPICE frontend resolves nested `.lib`/`.include` closures, parameters,
-expressions, subcircuits, foundry MOS macros, and geometry bins. The TSMC28 library
-layer selects the 0.9 V `nch_mac` / `pch_mac` core model for each instance and sends
+The internal HSPICE frontend (`co-spice`) resolves nested `.lib`/`.include` closures, parameters,
+expressions, subcircuits, foundry MOS macros, and geometry bins. The TSMC28 compiler
+(`co-pdk`) selects the 0.9 V `nch_mac` / `pch_mac` core model for each instance and sends
 the expanded model and instance parameters to the native Berkeley BSIM4.5 backend.
 
 The native device exposes four-terminal currents, charges, conductance, capacitance,
@@ -1668,13 +1605,12 @@ v2.0.0 `CIRCUIT_ENGINE` accepts only `rust`; there is no other engine left to
 compare against (see `docs/environment_performance.md` for the retired v1.x
 numba-vs-interpreted baselines).
 
-The old UI chopper full-flow bottleneck was the portable HB PAC frequency solve:
-explicit `PSS+PAC(HB)+PNoise` (`time_domain=False`) takes about 25.6 s for
-61 frequency points (PSS≈0.35 s, PAC≈24.7 s, PNoise≈0.55 s) and about 48.9 s for
-121 points (PSS≈0.44 s, PAC≈47.6 s, PNoise≈0.93 s). The default chopper
-time-domain PAC path linearizes the engine's orbit record (every OTFT internal
-unknown included); it takes about 1.6 s for 61 points on the same PSS orbit. A non-chopper AFE `DC+AC+Noise` 121-point run
-is about 1.8 ms when noise reuses the AC result.
+On the UI chopper orbit (61 frequency points) the periodic chain costs about
+0.23 s of PSS shooting, then PAC about 3 ms and PNoise about 8 ms once the
+orbit operator is factored (the first PAC or PNoise on an orbit pays one
+period re-run for the record, about 0.2 s). The harmonic-balance PAC it
+replaced took 24.7 s for the same 61 points. A non-chopper AFE `DC+AC+Noise`
+121-point run is about 1.8 ms when noise reuses the AC result.
 
 ## Calibration Status
 
@@ -1695,16 +1631,15 @@ The current solver stack was calibrated against Cadence Spectre 24.1 for the AT4
   `21.369 dB`, bandwidth `738.6 Hz` vs `721.9 Hz`, and IRN `12.592 uVrms` vs
   `12.591 uVrms`.
 - Native `pmos_chopper_pac` and `pmos_chopper_pnoise` (first-principles,
-  no calibration constants) match the D3 `chop_tb_d3` slow-corner Spectre
-  PSS/PAC/PNoise reference at `f_chop=200 Hz`: default time-domain PAC is about
-  +0.03%, and TD-adjoint PNoise IRN is about +0.02%. Across slow/typical/fast,
-  the old HB-K32 IRN errors were +1.81% / +1.05% / +0.66%; TD PNoise gives
-  +0.02% / -0.00% / +0.57%.
+  no calibration constants) match the three-corner Spectre PSS/PAC/PNoise
+  chopper calibration at `f_chop=225 Hz`: gain within 0.1% and IRN within
+  0.7% on fast, slow and typical.
 - SC-LPF calibration uses adaptive Gear2 only for stabilization, then completes
-  shooting and returns the PAC/PNoise orbit on a deterministic 3201-point base
-  grid augmented with every clock edge, with PNoise resampling at 512 samples /
-  `max_sideband=20`. Against the archived Spectre reference, PAC gain, bandwidth,
-  and integrated output noise are within `-0.34%`, `+1.07%`, and `+0.11%`.
+  shooting and returns the PAC/PNoise orbit on a deterministic 12801-point base
+  grid augmented with every clock edge; PAC and PNoise run on those steps, with
+  `max_sideband=20` for the noise fold. Against the archived Spectre reference,
+  PAC gain, bandwidth, and integrated output noise are within `+0.02%`,
+  `+0.06%`, and `+1.21%`.
 - Final locked design around 22.9 dB gain, 549 Hz bandwidth, and 37 uVrms
   input-referred noise.
 

@@ -11,10 +11,10 @@ import os
 
 import pytest
 
+from circuitopt.pdk import compiled as _compiled
 from circuitopt.pdk.tsmc65 import (
     TSMC65_VOLTAGES,
     Tsmc65ModelError,
-    load_tsmc65_core_library,
     normalize_model,
     supported_models,
 )
@@ -85,12 +85,16 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _core_card(polarity, **kwargs) -> dict:
+    pdk = _compiled.compiled_pdk("tsmc65", voltage="2.5V")
+    return _compiled.call(Tsmc65ModelError, pdk.device_card, polarity,
+                          voltage="2.5V", **kwargs)
+
+
 def _vth0(model, polarity, *, length_um=0.06):
-    card = load_tsmc65_core_library(voltage="2.5V").core_card(
-        polarity, model=model, width_um=1.0, length_um=length_um,
-        corner="tt", temperature_c=27,
-    )
-    return card, card.model_parameters["vth0"]
+    card = _core_card(polarity, model=model, width_um=1.0, length_um=length_um,
+                      corner="tt", temperature_c=27)
+    return card, card["model_parameters"]["vth0"]
 
 
 def test_hvt_and_lvt_are_distinct_devices_not_the_standard_one():
@@ -112,17 +116,17 @@ def test_pmos_flavours_order_by_magnitude_of_threshold():
 
 def test_the_selected_bin_belongs_to_the_requested_flavour():
     card, _ = _vth0("nch_hvt", "nmos")
-    assert card.macro_name == "nch_hvt_mac"
-    assert card.bin_name.startswith("nch_hvt.")
-    assert card.model_parameters["level"] == 54
-    assert card.model_parameters["version"] == pytest.approx(4.5)
+    assert card["macro_name"] == "nch_hvt_mac"
+    assert card["bin_name"].startswith("nch_hvt.")
+    assert card["model_parameters"]["level"] == 54
+    assert card["model_parameters"]["version"] == pytest.approx(4.5)
 
 
 def test_the_bare_name_and_the_mac_name_produce_the_same_card():
     bare, bare_vth = _vth0("nch_hvt", "nmos")
     macro, macro_vth = _vth0("nch_hvt_mac", "nmos")
     assert bare_vth == macro_vth
-    assert bare.bin_name == macro.bin_name
+    assert bare["bin_name"] == macro["bin_name"]
 
 
 def test_an_io_flavour_needs_its_own_geometry_and_says_so_when_it_does_not_fit():
@@ -130,26 +134,20 @@ def test_an_io_flavour_needs_its_own_geometry_and_says_so_when_it_does_not_fit()
     with pytest.raises(Tsmc65ModelError, match="selects 0 bins"):
         _vth0("nch_25", "nmos")
     card, vth = _vth0("nch_25", "nmos", length_um=0.28)
-    assert card.bin_name.startswith("nch_25.")
+    assert card["bin_name"].startswith("nch_25.")
     assert vth > 0.5
 
 
 def test_a_model_of_the_wrong_polarity_is_refused():
     with pytest.raises(Tsmc65ModelError, match="conflicts with polarity"):
-        load_tsmc65_core_library(voltage="2.5V").core_card(
-            "nmos", model="pch_hvt", width_um=1.0, length_um=0.06,
-            corner="tt", temperature_c=27,
-        )
+        _core_card("nmos", model="pch_hvt", width_um=1.0, length_um=0.06,
+                   corner="tt", temperature_c=27)
 
 
-def test_flavour_programs_are_cached_per_flavour_not_shared():
-    library = load_tsmc65_core_library(voltage="2.5V")
-    standard = library.core_card(
-        "nmos", model="nmos", width_um=1.0, length_um=0.06,
-        corner="tt", temperature_c=27)
-    hvt = library.core_card(
-        "nmos", model="nch_hvt", width_um=1.0, length_um=0.06,
-        corner="tt", temperature_c=27)
-    # Same library object, same geometry, genuinely different cards.
-    assert standard.model_parameters["vth0"] != hvt.model_parameters["vth0"]
-    assert standard.macro_name != hvt.macro_name
+def test_device_binding_model_selects_the_flavour():
+    from circuitopt.pdk.tsmc65 import Tsmc65NativeNfet
+
+    standard = Tsmc65NativeNfet(W=1.0, L=0.06)
+    hvt = Tsmc65NativeNfet(W=1.0, L=0.06, _binding_model="nch_hvt")
+    assert hvt.card.macro_name == "nch_hvt_mac"
+    assert hvt.model_card.parameters["vth0"] > standard.model_card.parameters["vth0"]

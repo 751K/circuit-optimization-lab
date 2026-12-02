@@ -1,16 +1,17 @@
 //! Pratt parser and the compiled-expression cache.
 //!
-//! A direct port of the Python `_Parser` (operator binding powers, the
+//! Ported from the former Python `_Parser` (operator binding powers, the
 //! right-associative power operator, the right-associative ternary, and prefix
 //! parsing of unary operators / parentheses / calls). [`compile_expression`]
 //! mirrors the reference's `@lru_cache` with a thread-safe global AST cache.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::ast::{BinaryOp, Expr, UnaryOp};
 use crate::error::{SpiceError, SpiceResult};
 use crate::lexer::{Token, TokenKind, spice_number_value, tokenize};
+use crate::pystr::py_repr;
 
 /// `_BINDING_POWER`: infix precedence. `None` means "not an infix operator",
 /// which stops the binary loop.
@@ -87,10 +88,10 @@ impl<'a> Parser<'a> {
             Ok(())
         } else {
             Err(SpiceError::expression(format!(
-                "expected {:?} at offset {} in {:?}",
-                text,
+                "expected {} at offset {} in {}",
+                py_repr(text),
                 self.current().offset,
-                self.source
+                py_repr(self.source)
             )))
         }
     }
@@ -99,10 +100,10 @@ impl<'a> Parser<'a> {
         let expression = self.parse_conditional()?;
         if self.current().kind != TokenKind::Eof {
             return Err(SpiceError::expression(format!(
-                "unexpected token {:?} at offset {} in {:?}",
-                self.current().text,
+                "unexpected token {} at offset {} in {}",
+                py_repr(&self.current().text),
                 self.current().offset,
-                self.source
+                py_repr(self.source)
             )));
         }
         Ok(expression)
@@ -187,9 +188,9 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Call { name, arguments })
             }
             _ => Err(SpiceError::expression(format!(
-                "expected expression at offset {} in {:?}",
+                "expected expression at offset {} in {}",
                 self.current().offset,
-                self.source
+                py_repr(self.source)
             ))),
         }
     }
@@ -223,9 +224,84 @@ pub fn compile_expression(expression: &str) -> SpiceResult<Arc<Expr>> {
         .clone())
 }
 
+/// `_PURE_BUILTINS`: deterministic builtins whose calls stay transparent.
+const PURE_BUILTINS: &[&str] = &[
+    "abs", "sqrt", "exp", "tanh", "log", "log10", "int", "sgn", "max", "min", "selmin", "pow",
+    "pwr", "agauss",
+];
+
+/// Port of `expression_symbols`: the lower-cased free symbols of an
+/// expression, or `None` when it is opaque.
+///
+/// An expression calling anything but a deterministic builtin is opaque: a
+/// user-defined function body may read symbols this walk cannot see. Callers
+/// use the result for dependency analysis (e.g. which model parameters do not
+/// depend on instance geometry). A parse failure raises like
+/// `compile_expression`.
+pub fn expression_symbols(expression: &str) -> SpiceResult<Option<BTreeSet<String>>> {
+    let tree = compile_expression(expression)?;
+    let mut found = BTreeSet::new();
+    let mut stack: Vec<&Expr> = vec![&tree];
+    while let Some(node) = stack.pop() {
+        match node {
+            Expr::Number(_) => {}
+            Expr::Name(name) => {
+                found.insert(name.to_lowercase());
+            }
+            Expr::Unary { operand, .. } => stack.push(operand),
+            Expr::Binary { left, right, .. } => {
+                stack.push(left);
+                stack.push(right);
+            }
+            Expr::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                stack.push(condition);
+                stack.push(when_true);
+                stack.push(when_false);
+            }
+            Expr::Call { name, arguments } => {
+                if !PURE_BUILTINS.contains(&name.to_lowercase().as_str()) {
+                    return Ok(None);
+                }
+                stack.extend(arguments.iter());
+            }
+        }
+    }
+    Ok(Some(found))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn symbols(expr: &str) -> Option<Vec<String>> {
+        expression_symbols(expr)
+            .unwrap()
+            .map(|set| set.into_iter().collect())
+    }
+
+    #[test]
+    fn expression_symbols_walks_pure_calls_only() {
+        assert_eq!(
+            symbols("A*max(B, c?D:e) + -F**2"),
+            Some(
+                vec!["a", "b", "c", "d", "e", "f"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        assert_eq!(symbols("1.5k + 2"), Some(Vec::new()));
+        assert_eq!(symbols("x + myfunc(y)"), None);
+        assert_eq!(
+            symbols("'Agauss(0, 1, 3) * w'"),
+            Some(vec!["w".to_string()])
+        );
+        assert!(expression_symbols("1 +").is_err());
+    }
 
     fn parse(expr: &str) -> Expr {
         (*compile_expression(expr).unwrap()).clone()

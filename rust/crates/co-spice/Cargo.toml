@@ -1,17 +1,19 @@
-# co-spice — HSPICE parameter expression engine.
+# co-spice — CircuitOpt's SPICE/Spectre front end.
 #
-# A 1:1 Rust port of `circuitopt/spice/expressions.py` (the frozen Python
-# reference): SPICE-number lexer, Pratt parser, immutable AST, deterministic
-# evaluator, and a case-insensitive lazy parameter scope with user-defined
-# functions. Pure std + libm (the `f64` intrinsic methods) — no third-party
-# dependencies, no fast-math, source operation order preserved so results match
-# the Python reference bit-for-bit (or within rel <= 1e-14 for libm `pow`).
+# The HSPICE expression engine (SPICE-number lexer, Pratt parser, immutable AST,
+# deterministic evaluator, case-insensitive lazy parameter scope with
+# user-defined functions), the HSPICE model-library deck parser and elaborator,
+# and the Spectre model-library and netlist readers. This is the only
+# implementation; it was ported from the former Python modules with their
+# operation order and messages kept, and is guarded by the frozen digest
+# baseline (tools/pdk_card_digests.py). Pure std + libm (the `f64` intrinsic
+# methods) — no third-party dependencies, no fast-math.
 [package]
 name = "co-spice"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "HSPICE parameter expression engine (lexer, Pratt parser, evaluator, lazy scope) for CircuitOpt."
+description = "SPICE/Spectre front end for CircuitOpt: HSPICE expression engine, deck parser/elaborator, Spectre model-library and netlist readers."
 
 [lib]
 doctest = false

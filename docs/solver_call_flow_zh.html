@@ -251,9 +251,9 @@ co-core     Term{kind:0, reference:7} / Term{kind:2, value:0.0}</code></pre>
 
 <h3>硅工艺的卡片来源</h3>
 
-<p>厂商模型库（本地文件，不进入仓库，也不落盘缓存）经词法分析、Pratt 解析与表达式求值后，按工艺角选择 section、按几何选择 bin，展开成一张扁平的数值 BSIM4.5 卡片。卡片由 <code>Bsim4CardCache</code> 缓存，缓存键包含模型文件的路径、修改时间与大小，以及工艺角、温度和几何 bin；缓存仅存在于进程内。</p>
+<p>厂商模型库（本地文件，不进入仓库，也不落盘缓存）经词法分析、Pratt 解析与表达式求值后，按工艺角选择 section、按几何选择 bin，展开成一张扁平的数值 BSIM4.5 卡片。解析后的模型库与展开结果缓存在 <code>CompiledPdk</code> 内，键为模型文件的路径、修改时间与大小，以及工艺角和温度；Python 侧 <code>pdk/native_device.py</code> 另有一个有界 LRU 缓存已建好的卡片，同样按卡文件标识失效。缓存仅存在于进程内。</p>
 
-<p>Python 侧的解析实现在 <code>circuitopt/spice/</code>，Rust 侧的等价实现在 <code>co-spice</code> 与 <code>co-pdk</code>，后者是前者的一对一移植。</p>
+<p>解析与建卡只有一份实现，在 Rust 的 <code>co-spice</code>（SPICE/Spectre 解析与表达式求值）与 <code>co-pdk</code>（五家 PDK 的卡片编译，唯一入口 <code>CompiledPdk.device_card</code>）中；Python 只解析路径并包装结果。标量器件与编译式 campaign 走同一个 <code>device_card</code>。这份实现最初从已删除的 Python 适配器移植而来，由 <code>tools/pdk_card_digests.py</code> 对照冻结的摘要做回归检查。</p>
 
 <h2 id="s8">8 分析与后端对应</h2>
 
@@ -335,8 +335,8 @@ circuitopt_core.LtiProblem(spec)</code></pre>
 <tr><td><code>co-py</code></td><td>PyO3 边界层，<code>circuitopt_core</code> 的全部导出。GIL 在此释放。</td></tr>
 <tr><td><code>co-core</code></td><td>数值核心，模块见下表。</td></tr>
 <tr><td><code>co-bsim4</code></td><td>Berkeley BSIM4.5 的 Rust 宿主。<code>build.rs</code> 编译未经修改的原版 C 代码，Rust 重写宿主适配层（参数绑定、内部节点消去、端量提取、噪声合成），与原 C 实现逐位一致。</td></tr>
-<tr><td><code>co-spice</code></td><td>HSPICE 表达式引擎：词法分析、Pratt 解析（带编译缓存）、求值，以及大小写不敏感的惰性参数作用域。</td></tr>
-<tr><td><code>co-pdk</code></td><td>FreePDK45、SKY130、TSMC28 三家 PDK 的卡片编译器，共用 <code>co-spice</code>。</td></tr>
+<tr><td><code>co-spice</code></td><td>SPICE/Spectre 前端：HSPICE 表达式引擎（词法分析、Pratt 解析（带编译缓存）、求值、大小写不敏感的惰性参数作用域）、模型库解析与展开、Spectre 模型库与网表读取。</td></tr>
+<tr><td><code>co-pdk</code></td><td>FreePDK45、SKY130、TSMC28、TSMC65、GPDK045 五家 PDK 的卡片编译器（统一入口 <code>device_card</code>），共用 <code>co-spice</code>。</td></tr>
 </table>
 
 <h3>co-core 的模块</h3>
@@ -547,9 +547,9 @@ circuit-opt verify-engine campaign.json --case residue_max --point ss/125/0.85</
 <tr><td><code>circuit_loader.py</code></td><td>JSON 到 <code>CircuitSpec</code></td></tr>
 <tr><td><code>topology.py</code>、<code>compiled_topology.py</code></td><td>拓扑到矩阵索引与印记</td></tr>
 <tr><td><code>device_model.py</code>、<code>device_factory.py</code></td><td>模型注册表与器件构造</td></tr>
-<tr><td><code>pdk/{freepdk45,sky130,tsmc28}/</code></td><td>各 PDK 的卡片适配器</td></tr>
-<tr><td><code>spice/</code></td><td>HSPICE 解析与表达式求值，Python 参考实现</td></tr>
-<tr><td><code>compact_models/bsim4/</code></td><td>BSIM4 后端：ABI、卡片缓存、原生瞬态、Rust 桥</td></tr>
+<tr><td><code>pdk/</code></td><td>共用器件包装 <code>native_device.py</code>、<code>compiled.py</code>（路径与共享 <code>CompiledPdk</code>）及各 PDK 的注册</td></tr>
+<tr><td><code>spice/</code></td><td>Spectre 电路网表导入（<code>spectre_import.py</code>，基于 core 的网表读取器）</td></tr>
+<tr><td><code>compact_models/bsim4/</code></td><td>BSIM4 后端：ABI、卡片类型、原生瞬态、Rust 桥</td></tr>
 <tr><td><code>analysis_dispatch.py</code>、<code>analysis_options.py</code></td><td>分析编排与选项校验</td></tr>
 <tr><td><code>ac_solver.py</code>、<code>noise_solver.py</code>、<code>transient_solver.py</code>、<code>dc_solver.py</code></td><td>四个基本分析</td></tr>
 <tr><td><code>pss_solver.py</code>、<code>pac_solver.py</code>、<code>pnoise_solver.py</code></td><td>周期稳态一族</td></tr>
@@ -558,7 +558,7 @@ circuit-opt verify-engine campaign.json --case residue_max --point ss/125/0.85</
 <tr><td><code>signoff_campaign.py</code></td><td>PVT campaign、余量表、容差扫描</td></tr>
 <tr><td><code>_campaign_sweep.py</code>、<code>_parallel.py</code></td><td>批量派发策略与嵌套并行策略</td></tr>
 <tr><td><code>explore.py</code>、<code>corners.py</code>、<code>sar*.py</code>、<code>adc.py</code></td><td>四类批量工作流</td></tr>
-<tr><td><code>ngspice_*.py</code></td><td>ngspice 对照引擎</td></tr>
+<tr><td><code>oracle/</code></td><td>ngspice 对照引擎</td></tr>
 <tr><td><code>oracle/engine_crosscheck.py</code>、<code>passive_bom.py</code></td><td>双引擎比对与无源元件清单</td></tr>
 <tr><td><code>service/</code>、<code>mcp/</code></td><td>HTTP 服务与 MCP 服务</td></tr>
 </table>
@@ -569,8 +569,8 @@ circuit-opt verify-engine campaign.json --case residue_max --point ss/125/0.85</
 <tr><td><code>rust/crates/co-py/src/lib.rs</code></td><td>PyO3 边界</td></tr>
 <tr><td><code>rust/crates/co-core/src/</code></td><td>数值核心，模块见 §10</td></tr>
 <tr><td><code>rust/crates/co-bsim4/src/lib.rs</code></td><td>Berkeley BSIM4.5 的 Rust 宿主</td></tr>
-<tr><td><code>rust/crates/co-spice/src/</code></td><td>HSPICE 表达式引擎</td></tr>
-<tr><td><code>rust/crates/co-pdk/src/</code></td><td>三家 PDK 的卡片编译器</td></tr>
+<tr><td><code>rust/crates/co-spice/src/</code></td><td>SPICE/Spectre 解析与表达式引擎</td></tr>
+<tr><td><code>rust/crates/co-pdk/src/</code></td><td>五家 PDK 的卡片编译器</td></tr>
 </table>
 
 <h3>相关文档</h3>

@@ -55,7 +55,6 @@
       "freqs": {"start": 1.0, "stop": 200, "num": 41, "scale": "log"},
       "input_drive": {"vin": 1.0},
       "max_sideband": 10,
-      "n_period_samples": 64,
       "band": [1.0, 100.0]
     }
   }

@@ -1,7 +1,7 @@
 //! Library-section, parameter-scope and subcircuit elaboration.
 //!
-//! A 1:1 port of `circuitopt/spice/elaborator.py` (the frozen Python reference).
-//! It resolves the structural semantics shared by SPICE/HSPICE model libraries
+//! Ported from the former Python elaborator, whose behaviour it keeps. It
+//! resolves the structural semantics shared by SPICE/HSPICE model libraries
 //! and reuses the crate's [`ScopeInner`] evaluator for all numericization — no
 //! second expression engine is introduced.
 //!
@@ -16,6 +16,7 @@ use crate::deck::{
     LibrarySection, OrderedMap, ParameterAssignment, SpiceModelLibrary, Statement, Subcircuit,
 };
 use crate::error::{SpiceError, SpiceResult};
+use crate::params::ParamMap;
 use crate::scope::{EvalCtx, ScopeInner};
 
 /// A parameter override value passed to `instantiate`: a number (`set_value`) or
@@ -207,7 +208,8 @@ pub fn select_library_sections<'a>(
 pub struct NumericModel {
     pub name: String,
     pub model_type: String,
-    pub parameters: HashMap<String, f64>,
+    /// In the reference's `dict` order (see [`ParamMap`]).
+    pub parameters: ParamMap,
 }
 
 /// One parameterized instance of a parsed subcircuit template
@@ -268,12 +270,12 @@ impl SubcircuitInstance {
         &self,
         statement: &Statement,
         names: Option<&[String]>,
-    ) -> SpiceResult<HashMap<String, f64>> {
+    ) -> SpiceResult<ParamMap> {
         let scope = self.statement_scope(statement);
         match names {
             None => scope.evaluate_all(),
             Some(names) => {
-                let mut out = HashMap::new();
+                let mut out = ParamMap::new();
                 for name in names {
                     let mut ctx = EvalCtx::new();
                     let value = scope.resolve_symbol(name, &mut ctx)?;
@@ -427,6 +429,47 @@ mod tests {
             "/tmp/models.l",
         )
         .unwrap()
+    }
+
+    /// The TSMC65 adapter's `_numeric_model_nominal_mc` flow: numericize, catch
+    /// the unknown MC symbol by name, inject a nominal 0.0 on the instance
+    /// scope, retry. Also the `names=` bin-bound query.
+    #[test]
+    fn nominal_mc_injection_retry_on_an_instance() {
+        let lib = parse_spice_library_text(
+            "\n.lib mos\n.subckt mac d g s b w=1u l=60n\n.model mac.1 nmos level=54 lmin=0 lmax=1 wmin=0 wmax=1\n+ vth0='0.3+dvth0_mc+par_k*2'\nm0 d g s b mac w=w l=l\n.ends mac\n.endl mos\n",
+            "/tmp/m.l",
+        )
+        .unwrap();
+        let program = elaborate_library(&lib, &["mos".to_string()], HashMap::new(), true).unwrap();
+        let instance = program
+            .instantiate("MAC", &[("w".to_string(), ParamValue::Num(2e-6))])
+            .unwrap();
+        let element = instance.elements()[0];
+        assert_eq!(
+            instance.numeric_parameters(element, None).unwrap()["w"],
+            2e-6
+        );
+        let statement = instance.model_statements()[0];
+        let names = vec!["lmin".to_string(), "LMAX".to_string()];
+        let bounds = instance.numeric_model(statement, Some(&names)).unwrap();
+        assert_eq!(bounds.parameters.len(), 2);
+        assert_eq!(bounds.parameters["lmax"], 1.0);
+        let mut injected = Vec::new();
+        let model = loop {
+            match instance.numeric_model(statement, None) {
+                Ok(model) => break model,
+                Err(err) => {
+                    let name = err.unknown_symbol_name().unwrap().to_string();
+                    assert!(!injected.contains(&name));
+                    instance.scope.set_value(&name, 0.0);
+                    injected.push(name);
+                }
+            }
+        };
+        assert_eq!(injected, vec!["dvth0_mc", "par_k"]);
+        assert_eq!(model.parameters["vth0"], 0.3);
+        assert_eq!(model.model_type, "nmos");
     }
 
     #[test]

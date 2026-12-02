@@ -157,76 +157,17 @@ impl StepWork {
 
 /// In-place LU with partial pivoting of a row-major n x n matrix.
 fn lu_factor(a: &mut [f64], piv: &mut [usize], n: usize) -> bool {
-    for k in 0..n {
-        let mut p = k;
-        let mut best = a[k * n + k].abs();
-        for r in k + 1..n {
-            let v = a[r * n + k].abs();
-            if v > best {
-                best = v;
-                p = r;
-            }
-        }
-        if best == 0.0 || !best.is_finite() {
-            return false;
-        }
-        piv[k] = p;
-        if p != k {
-            for col in 0..n {
-                a.swap(k * n + col, p * n + col);
-            }
-        }
-        let pivot = a[k * n + k];
-        for r in k + 1..n {
-            let l = a[r * n + k] / pivot;
-            a[r * n + k] = l;
-            if l != 0.0 {
-                for col in k + 1..n {
-                    a[r * n + col] -= l * a[k * n + col];
-                }
-            }
-        }
-    }
-    true
+    crate::linalg::factor_dense_in_place(&mut a[..n * n], &mut piv[..n])
 }
 
-/// Solve A X = R in place for a row-major n x r right-hand side.
+/// Solve A X = R in place for a row-major n x r right-hand side. A
+/// non-finite solution is left for the caller's own finiteness checks.
 fn lu_solve(lu: &[f64], piv: &[usize], n: usize, x: &mut [f64], r: usize) {
     if r == 0 {
         return;
     }
-    for k in 0..n {
-        let p = piv[k];
-        if p != k {
-            for col in 0..r {
-                x.swap(k * r + col, p * r + col);
-            }
-        }
-    }
-    for i in 0..n {
-        for k in 0..i {
-            let l = lu[i * n + k];
-            if l != 0.0 {
-                for col in 0..r {
-                    x[i * r + col] -= l * x[k * r + col];
-                }
-            }
-        }
-    }
-    for i in (0..n).rev() {
-        for k in i + 1..n {
-            let u = lu[i * n + k];
-            if u != 0.0 {
-                for col in 0..r {
-                    x[i * r + col] -= u * x[k * r + col];
-                }
-            }
-        }
-        let d = lu[i * n + i];
-        for col in 0..r {
-            x[i * r + col] /= d;
-        }
-    }
+    let _ =
+        crate::linalg::solve_dense_lu_columns_in_place(&lu[..n * n], &piv[..n], &mut x[..n * r], r);
 }
 
 impl<'a> LtvSystem<'a> {

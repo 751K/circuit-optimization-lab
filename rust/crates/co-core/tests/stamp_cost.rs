@@ -4,7 +4,7 @@
 //! ~79k `add()` calls, each a binary search inside its column. This measures
 //! that against the same writes through precomputed slot indices — the
 //! "matrix pointer" setup a SPICE-family simulator does once and reuses.
-use co_core::sparse::{SparseJacobian, SymbolicAnalysis};
+use co_core::linalg::sparse::{SparseJacobian, SymbolicAnalysis};
 use std::time::Instant;
 
 #[test]

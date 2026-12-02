@@ -66,8 +66,10 @@ def test_native_5t_ota_periodic_noise_uses_terminal_matrix_path():
     noise = noise_analysis(
         spec.sizes, spec.bias, freqs,
         binding=spec.binding(), corner="tt", ac_result=ac)
-    period = 1e-6
-    t = np.array([0.0, period])
+    # PNoise solves on the orbit's own steps, so the "orbit" grid has to
+    # resolve the highest noise frequency (10 MHz): 1.25 ps steps.
+    period = 1e-11
+    t = np.linspace(0.0, period, 9)
     dc_vector = np.array([
         ac["dc_op"][name] for name in spec.topology.solved])
     pss = {
@@ -75,7 +77,7 @@ def test_native_5t_ota_periodic_noise_uses_terminal_matrix_path():
         "t": t,
         "period": period,
         "nodes": {
-            name: np.full(2, ac["dc_op"][name])
+            name: np.full(len(t), ac["dc_op"][name])
             for name in spec.topology.solved
         },
         "inputs": {},
@@ -95,7 +97,6 @@ def test_native_5t_ota_periodic_noise_uses_terminal_matrix_path():
         nf=spec.nf,
         corner="tt",
         max_sideband=0,
-        n_period_samples=8,
         gains=np.ones_like(freqs),
         lti_fast_path=False,
         cache_linearization=False,
@@ -219,9 +220,8 @@ def test_ngspice_oracle_dc_matches_native_layout(polarity, nf, layout, instance)
 
 @needs_model
 def test_macro_parameters_follow_layout():
-    from circuitopt.pdk.tsmc28.library import load_tsmc28_core_library
+    from circuitopt.pdk import tsmc28 as lib
 
-    lib = load_tsmc28_core_library()
     assert lib.macro_parameters("pmos", width_um=2.0, length_um=0.05,
                                 layout="macro") == {}
     virtuoso = lib.macro_parameters("pmos", width_um=2.0, length_um=0.05, nf=1)

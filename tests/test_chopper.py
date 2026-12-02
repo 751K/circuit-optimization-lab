@@ -304,7 +304,7 @@ def test_pmos_chopper_lptv_is_first_order_underestimate():
     # 1.0355) were retired 2026-06-22: lptv_analysis is now an honest FIRST-ORDER
     # quasi-static estimate. It underestimates the Spectre PSS/PAC gain (21.369 dB)
     # by ~1 dB because it omits the higher-order LPTV conversion. Cadence-grade
-    # gain/noise come from the constant-free HB path (pmos_chopper_pac/pnoise),
+    # gain/noise come from the constant-free periodic path (pmos_chopper_pac/pnoise),
     # asserted by test_pmos_chopper_pac_matches_cadence_baseband_gain + calibration.
     freqs = _spectre_dec_grid(0.05, 10000.0, points_per_dec=20)
     result = pmos_chopper_lptv_analysis(
@@ -465,7 +465,7 @@ def test_pmos_chopper_pnoise_does_not_gate_engine_switches():
         return pnoise_solve(
             CHOPPER_UI_SIZES, CHOPPER_UI_BIAS, np.array([1.0, 10.0]),
             pss_result=pss, fundamental=225.0, max_sideband=1,
-            n_period_samples=8, cache_linearization=False, gains=1.0,
+            cache_linearization=False, gains=1.0,
             **kwargs)
 
     plain = run()
@@ -505,14 +505,13 @@ def test_pmos_chopper_output_filter_adds_filtered_sense_nodes():
     assert build.topology.aliases["vop_f"] == "CH_VOP_F"
 
 
-def test_pmos_chopper_pac_pss_finite_difference_smoke():
+def test_pmos_chopper_pac_builds_its_own_orbit_smoke():
     freqs = np.array([1.0, 50.0])
     result = pmos_chopper_pac(
         CHOPPER_UI_SIZES,
         CHOPPER_UI_BIAS,
         freqs,
         225.0,
-        analytic=False,
         pss_kwargs=dict(
             switch_size=(5000.0, 30.0),
             edge_time=20e-6,
@@ -522,17 +521,14 @@ def test_pmos_chopper_pac_pss_finite_difference_smoke():
             tstab_periods=0,
             max_shooting_iters=0,
         ),
-        transient_kwargs={},
     )
 
-    assert result["method"] == "pss_finite_difference_shooting"
+    assert result["method"] == "pss_discrete_orbit"
     assert result["response"].shape == freqs.shape
     assert np.isfinite(result["response"]).all()
     assert np.all(result["gains"] > 0.0)
-    assert np.all(result["pac_residual"] < 1e-8)
 
 
-# design #3 (Cadence afe_chop reference: chopped gain 22.8 dB, IRN ~8.65 uVrms)
 _CHOP_D3_SIZES = {
     "M6": (4819, 63), "M7": (65426, 42), "M8": (65426, 42),
     "M9": (2876, 333), "M10": (2876, 333), "M11": (739, 50),
@@ -580,19 +576,15 @@ def chop_d3_typical_gear2_pss(_chop_d3_typical_gear2_pss):
 def test_pmos_chopper_pnoise_matches_cadence_band(chop_d3_slow_pss):
     # PSS-based LPTV PNoise vs official chop_tb_d3 slow-corner Cadence reference
     # (IRN=12.4886 uVrms over 0.05-100 Hz; re-run at maxsideband=40 converges to
-    # 12.498).  The local HB noise conversion converges more slowly in sidebands
-    # than Spectre's shooting PNoise, so the chopper wrapper defaults to
-    # max_sideband=32 (msb=10 lands typical/fast IRN -6%; msb=32 is within ~1.4%
-    # across all corners).  gains default to the chopper PAC (K=64) so the
-    # input-referral is consistent.  The converged local slow IRN sits ~+1.4%
-    # above Spectre (a small corner-dependent noise residual).
+    # 12.498).  The chopper wrapper folds over max_sideband=32 sidebands, and
+    # gains default to the chopper PAC on the same orbit so the input-referral
+    # is consistent.
     freqs = _spectre_dec_grid(0.05, 200.0, points_per_dec=10)
     pss = chop_d3_slow_pss
     r = pmos_chopper_pnoise(
         _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=pss,
         nf=_CHOP_D3_NF, corner="slow", band=(0.05, 100.0))
     assert r["method"] == "pss_discrete_orbit_adjoint"
-    assert r["pnoise_discrete_used"] is True
     assert np.all(np.isfinite(r["out_psd"])) and np.all(r["out_psd"] > 0.0)
     assert r["max_sideband"] == 32
     assert r["pnoise_device_internal_states"] == 5 * len(pss["topology"].devices)
@@ -600,57 +592,36 @@ def test_pmos_chopper_pnoise_matches_cadence_band(chop_d3_slow_pss):
     # This older design-#3 / f_chop=200 reference is kept as a convergence guard.
     # The authoritative chopper calibration remains the fresh f_chop=225
     # 3-corner Spectre sweep; this test mainly prevents regressions in the PNoise
-    # HB fold and now also guards that the PMOS gate1 states stay in the matrix.
+    # fold and also guards that the devices' internal states stay in the matrix.
     assert abs(r["irn_uV_band"] - 12.4886) / 12.4886 < 0.05
 
 
 @pytest.mark.cadence_regression
 @pytest.mark.slow_regression
-def test_pmos_chopper_pnoise_time_domain_is_truncation_free(chop_d3_slow_pss):
-    # The time-domain Floquet-adjoint PNoise (sparse BVP solve of F^H zeta = c)
-    # computes the adjoint transfer EXACTLY in the sideband index, so its output is
-    # ~independent of max_sideband -- unlike the HB fold, whose K-truncation needs
-    # K~96 to converge (K=32 is +1.8% on the slow chopper). Guards that the TD path
-    # is taken and is truncation-free.
+def test_pmos_chopper_pnoise_adjoint_is_truncation_free(chop_d3_slow_pss):
+    # The discrete-orbit adjoint is exact in the sideband index: max_sideband
+    # only truncates the fold, so the band noise barely moves between K=16 and
+    # K=64.
     pss = chop_d3_slow_pss
     freqs = np.array([0.05, 1.0, 100.0])
 
-    def irn(td, K, discrete=False):
+    def out_noise(K):
         r = pmos_chopper_pnoise(
             _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=copy.deepcopy(pss),
-            nf=_CHOP_D3_NF, corner="slow", band=(0.05, 100.0),
-            time_domain=td, max_sideband=K, discrete=discrete)
-        used = r.get("pnoise_discrete_used" if discrete else "pnoise_time_domain_used")
-        return r["out_uV_band"], bool(used)
+            nf=_CHOP_D3_NF, corner="slow", band=(0.05, 100.0), max_sideband=K)
+        assert r["method"] == "pss_discrete_orbit_adjoint"
+        return r["out_uV_band"]
 
-    td_lo, used_lo = irn(True, 16)
-    td_hi, used_hi = irn(True, 64)
-    hb_lo, _ = irn(False, 16)
-    hb_hi, _ = irn(False, 64)
-    assert used_lo and used_hi                      # the TD path is taken
-    # TD is truncation-free: K=16 vs K=64 agree tightly (no sideband truncation in
-    # the adjoint), and the TD K-spread is far smaller than the HB's K-drift.
-    td_spread = abs(td_hi - td_lo) / td_hi
-    hb_spread = abs(hb_hi - hb_lo) / hb_hi
-    # On the Verilog-A orbit the HB K-drift itself is down to ~3e-4, so only
-    # the absolute TD bound still separates the two.
-    del hb_spread
-    assert td_spread < 2e-3
-    # The discrete-orbit adjoint (the default) is exact in the sideband index
-    # too: only the fold's K truncation remains.
-    d_lo, d_used = irn(True, 16, discrete=True)
-    d_hi, _ = irn(True, 64, discrete=True)
-    assert d_used
-    assert abs(d_hi - d_lo) / d_hi < 2e-3
+    lo, hi = out_noise(16), out_noise(64)
+    assert abs(hi - lo) / hi < 2e-3
 
 
 @pytest.mark.cadence_regression
 @pytest.mark.slow_regression
 def test_pmos_chopper_pac_matches_cadence_baseband_gain(chop_d3_slow_pss):
     # PSS+PAC vs Cadence design-#3 PSS/PAC reference at f_chop=200 Hz.
-    # The official ADE netlist is slow corner. The default chopper PAC path is
-    # the time-domain shooting solver with PMOS gate1 internal states retained;
-    # this avoids both HB sideband truncation and the old terminal-cap collapse.
+    # The official ADE netlist is slow corner. PAC runs on the orbit's own
+    # steps with every device's internal states retained.
     freqs = np.array([0.05, 1.0, 200.0])
     pss = chop_d3_slow_pss
     pac = pmos_chopper_pac(
@@ -682,28 +653,3 @@ def test_pmos_chopper_pac_gear2_matches_cadence_within_1pct(
     assert abs(pac["gains"][0] - 13.921) / 13.921 < 0.01
 
 
-@pytest.mark.cadence_regression
-@pytest.mark.slow_regression
-def test_pmos_chopper_pac_time_domain_matches_cadence(
-    chop_d3_typical_gear2_pss,
-):
-    # The default time-domain (shooting) PAC integrates the linearized orbit with
-    # the Floquet BC x(T)=e^{jwT}x(0): a frequency-independent monodromy + a small
-    # boundary solve per frequency, truncation-free. It must stay within 1% of
-    # Cadence (13.921 V/V) while retaining the hidden PMOS gate1 states that
-    # Spectre keeps during PAC conversion.
-    freqs = np.array([0.05, 200.0])
-    pss = chop_d3_typical_gear2_pss
-    td = pmos_chopper_pac(
-        _CHOP_D3_SIZES, _CHOP_D3_BIAS, freqs, 200.0, pss_result=pss,
-        nf=_CHOP_D3_NF, corner="typical", discrete=False)
-    assert td["method"] == "pss_time_domain"
-    assert td["pac_td_integration"] == "gear2"
-    assert td["pac_device_internal_states"] == 5 * len(pss["topology"].devices)
-    assert abs(td["gains"][0] - 13.921) / 13.921 < 0.01
-
-
-# (v2.0.0) test_pmos_chopper_pac_gate1_numba_matches_python was removed: it did a
-# live numba-vs-Python A/B on the gate1 linearization, both retired with the
-# Python reference engine. The gate1 orbit linearization is exercised by the
-# rust path in the chopper PAC regressions above and the frozen golden corpus.

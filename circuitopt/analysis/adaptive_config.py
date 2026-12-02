@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-import numpy as np
 
 
 _DEFAULT_RELTOL = 1e-4
@@ -14,20 +13,6 @@ _DEFAULT_MAX_STEPS = 200000
 _DEFAULT_H0 = None
 _DEFAULT_FREEZE_FACTOR = 10.0
 
-ADAPTIVE_ACCEPT_WRMS = 1.0
-ADAPTIVE_DONE_ABS = 1e-18
-ADAPTIVE_DONE_REL = 1e-13
-ADAPTIVE_ERR_FLOOR = 1e-12
-ADAPTIVE_GROWTH_MAX = 2.0
-ADAPTIVE_GROWTH_MIN = 0.2
-ADAPTIVE_INITIAL_MIN_DENOM = 16
-ADAPTIVE_INPUT_SLOPE_BREAK_FRACTION = 0.1
-ADAPTIVE_LTE_DIVISOR = 3.0
-ADAPTIVE_MIN_H_ABS = 1e-18
-ADAPTIVE_MIN_H_REL = 1e-15
-ADAPTIVE_SAFETY = 0.9
-ADAPTIVE_SCALE_FLOOR = 1e-30
-ADAPTIVE_STEP_ORDER = 3.0
 
 
 @dataclass(frozen=True)
@@ -158,67 +143,3 @@ def resolve_adaptive_config(
         updates["freeze_factor"] = adaptive_freeze_factor
     return cfg.with_updates(**updates)
 
-
-def adaptive_done_tol(span):
-    return max(ADAPTIVE_DONE_ABS, ADAPTIVE_DONE_REL * float(span))
-
-
-def adaptive_min_h(span):
-    return max(ADAPTIVE_MIN_H_ABS, ADAPTIVE_MIN_H_REL * float(span))
-
-
-def adaptive_initial_h(tgrid, max_step_eff, h0=None):
-    if h0 is not None:
-        h = float(h0)
-    else:
-        tgrid = np.asarray(tgrid, float)
-        span = float(tgrid[-1] - tgrid[0])
-        denom = max(ADAPTIVE_INITIAL_MIN_DENOM, max(1, len(tgrid) - 1))
-        h = max(span / denom, ADAPTIVE_MIN_H_ABS)
-        if len(tgrid) > 1:
-            h = min(h, float(np.min(np.diff(tgrid))))
-    if h <= 0.0 or not math.isfinite(h):
-        span = float(np.asarray(tgrid, float)[-1] - np.asarray(tgrid, float)[0])
-        h = min(float(max_step_eff), span / 100.0)
-    return min(h, float(max_step_eff))
-
-
-def adaptive_next_h(h, err):
-    if err <= 0.0:
-        fac = ADAPTIVE_GROWTH_MAX
-    elif not math.isfinite(float(err)):
-        fac = ADAPTIVE_GROWTH_MIN
-    else:
-        fac = ADAPTIVE_SAFETY * float(err) ** (-1.0 / ADAPTIVE_STEP_ORDER)
-        fac = min(ADAPTIVE_GROWTH_MAX, max(ADAPTIVE_GROWTH_MIN, fac))
-    return float(h) * fac
-
-
-def adaptive_lte_wrms(v_half, v_full, n_nodes, reltol, vabstol, iabstol):
-    v_half = np.asarray(v_half, float)
-    v_full = np.asarray(v_full, float)
-    scale = float(reltol) * np.maximum(np.abs(v_half), np.abs(v_full))
-    n_nodes = int(n_nodes)
-    if n_nodes > 0:
-        scale[:n_nodes] += float(vabstol)
-    if len(scale) > n_nodes:
-        scale[n_nodes:] += float(iabstol)
-    scale = np.maximum(scale, ADAPTIVE_SCALE_FLOOR)
-    lte = (v_half - v_full) / ADAPTIVE_LTE_DIVISOR
-    return float(np.sqrt(np.mean((lte / scale) ** 2)))
-
-
-def adaptive_critical_times(tgrid, input_values):
-    tgrid = np.asarray(tgrid, float)
-    input_values = np.asarray(input_values, float)
-    if input_values.size == 0 or input_values.shape[0] == 0 or len(tgrid) < 3:
-        return np.empty(0, float)
-    dt = np.diff(tgrid)
-    slopes = np.diff(input_values, axis=1) / dt[None, :]
-    global_slope = max(1.0, float(np.max(np.abs(slopes))))
-    out = []
-    for kk in range(1, len(tgrid) - 1):
-        jump = np.max(np.abs(slopes[:, kk] - slopes[:, kk - 1]))
-        if jump > ADAPTIVE_INPUT_SLOPE_BREAK_FRACTION * global_slope:
-            out.append(float(tgrid[kk]))
-    return np.asarray(out, float)

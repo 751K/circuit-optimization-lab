@@ -30,7 +30,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from .frequency_metrics import phase_margin, unity_gain_freq
-from .pole_zero import lti_matrices
+from .pole_zero import lti_adjoint, lti_matrices, lti_response
 from .ac_solver import bw_from_gain
 
 TWO_PI = 2.0 * math.pi
@@ -57,9 +57,8 @@ def _node_indices(ac_result, nodes):
 def _solve_at(m, f):
     """Forward/adjoint solutions, H, and d ln H / d ln s at one frequency."""
     s = 1j * TWO_PI * f
-    A = m["G"] + s * m["C"]
-    x = np.linalg.solve(A, m["b_g"] + s * m["b_c"])
-    y = np.linalg.solve(A.T, m["w"])
+    x = lti_response(m, f)[0]
+    y = lti_adjoint(m, f)[0]
     num = m["w"] @ x
     # dH/ds (times v_n): w^T A^-1 (b_c - C x) = y^T (b_c - C x)
     dnum = y @ (m["b_c"] - m["C"] @ x)
@@ -170,15 +169,12 @@ def resolve_with_caps(ac_result, extra_caps: Mapping[str, float]) -> dict:
     the bias point and device small-signal parameters are held."""
     m = lti_matrices(ac_result)
     lookup = _node_lookup(ac_result)
-    C = m["C"].copy()
+    extra = np.zeros(len(m["w"]))
     for node, c in extra_caps.items():
-        C[lookup[node], lookup[node]] += float(c)
+        extra[lookup[node]] += float(c)
     freqs = np.asarray(ac_result["freqs"], float)
-    out = np.empty(len(freqs), complex)
-    for i, f in enumerate(freqs):
-        s = 1j * TWO_PI * f
-        x = np.linalg.solve(m["G"] + s * C, m["b_g"] + s * m["b_c"])
-        out[i] = m["w"] @ x / m["v_norm"]
+    loaded = m["problem"].with_grounded_capacitance(extra)
+    out = lti_response(m, freqs, problem=loaded) @ m["w"] / m["v_norm"]
     return {"response": out, **_metrics(freqs, out)}
 
 

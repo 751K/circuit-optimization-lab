@@ -94,8 +94,9 @@ than falling back to another bin.
 
 ## Statistics (Python API)
 
-The deck's statistics are exposed on the device constructor and on
-`Gpdk045Library.device_cards`; drawing the random numbers is left to the caller.
+The deck's statistics are exposed on the device constructors
+(`Gpdk045NativeNfet` / `Gpdk045NativePfet`); drawing the random numbers is left
+to the caller.
 
 - `mismatch=(z1, z2)`: the two per-instance standard-normal draws the wrapper
   calls `misa1`/`misa2`. The wrapper scales them by
@@ -107,12 +108,12 @@ The deck's statistics are exposed on the device constructor and on
   one Monte Carlo sample must receive the same `process` mapping.
 
 ```python
-from circuitopt.pdk.gpdk045 import load_gpdk045_library
+from circuitopt.pdk.gpdk045 import Gpdk045NativeNfet
 
-lib = load_gpdk045_library()
-card, model, instance = lib.device_cards(
-    "nmos", model="nmos1v", width_um=2.0, length_um=0.1,
-    corner="mc", process={"random1": 0.8}, mismatch=(-1.2, 0.4))
+dev = Gpdk045NativeNfet(2.0, 0.1, corner="mc",          # W, L in µm; model nmos1v
+                        process={"random1": 0.8}, mismatch=(-1.2, 0.4))
+dev.model_card, dev.instance_card   # the BSIM4 cards the native backend evaluates
+dev.bin_name, dev.card_path         # selected bin and source deck
 ```
 
 ## Resistors and MIM Capacitor
@@ -154,8 +155,10 @@ The loader expands the cell into the deck's own R/C network at load time:
   `sf` corners use the slow passive sections.
 - `spec.passives` reports each cell's subcircuit, end-to-end resistance and
   parasitic capacitance.
-- The Python API `load_gpdk045_passives().expand(...)` also takes `process`
-  (with `corner="mc"`) and `mismatch` (`mimfactor_b_mis` for the MIM capacitor).
+- The Python API `circuitopt.pdk.gpdk045.expand_passive(model, name, terminals,
+  width_um=..., length_um=..., ...)` returns the same expansion and also takes
+  `process` (with `corner="mc"`) and `mismatch` (`mimfactor_b_mis` for the MIM
+  capacitor).
 
 Diffusion and n-well resistors (`ressndiff`, `resnwsti`, ...) contain
 bias-dependent junction diodes to the body and are not supported; binding one

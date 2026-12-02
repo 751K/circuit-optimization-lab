@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from ..run_contract import NUMERICAL_FAILURES
 from .. import diagnostics
 from .._engine import current_engine
 
@@ -45,7 +46,7 @@ def campaign_enabled() -> bool:
         return False
     try:
         import circuitopt_core
-    except Exception:  # noqa: BLE001 - availability probe
+    except ImportError:  # availability probe
         return False
     return hasattr(circuitopt_core, "CompiledCampaign")
 
@@ -151,7 +152,7 @@ def make_sweep_campaign(spec, freqs, band) -> SweepCampaign | None:
         core = AfeOtftCampaign(spec.bias, freqs, band=tuple(band),
                                topo=spec.topology)
         return SweepCampaign(core, "afe_otft", None, needs_seed=True)
-    except Exception as exc:  # noqa: BLE001 - fall back to the scalar reference
+    except NUMERICAL_FAILURES as exc:  # fall back to the scalar reference
         diagnostics.note("campaign_sweep.build_fail", exc)
         return None
 
@@ -184,7 +185,7 @@ def silicon_campaign_for(topo, sizes, bias, nf, binding, freqs, band
                            model_types=binding.model_types,
                            device_kwargs=binding.device_kwargs)
         camp = make_sweep_campaign(spec, freqs, band)
-    except Exception as exc:  # noqa: BLE001 - fall back to the scalar reference
+    except NUMERICAL_FAILURES as exc:  # fall back to the scalar reference
         diagnostics.note("campaign_sweep.silicon_build_fail", exc)
         return None
     if camp is None or camp.family != "silicon_bsim4":
@@ -216,7 +217,7 @@ def campaign_for(topo, sizes, bias, nf, binding, freqs, band) -> SweepCampaign |
             ),
         )
         return make_sweep_campaign(spec, freqs, band)
-    except Exception as exc:  # noqa: BLE001 - caller keeps its scalar fallback
+    except NUMERICAL_FAILURES as exc:  # caller keeps its scalar fallback
         diagnostics.note("campaign_sweep.generic_build_fail", exc)
         return None
 

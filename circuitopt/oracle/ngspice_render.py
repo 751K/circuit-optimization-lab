@@ -24,9 +24,8 @@ import numpy as np
 
 from ..circuit.device_factory import dev_mult, dev_nf
 from ..circuit.device_model import get_model_class
-from .freepdk45_model import FREEPDK45_CORNERS, corner_card_dir, normalize_corner
+from .freepdk45_model import FREEPDK45_CORNERS, freepdk45_card_path, normalize_corner
 from .ngspice_process import adapter_for_model_types
-from ..toolchain import pdk_root
 
 _IDENT = re.compile(r"[^A-Za-z0-9_.$]")
 
@@ -146,12 +145,9 @@ def resolve_freepdk45_cards(model_types, device_kwargs, device_names):
     if not used_polarities <= {"nmos", "pmos"}:
         raise ValueError(f"unknown FreePDK45 transistor types: {sorted(used_polarities)}")
 
-    fp45 = os.path.join(pdk_root(), "freepdk45")
     cards = {}
     for polarity in used_polarities:
-        dev = "NMOS_VTG" if polarity == "nmos" else "PMOS_VTG"
-        path = os.path.join(fp45, f"models_{corner_card_dir(polarity, process_corner)}",
-                            f"{dev}.inc")
+        path = freepdk45_card_path(polarity, process_corner)
         if not os.path.isfile(path):
             raise RuntimeError(f"FreePDK45 model card not found: {path}; set PDK_ROOT")
         cards[polarity] = path

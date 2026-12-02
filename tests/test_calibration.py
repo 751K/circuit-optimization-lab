@@ -79,7 +79,8 @@ def test_sc_lpf_calibration_uses_two_stage_adaptive_gear2_default():
     # The OTFT caps follow the Verilog-A C(V)*ddt(V) form; there is no
     # capacitance-operator choice left to pin.
     assert "cap_mode" not in solver
-    assert solver["pnoise_n_period_samples"] >= 512
+    # PNoise runs on the orbit's own steps; there is no resampling count.
+    assert "pnoise_n_period_samples" not in solver
     assert solver["pnoise_max_sideband"] >= 20
 
     circuit = metadata["circuit"]

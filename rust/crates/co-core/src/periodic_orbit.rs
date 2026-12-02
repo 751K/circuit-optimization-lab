@@ -18,7 +18,7 @@
 //! Structure:
 //!
 //! * Every step's matrix is factored once, frequency-independently, through
-//!   the engine's own [`DenseSystem`] -- device-private unknowns condensed
+//!   the engine's own [`LinearSystem`] -- device-private unknowns condensed
 //!   (groups found from the record's pattern, so any device family), the
 //!   componentwise backward-error check, the equilibrated full-LU fallback.
 //!   Steps are independent, so they factor in parallel.
@@ -33,10 +33,11 @@ use num_complex::Complex64;
 use rayon::prelude::*;
 
 use crate::CoreError;
-use crate::ltv_noise::Stack;
-use crate::mna::{
-    DenseSystem, PrivateGroup, factor_dense_neg_rhs_in_place, solve_dense_lu_neg_rhs_in_place,
+use crate::linalg::{
+    LinearSystem, PrivateGroup, factor_dense_neg_rhs_in_place, solve_dense_in_place,
+    solve_dense_lu_neg_rhs_in_place,
 };
+use crate::ltv_noise::Stack;
 
 const ANALYSIS: &str = "periodic orbit";
 
@@ -120,51 +121,6 @@ fn quadrature_weights(tau: &[f64], period: f64) -> Vec<f64> {
     w
 }
 
-/// Solve the dense complex `a x = b` in place by partial-pivot LU.
-fn solve_complex(a: &mut [Complex64], b: &mut [Complex64], n: usize) -> bool {
-    for col in 0..n {
-        let mut pivot_row = col;
-        let mut pivot_abs = a[col * n + col].norm();
-        for row in col + 1..n {
-            let candidate = a[row * n + col].norm();
-            if candidate > pivot_abs {
-                pivot_abs = candidate;
-                pivot_row = row;
-            }
-        }
-        if pivot_abs == 0.0 || !pivot_abs.is_finite() {
-            return false;
-        }
-        if pivot_row != col {
-            for j in 0..n {
-                a.swap(col * n + j, pivot_row * n + j);
-            }
-            b.swap(col, pivot_row);
-        }
-        let pivot = a[col * n + col];
-        for row in col + 1..n {
-            let factor = a[row * n + col] / pivot;
-            if factor == Complex64::new(0.0, 0.0) {
-                continue;
-            }
-            for j in col + 1..n {
-                let value = a[col * n + j];
-                a[row * n + j] -= factor * value;
-            }
-            let value = b[col];
-            b[row] -= factor * value;
-        }
-    }
-    for row in (0..n).rev() {
-        let mut value = b[row];
-        for j in row + 1..n {
-            value -= a[row * n + j] * b[j];
-        }
-        b[row] = value / a[row * n + row];
-    }
-    b.iter().all(|v| v.re.is_finite() && v.im.is_finite())
-}
-
 /// Per-step layout of the rows the recurrences read, packed into one stride
 /// so the parallel factorisation writes each step's block in place.
 #[derive(Clone, Copy, Debug)]
@@ -231,10 +187,10 @@ struct StepContext<'a> {
 
 struct Workspace {
     /// The engine's system with the private groups condensed ...
-    system: DenseSystem,
+    system: LinearSystem,
     /// ... and without, for a step whose condensed answer misses the
     /// backward-error check (a private block pivots only inside itself).
-    full: DenseSystem,
+    full: LinearSystem,
     pivots: Vec<usize>,
     /// Solutions row-major `S x width`: column `j` of row `i` at `i * width + j`.
     x: Vec<f64>,
@@ -246,11 +202,11 @@ impl StepContext<'_> {
     }
 
     fn workspace(&self) -> Workspace {
-        let mut system = DenseSystem::new_auto(self.size);
+        let mut system = LinearSystem::new_auto(self.size);
         system.set_private_groups(self.groups.clone());
         Workspace {
             system,
-            full: DenseSystem::new_auto(self.size),
+            full: LinearSystem::new_auto(self.size),
             pivots: vec![0; self.size],
             x: vec![0.0; self.size * self.width()],
         }
@@ -273,7 +229,7 @@ impl StepContext<'_> {
         }
     }
 
-    fn stamp(&self, k: usize, system: &mut DenseSystem) {
+    fn stamp(&self, k: usize, system: &mut LinearSystem) {
         let s = self.size;
         let a0 = self.coefficients[3 * k];
         system.clear();
@@ -956,7 +912,7 @@ impl DiscreteOrbitOperator {
                     a[p * n + p] += gamma;
                 }
                 let mut xi = g;
-                if !solve_complex(&mut a, &mut xi, n) {
+                if !solve_dense_in_place(&mut a, &mut xi) {
                     return Complex64::new(f64::NAN, f64::NAN);
                 }
                 let mut total = zero;
@@ -1071,7 +1027,7 @@ impl DiscreteOrbitOperator {
                 for p in 0..n {
                     a[p * n + p] += gamma;
                 }
-                if !solve_complex(&mut a, &mut mu, n) {
+                if !solve_dense_in_place(&mut a, &mut mu) {
                     return Err(singular());
                 }
                 let mut z = vec![zero; bands * n];

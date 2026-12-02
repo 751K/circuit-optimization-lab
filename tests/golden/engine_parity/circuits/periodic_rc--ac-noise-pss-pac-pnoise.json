@@ -1496,21 +1496,7 @@
         "vin": "(1+0j)"
       },
       "pacmag": 1.0,
-      "pac_residual": [
-        0.0,
-        0.0
-      ],
-      "pac_condition": [
-        1.0,
-        1.0
-      ],
-      "pac_state_period_runs": 0,
-      "pac_input_period_runs": 0,
-      "pac_period_runs": 0,
-      "pac_state_cache_hit": false,
-      "pac_input_cache_hits": 0,
       "pac_cache_enabled": false,
-      "pac_condition_computed": false,
       "nfail": [
         0,
         0
@@ -1596,7 +1582,6 @@
       "irn_uV_band": 1.2214116711657867,
       "out_uV_band": 1.1303914207864916,
       "max_sideband": 0,
-      "n_period_samples": 0,
       "pss": {
         "t": [
           0.0,
@@ -3010,21 +2995,7 @@
           "vin": "(1+0j)"
         },
         "pacmag": 1.0,
-        "pac_residual": [
-          0.0,
-          0.0
-        ],
-        "pac_condition": [
-          1.0,
-          1.0
-        ],
-        "pac_state_period_runs": 0,
-        "pac_input_period_runs": 0,
-        "pac_period_runs": 0,
-        "pac_state_cache_hit": false,
-        "pac_input_cache_hits": 0,
         "pac_cache_enabled": false,
-        "pac_condition_computed": false,
         "nfail": [
           0,
           0
@@ -3113,13 +3084,8 @@
       },
       "method": "lti_noise_fast_path",
       "pnoise_linearization_cache_hit": false,
-      "pnoise_hb_cache_hit": false,
-      "pnoise_adjoint_cache_hits": 0,
       "pnoise_cache_enabled": false,
-      "pnoise_hb_size": 0,
-      "pnoise_hb_solve_count": 0,
       "pnoise_noise_source_count": 1,
-      "pnoise_rust_hb_used": false,
       "pnoise_rust_fold_used": false
     }
   },

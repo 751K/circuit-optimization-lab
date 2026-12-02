@@ -1,6 +1,6 @@
 //! Generic-topology silicon (BSIM4) campaign evaluator — rewrite step R5-C.
 //!
-//! Composes `co_pdk::CompiledPdk` numeric cards, `co_bsim4` device handles,
+//! Composes `co_pdk::CompiledPdk::device_card` cards, `co_bsim4` device handles,
 //! `co_core::transient_engine::solve_dc`, and the complex `lti` MNA into the
 //! per-candidate device-build -> DC -> AC -> noise pipeline for the
 //! freepdk45 / sky130 / tsmc28 families, driven by `co_core::campaign`.
@@ -10,10 +10,13 @@
 //!
 //! Every step mirrors the frozen Python scalar path exactly:
 //!
+//! * card: the scalar device wrappers' own request (`device.card_request`:
+//!   binding PDK/model/section/bin, instance overrides, layout, extract width,
+//!   temperature) completed with the candidate geometry/corner/mismatch and
+//!   compiled by the same `CompiledPdk::device_card` the wrappers call — one
+//!   card path, including the TSMC28 `mulu0 -> u0` fold.
 //! * card -> BSIM ABI: `Bsim4ModelCard.__post_init__` semantics (lower-cased
-//!   keys, `level`/`version` dropped) and, for TSMC28 only, the
-//!   `to_bsim4_cards()` `mulu0 -> u0` mobility fold (pop `mulu0`; if != 1.0
-//!   multiply the model's `u0`; error when `u0` is absent).
+//!   keys, `level`/`version` dropped).
 //! * handle build: `co_bsim4::create(polarity, temp_K)` + `set_model*` +
 //!   `set_instance*` + `setup` (the `_NativeDevice.__init__` sequence).
 //! * DC: `transient_engine::solve_dc` — the same kernel the Python rust-engine
@@ -27,7 +30,6 @@
 //!   plus resistor thermal noise `4 k T / R` at the template's shared
 //!   PVT-bound MOS temperature.
 
-use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::Arc;
 
@@ -40,14 +42,15 @@ use co_core::campaign::{
     CandidateEvaluator, CandidateOutcome, band_rms, bw_from_gain, unity_gain_freq,
 };
 use co_core::{lti, mna, transient, transient_engine};
-use co_pdk::CompiledPdk as PdkCompiled;
+use co_pdk::{CompiledPdk as PdkCompiled, DeviceRequest};
+use co_spice::ParamMap;
 
 use crate::campaign::{campaign_bias_schema, parse_campaign_bias};
 use crate::convert::{
     LtiBranchRecord, LtiCccsRecord, LtiCcvsRecord, LtiVccsRecord, LtiVcvsRecord, LtiVoltageRecord,
     TermRecord, optional_field, optional_index, required, term,
 };
-use crate::pdk::pdk_error_to_py;
+use crate::pdk::{PyCompiledPdk, device_request_from_kwargs};
 use crate::transient::CircuitProblem;
 
 /// Boltzmann constant — `noise_solver._KB`.
@@ -57,25 +60,16 @@ const DEFAULT_TEMP: f64 = 300.15;
 /// Candidate-invariant static description of one device slot.
 #[derive(Clone, Debug)]
 pub struct DeviceStatic {
-    /// "nmos" / "pmos" — the `CompiledPdk` polarity request.
-    pub polarity: String,
+    /// The device wrapper's `device_card` request with everything but the
+    /// candidate geometry (`width_um`/`length_um`/`nf`/`mult`), `corner` and
+    /// `mismatch_v` filled in.
+    pub request: DeviceRequest,
     /// +1 NMOS / -1 PMOS — `Bsim4ModelCard.polarity`.
     pub polarity_sign: i32,
     /// Bulk rail voltage (`wrapper.vb`).
     pub vb: f64,
     /// Handle temperature in kelvin (`wrapper.temperature`).
     pub temperature_k: f64,
-    /// Card-selection temperature in Celsius (TSMC28; ignored elsewhere).
-    pub temp_c: f64,
-    /// SKY130 `extract_w` card-bin width in µm (`None` = bin on the actual width).
-    /// Candidate-invariant: it is the device's `extract_w` kwarg / class default,
-    /// not a swept geometry. `None` for FreePDK45/TSMC28 (they bin on corner).
-    pub reference_width_um: Option<f64>,
-    /// TSMC28 explicit macro instance overrides (`instance`); empty elsewhere.
-    pub macro_params: Vec<(String, co_spice::ParamValue)>,
-    /// TSMC28 instance-geometry layout (`None` elsewhere). Regenerated per
-    /// candidate geometry inside the card build, so size sweeps stay exact.
-    pub layout: Option<String>,
     /// AC terminals (d, g, s) — bulk is a fixed `("v", 0.0)` fourth terminal.
     pub ac_d: mna::Term,
     pub ac_g: mna::Term,
@@ -89,8 +83,6 @@ pub struct SiliconTemplate {
     pub pdk: Arc<PdkCompiled>,
     pub bias_names: Vec<String>,
     pub bias_defaults: Vec<f64>,
-    /// True for TSMC28: apply the `mulu0 -> u0` fold when building cards.
-    pub fold_mulu0: bool,
     pub circuit: transient::Problem,
     pub dc_devices: Vec<transient_engine::Device<4>>,
     pub devices: Vec<DeviceStatic>,
@@ -167,8 +159,10 @@ impl Drop for HandleGuard {
 
 /// `Bsim4ModelCard.__post_init__` normalization: lower-case keys, drop
 /// `level`/`version`, reject non-finite values.
-fn normalize_model(params: &HashMap<String, f64>) -> Result<HashMap<String, f64>, String> {
-    let mut out = HashMap::with_capacity(params.len());
+fn normalize_model(params: &ParamMap) -> Result<ParamMap, String> {
+    // Order matters: the native setup is not perfectly order-neutral, and the
+    // reference marshals a card in its own (`dict`) order.
+    let mut out = ParamMap::with_capacity(params.len());
     for (name, value) in params {
         let key = name.to_lowercase();
         if key == "level" || key == "version" {
@@ -183,8 +177,8 @@ fn normalize_model(params: &HashMap<String, f64>) -> Result<HashMap<String, f64>
 }
 
 /// `Bsim4InstanceCard.__post_init__` normalization (lower-case + finite).
-fn normalize_instance(params: &HashMap<String, f64>) -> Result<HashMap<String, f64>, String> {
-    let mut out = HashMap::with_capacity(params.len());
+fn normalize_instance(params: &ParamMap) -> Result<ParamMap, String> {
+    let mut out = ParamMap::with_capacity(params.len());
     for (name, value) in params {
         if !value.is_finite() {
             return Err(format!(
@@ -196,36 +190,30 @@ fn normalize_instance(params: &HashMap<String, f64>) -> Result<HashMap<String, f
     Ok(out)
 }
 
-/// Build one native handle from a compiled numeric card, applying the TSMC28
-/// `mulu0 -> u0` fold when requested. Mirrors `to_bsim4_cards()` +
-/// `_NativeDevice.__init__`.
+/// Build one native handle from the device's card at the candidate geometry.
+/// Mirrors the scalar wrapper's `CompiledPdk.device_card(...)` +
+/// `Bsim4ModelCard`/`Bsim4InstanceCard` + `_NativeDevice.__init__`.
 fn build_handle(
     template: &SiliconTemplate,
     stat: &DeviceStatic,
     geom: &SiliconGeom,
     corner: &str,
 ) -> Result<HandleGuard, String> {
+    let request = DeviceRequest {
+        width_um: geom.w_um,
+        length_um: geom.l_um,
+        nf: geom.nf,
+        mult: geom.mult,
+        corner: Some(corner.to_string()),
+        mismatch_v: geom.delvto,
+        ..stat.request.clone()
+    };
     let card = template
         .pdk
-        .numeric_card(
-            &stat.polarity,
-            corner,
-            stat.temp_c,
-            Some(geom.w_um),
-            Some(geom.l_um),
-            geom.nf,
-            geom.mult,
-            Some(geom.delvto),
-            stat.reference_width_um,
-            stat.layout.as_deref(),
-            &stat.macro_params,
-        )
-        .map_err(|error| format!("numeric card failed: {}", error.message))?;
-    let mut model = normalize_model(&card.model_parameters)?;
-    let mut instance = normalize_instance(&card.instance_parameters)?;
-    if template.fold_mulu0 {
-        co_pdk::apply_mulu0_fold(&mut model, &mut instance).map_err(|error| error.message)?;
-    }
+        .device_card(&request)
+        .map_err(|error| format!("device card failed: {}", error.message))?;
+    let model = normalize_model(&card.model_parameters)?;
+    let instance = normalize_instance(&card.instance_parameters)?;
 
     let handle = unsafe { co_bsim4::create(stat.polarity_sign, stat.temperature_k) };
     if handle.is_null() {
@@ -757,37 +745,15 @@ impl CandidateEvaluator for SiliconEvaluator<'_> {
 // Template / candidate marshalling (mirrors the AFE family's record formats).
 // ---------------------------------------------------------------------------
 
-type SilDeviceRecord = (
-    String, // polarity "nmos"/"pmos"
-    f64,    // vb
-    f64,    // temperature_k
-    f64,    // temp_c (card selection)
+type SilDeviceRecord<'py> = (
+    Bound<'py, PyAny>, // device_card request kwargs (`device.card_request`)
+    i32,               // polarity sign (+1 NMOS / -1 PMOS)
+    f64,               // vb
+    f64,               // temperature_k
     TermRecord,
     TermRecord,
-    TermRecord,            // ac d, g, s
-    Option<f64>,           // reference_width_um (SKY130 extract_w; None elsewhere)
-    Vec<MacroParamRecord>, // TSMC28 explicit macro overrides (empty elsewhere)
-    Option<String>,        // TSMC28 layout (None elsewhere)
+    TermRecord, // ac d, g, s
 );
-/// `(name, number, expression)`: exactly one of number/expression is set.
-pub(crate) type MacroParamRecord = (String, Option<f64>, Option<String>);
-
-pub(crate) fn macro_params_from_records(
-    records: Vec<MacroParamRecord>,
-) -> PyResult<Vec<(String, co_spice::ParamValue)>> {
-    records
-        .into_iter()
-        .map(|(name, number, expression)| match (number, expression) {
-            (Some(value), None) if value.is_finite() => {
-                Ok((name, co_spice::ParamValue::Num(value)))
-            }
-            (None, Some(text)) => Ok((name, co_spice::ParamValue::Str(text))),
-            _ => Err(PyValueError::new_err(format!(
-                "macro parameter {name:?} needs exactly one finite number or expression"
-            ))),
-        })
-        .collect()
-}
 type SilDcDeviceRecord = (Vec<TermRecord>, Vec<i64>);
 type SilResNoiseRecord = (TermRecord, TermRecord, f64);
 
@@ -795,10 +761,15 @@ pub(crate) fn build_silicon_template(
     spec: &Bound<'_, PyDict>,
     circuit: transient::Problem,
 ) -> PyResult<SiliconTemplate> {
-    let pdk_name: String = required(spec, "pdk")?;
-    let root: Option<String> = optional_field(spec, "root")?;
-    let pdk = PdkCompiled::new(&pdk_name, root).map_err(pdk_error_to_py)?;
-    let fold_mulu0 = pdk_name == "tsmc28";
+    // The scalar wrappers' own compiler (same paths, same in-memory cache).
+    let pdk_object = spec
+        .get_item("pdk")?
+        .ok_or_else(|| PyKeyError::new_err("pdk"))?;
+    let pdk = pdk_object
+        .cast::<PyCompiledPdk>()
+        .map_err(|_| PyValueError::new_err("template 'pdk' must be a circuitopt_core.CompiledPdk"))?
+        .borrow()
+        .compiled();
 
     let dc_records: Vec<SilDcDeviceRecord> = required(spec, "dc_devices")?;
     let mut dc_devices = Vec::with_capacity(dc_records.len());
@@ -832,36 +803,22 @@ pub(crate) fn build_silicon_template(
         ));
     }
     let mut devices = Vec::with_capacity(device_records.len());
-    for record in device_records {
-        let polarity = record.0.to_lowercase();
-        let polarity_sign = match polarity.as_str() {
-            "nmos" => 1,
-            "pmos" => -1,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unsupported polarity {other:?} (expected nmos/pmos)"
-                )));
-            }
-        };
-        let ac_d = term(record.4);
-        let ac_g = term(record.5);
-        let ac_s = term(record.6);
-        let reference_width_um = record.7;
-        if reference_width_um.is_some_and(|width| !(width.is_finite() && width > 0.0)) {
+    for (request, polarity_sign, vb, temperature_k, ac_d, ac_g, ac_s) in device_records {
+        if polarity_sign != 1 && polarity_sign != -1 {
             return Err(PyValueError::new_err(
-                "reference_width_um must be a positive finite width or None",
+                "device polarity sign must be +1 or -1",
             ));
         }
+        let request = device_request_from_kwargs(&request)?;
+        let ac_d = term(ac_d);
+        let ac_g = term(ac_g);
+        let ac_s = term(ac_s);
         let node_of = |value: mna::Term| (value.kind == 0).then_some(value.reference);
         devices.push(DeviceStatic {
-            polarity,
+            request,
             polarity_sign,
-            vb: record.1,
-            temperature_k: record.2,
-            temp_c: record.3,
-            reference_width_um,
-            macro_params: macro_params_from_records(record.8)?,
-            layout: record.9,
+            vb,
+            temperature_k,
             ac_d,
             ac_g,
             ac_s,
@@ -993,10 +950,9 @@ pub(crate) fn build_silicon_template(
     let (bias_names, bias_defaults) = campaign_bias_schema(spec)?;
 
     Ok(SiliconTemplate {
-        pdk: Arc::new(pdk),
+        pdk,
         bias_names,
         bias_defaults,
-        fold_mulu0,
         circuit,
         dc_devices,
         devices,

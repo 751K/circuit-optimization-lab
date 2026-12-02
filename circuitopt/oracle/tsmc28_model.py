@@ -101,10 +101,10 @@ class Tsmc28HpcpAdapter(NgspiceProcessAdapter):
         """The native adapter's layout parameters as numbers (``layout`` defaults
         to ``"virtuoso"`` exactly as for ``tsmc28hpcp.*``), so the oracle deck
         and the native card describe the same device."""
-        from ..pdk.tsmc28.library import load_tsmc28_core_library
+        from ..pdk.tsmc28 import macro_parameters
 
         kwargs = dict(device_kwargs or {})
-        return load_tsmc28_core_library().macro_parameters(
+        return macro_parameters(
             polarity, width_um=float(width_um), length_um=float(length_um),
             nf=int(nf), corner=self.normalize_corner(corner or self.default_corner),
             instance=kwargs.get("instance"),

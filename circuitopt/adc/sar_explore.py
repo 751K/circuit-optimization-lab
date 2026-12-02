@@ -63,6 +63,7 @@ from collections import defaultdict
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from .. import diagnostics
 from ..circuit.circuit_loader import CircuitSpec, load_circuit_json
 from .metrics import (dynamic_metrics, sampled_transfer_metrics,
@@ -307,7 +308,7 @@ def evaluate_sar(spec: CircuitSpec, cfg: SarExploreConfig, *, corner=None,
     try:
         convs = _run_sar_conversions(
             spec, vin, scfg, corner, None, workers)
-    except Exception as exc:                       # pragma: no cover - candidate skip
+    except NUMERICAL_FAILURES as exc:                       # pragma: no cover - candidate skip
         diagnostics.note("sar_explore.conversion_fail", exc)
         return None
 
@@ -363,7 +364,7 @@ def evaluate_sar(spec: CircuitSpec, cfg: SarExploreConfig, *, corner=None,
         try:
             metrics.update(
                 _dynamic_sar_metrics(spec, scfg, cfg.dynamic, corner, workers))
-        except Exception as exc:                   # pragma: no cover - dynamic skip
+        except NUMERICAL_FAILURES as exc:                   # pragma: no cover - dynamic skip
             diagnostics.note("sar_explore.dynamic_fail", exc)
     return metrics
 

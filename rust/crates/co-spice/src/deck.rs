@@ -1,6 +1,6 @@
 //! SPICE/HSPICE model-library deck parser.
 //!
-//! A 1:1 port of `circuitopt/spice/parser.py` (the frozen Python reference). It
+//! Ported from the former Python deck parser, whose behaviour it keeps. It
 //! turns a model delivery into an in-memory AST without evaluating foundry
 //! expressions: continuations, inline/line comments, library sections, model
 //! cards, and subcircuits. The hand-written scanners reproduce the reference's

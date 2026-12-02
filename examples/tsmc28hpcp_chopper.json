@@ -312,8 +312,7 @@
       "input_drive": {
         "vinp": 0.5,
         "vinn": -0.5
-      },
-      "time_domain": true
+      }
     },
     "pnoise": {
       "freqs": {
@@ -326,7 +325,6 @@
         "vinp": 0.5,
         "vinn": -0.5
       },
-      "time_domain": true,
       "band": [
         1000.0,
         1000000.0

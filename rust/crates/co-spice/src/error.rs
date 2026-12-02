@@ -28,6 +28,20 @@ pub enum ErrorKind {
     Syntax,
     /// Maps to `SpiceElaborationError` (a direct `ValueError` subclass).
     Elaboration,
+    /// Maps to `SpectreModelSyntaxError` (a direct `ValueError` subclass):
+    /// malformed Spectre model-library structure.
+    SpectreModelSyntax,
+    /// Maps to `OSError`: a library file could not be read.
+    Io,
+    /// A raw Python arithmetic exception (`ZeroDivisionError`,
+    /// `OverflowError`, `ValueError: math domain error` ...) raised inside an
+    /// expression. The reference never lets one escape an evaluation: the
+    /// innermost lazy parameter (`failed to evaluate parameter 'x': ...`) or
+    /// the top-level `evaluate` (`failed to evaluate expression '...': ...`)
+    /// rewraps it as a `SpiceExpressionError`, and [`crate::ScopeInner`] does
+    /// the same. Should one ever reach the boundary it maps to
+    /// `SpiceExpressionError`.
+    Arithmetic,
 }
 
 /// A parse/evaluation failure carrying its target Python exception class.
@@ -41,6 +55,14 @@ impl SpiceError {
     pub fn expression(message: impl Into<String>) -> Self {
         Self {
             kind: ErrorKind::Expression,
+            message: message.into(),
+        }
+    }
+
+    /// A raw arithmetic failure (see [`ErrorKind::Arithmetic`]).
+    pub fn arithmetic(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Arithmetic,
             message: message.into(),
         }
     }
@@ -71,6 +93,39 @@ impl SpiceError {
             kind: ErrorKind::Elaboration,
             message: message.into(),
         }
+    }
+}
+
+impl SpiceError {
+    pub fn spectre_model_syntax(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::SpectreModelSyntax,
+            message: message.into(),
+        }
+    }
+
+    pub fn io(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Io,
+            message: message.into(),
+        }
+    }
+
+    /// The symbol an unknown-symbol error names, if this is one.
+    ///
+    /// Mirrors the TSMC65 adapter's `_UNKNOWN_SYMBOL` regex
+    /// (`unknown HSPICE symbol '([^']+)'`, searched in `str(exc)`), so a caller
+    /// can inject a nominal value for that symbol and retry. Unknown
+    /// *functions* (`unknown HSPICE function ...`) return `None`.
+    pub fn unknown_symbol_name(&self) -> Option<&str> {
+        if self.kind != ErrorKind::UnknownSymbol {
+            return None;
+        }
+        const MARKER: &str = "unknown HSPICE symbol '";
+        let start = self.message.find(MARKER)? + MARKER.len();
+        let rest = &self.message[start..];
+        let end = rest.find('\'')?;
+        (end > 0).then(|| &rest[..end])
     }
 }
 

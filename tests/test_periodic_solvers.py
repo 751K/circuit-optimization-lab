@@ -1,9 +1,8 @@
 import numpy as np
 import pytest
 
-from circuitopt.analysis.adaptive_config import AdaptiveConfig, adaptive_lte_wrms, adaptive_next_h
+from circuitopt.analysis.adaptive_config import AdaptiveConfig
 from circuitopt.analysis.pac_solver import pac_solve
-from circuitopt._engine import current_engine
 from circuitopt.analysis.pnoise_solver import (
     _fold_terminal_noise_source,
     _psd_matrix_sqrt,
@@ -50,7 +49,6 @@ def test_generic_pac_solves_non_chopper_rc_lowpass():
     expected = 1.0 / (1.0 + 2j * np.pi * freqs * R * C)
     np.testing.assert_allclose(np.abs(pac["response"]), np.abs(expected), rtol=1e-6)
     assert pac["method"] == "lti_ac_fast_path"
-    assert pac["pac_period_runs"] == 0
 
 
 def test_pss_analytic_jacobian_matches_fd_jacobian():
@@ -71,80 +69,50 @@ def test_pss_analytic_jacobian_matches_fd_jacobian():
                for h in ana["shooting_history"])
 
 
-def test_generic_analytic_pac_matches_rc_transfer():
-    # The analytic-adjoint kernel reduces to the exact RC transfer on an LTI orbit,
-    # with no per-frequency transient runs (O(1) linear solve each).
-    R = 1e5
-    C = 1e-9
-    period = 1e-3
-    t = np.linspace(0.0, period, 101)
-    topo = _rc_lowpass_topology(R, C)
-    pss = pss_solve(
-        {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
-        inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
-        V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
-    )
-    freqs = np.array([100.0, 500.0, 1000.0])
-    pac = pac_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
-        lti_fast_path=False, analytic=True, max_sideband=8, n_period_samples=40,
-        discrete=False,
-    )
-    expected = 1.0 / (1.0 + 2j * np.pi * freqs * R * C)
-    assert pac["method"] == "pss_analytic_adjoint"
-    assert pac["pac_period_runs"] == 0
-    assert pac["pac_condition_computed"] is False
-    # v2.0.0: rust is the only engine, so the rust linearization/HB path always runs.
-    assert current_engine() == "rust"
-    assert pac["pac_rust_linearization_used"] is True
-    assert pac["pac_rust_hb_used"] is True
-    np.testing.assert_allclose(pac["response"], expected, rtol=1e-6)
-
-    with_condition = pac_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
-        lti_fast_path=False, analytic=True, max_sideband=8, n_period_samples=40,
-        compute_condition=True, discrete=False,
-    )
-    assert with_condition["pac_condition_computed"] is True
-    np.testing.assert_allclose(with_condition["response"], pac["response"],
-                               rtol=0, atol=0)
-
-    profiled = pac_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss, input_drive={"vin": 1.0},
-        lti_fast_path=False, analytic=True, max_sideband=8, n_period_samples=40,
-        profile=True, discrete=False,
-    )
-    assert profiled["pac_condition_computed"] is True
-
-
-def test_generic_pac_reuses_pss_attached_linearization_cache():
+def test_generic_pac_reuses_pss_attached_operator_cache():
+    # The orbit record and its factored operator live on the PSS result: a
+    # second PAC on the same orbit builds neither again, and
+    # cache_linearization=False leaves nothing behind.
     period = 1e-3
     t = np.linspace(0.0, period, 101)
     topo = _rc_lowpass_topology()
-    pss = pss_solve(
-        {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
-        inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
-        V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
-    )
 
+    def orbit():
+        return pss_solve(
+            {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
+            inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
+            V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
+        )
+
+    pss = orbit()
     freqs = np.array([100.0, 500.0])
     first = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                      input_drive={"vin": 1.0}, lti_fast_path=False, analytic=False)
+                      input_drive={"vin": 1.0}, lti_fast_path=False)
+    record = dict(pss["_discrete_record_cache"])
+    operators = dict(pss["_discrete_operator_cache"])
+    assert len(record) == 1 and len(operators) == 1
     second = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                       input_drive={"vin": 1.0}, lti_fast_path=False, analytic=False)
+                       input_drive={"vin": 1.0}, lti_fast_path=False)
     overlap = pac_solve({}, {"VIN": 0.0}, np.array([500.0, 1000.0]),
                         pss_result=pss, input_drive={"vin": 1.0},
-                        lti_fast_path=False, analytic=False)
-
-    assert first["pac_period_runs"] == 1 + 2 * len(freqs)
-    assert first["pac_state_cache_hit"] is False
-    assert second["pac_period_runs"] == 0
-    assert second["pac_state_cache_hit"] is True
-    assert second["pac_input_cache_hits"] == len(freqs)
-    assert overlap["pac_state_cache_hit"] is True
-    assert overlap["pac_input_cache_hits"] == 1
-    assert overlap["pac_input_period_runs"] == 2
+                        lti_fast_path=False)
+    assert all(pss["_discrete_record_cache"][k] is v for k, v in record.items())
+    assert all(pss["_discrete_operator_cache"][k] is v
+               for k, v in operators.items())
+    assert len(pss["_discrete_operator_cache"]) == 1
     np.testing.assert_allclose(second["response"], first["response"], rtol=0, atol=0)
+    np.testing.assert_allclose(overlap["response"][0], first["response"][1],
+                               rtol=0, atol=0)
+
+    uncached_pss = orbit()
+    uncached = pac_solve({}, {"VIN": 0.0}, freqs, pss_result=uncached_pss,
+                         input_drive={"vin": 1.0}, lti_fast_path=False,
+                         cache_linearization=False)
+    assert uncached["pac_cache_enabled"] is False
+    assert not uncached_pss.get("_discrete_record_cache")
+    assert not uncached_pss.get("_discrete_operator_cache")
+    np.testing.assert_allclose(uncached["response"], first["response"],
+                               rtol=0, atol=0)
 
 
 def test_generic_pnoise_includes_resistor_thermal_noise():
@@ -162,14 +130,13 @@ def test_generic_pnoise_includes_resistor_thermal_noise():
     freqs = np.array([10.0, 100.0, 1000.0])
     pnoise = pnoise_solve(
         {}, {"VIN": 0.0}, freqs, pss_result=pss, max_sideband=0,
-        n_period_samples=32, gains=np.ones_like(freqs),
+        gains=np.ones_like(freqs),
     )
 
     z = 1.0 / (1.0 / R + 2j * np.pi * freqs * C)
     expected = np.abs(z) ** 2 * (4.0 * _KB * _TEMP / R)
     np.testing.assert_allclose(pnoise["out_psd"], expected, rtol=1e-5)
     assert pnoise["method"] == "lti_noise_fast_path"
-    assert pnoise["pnoise_hb_solve_count"] == 0
 
 
 def test_correlated_terminal_noise_fold_matches_stationary_quadratic_form():
@@ -214,7 +181,7 @@ def test_discrete_pac_and_pnoise_match_the_rc_transfer():
     # orbit. On an LTI orbit that is the integrator's transfer of the RC, so
     # it agrees with the exact one to the integrator's accuracy, and the
     # adjoint (the transpose of the same operator) folds the resistor noise
-    # to the HB result (exact for an LTI orbit) to the same accuracy.
+    # to the exact RC output noise to the same accuracy.
     R = 1e5
     C = 1e-9
     period = 1e-3
@@ -238,13 +205,14 @@ def test_discrete_pac_and_pnoise_match_the_rc_transfer():
     common = dict(max_sideband=2, gains=np.ones_like(freqs),
                   lti_fast_path=False, cache_linearization=False)
     disc = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, **common)
-    hb = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                      n_period_samples=64, discrete=False, **common)
     assert disc["method"] == "pss_discrete_orbit_adjoint"
-    np.testing.assert_allclose(disc["out_psd"], hb["out_psd"], rtol=2e-3)
+    assert disc["pnoise_discrete_steps"] >= len(t) - 1
+    z = 1.0 / (1.0 / R + 2j * np.pi * freqs * C)
+    exact = np.abs(z) ** 2 * (4.0 * _KB * _TEMP / R)
+    np.testing.assert_allclose(disc["out_psd"], exact, rtol=2e-3)
 
 
-def test_generic_pnoise_reuses_hb_and_adjoint_cache():
+def test_generic_pnoise_reuses_orbit_sources_and_operator():
     R = 1e5
     C = 1e-9
     period = 1e-3
@@ -257,130 +225,18 @@ def test_generic_pnoise_reuses_hb_and_adjoint_cache():
     )
 
     freqs = np.array([10.0, 100.0, 1000.0])
-    first = pnoise_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss, max_sideband=1,
-        n_period_samples=32, gains=np.ones_like(freqs), lti_fast_path=False,
-        discrete=False,
-    )
-    second = pnoise_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss, max_sideband=1,
-        n_period_samples=32, gains=np.ones_like(freqs), lti_fast_path=False,
-        discrete=False,
-    )
+    kwargs = dict(max_sideband=1, gains=np.ones_like(freqs),
+                  lti_fast_path=False)
+    first = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, **kwargs)
+    operators = dict(pss["_discrete_operator_cache"])
+    second = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, **kwargs)
 
-    assert first["method"] == "pss_harmonic_balance_conversion_matrix"
+    assert first["method"] == "pss_discrete_orbit_adjoint"
     assert first["pnoise_linearization_cache_hit"] is False
-    assert first["pnoise_hb_cache_hit"] is False
-    assert first["pnoise_hb_solve_count"] == len(freqs)
     assert second["pnoise_linearization_cache_hit"] is True
-    assert second["pnoise_hb_cache_hit"] is True
-    assert second["pnoise_adjoint_cache_hits"] == len(freqs)
-    assert second["pnoise_hb_solve_count"] == 0
+    assert all(pss["_discrete_operator_cache"][k] is v
+               for k, v in operators.items())
     np.testing.assert_allclose(second["out_psd"], first["out_psd"], rtol=0, atol=0)
-
-
-def test_generic_pnoise_method_matches_time_domain_flag():
-    R = 1e5
-    C = 1e-9
-    period = 1e-3
-    t = np.linspace(0.0, period, 101)
-    topo = _rc_lowpass_topology(R, C)
-    pss = pss_solve(
-        {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
-        inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
-        V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
-    )
-
-    freqs = np.array([10.0, 100.0])
-    common = dict(
-        max_sideband=1, n_period_samples=32, gains=np.ones_like(freqs),
-        lti_fast_path=False, cache_linearization=False,
-    )
-    td = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                      time_domain=True, discrete=False, **common)
-    hb = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss,
-                      time_domain=False, discrete=False, **common)
-    default = pnoise_solve({}, {"VIN": 0.0}, freqs, pss_result=pss, **common)
-
-    assert default["pnoise_discrete_used"] is True
-    assert default["pnoise_conversion"] == "discrete"
-    assert default["method"] == "pss_discrete_orbit_adjoint"
-
-    assert td["pnoise_time_domain_used"] is True
-    assert td["pnoise_conversion"] == "time_domain"
-    assert td["method"] == "pss_time_domain_floquet_adjoint"
-    assert hb["pnoise_time_domain_used"] is False
-    assert hb["pnoise_conversion"] == "harmonic_balance"
-    assert hb["method"] == "pss_harmonic_balance_conversion_matrix"
-
-
-def test_generic_pnoise_sparse_and_iterative_solvers_match_dense():
-    R = 1e5
-    C = 1e-9
-    period = 1e-3
-    t = np.linspace(0.0, period, 101)
-    topo = _rc_lowpass_topology(R, C)
-    pss = pss_solve(
-        {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
-        inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
-        V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
-    )
-
-    freqs = np.array([10.0, 100.0, 1000.0])
-    common = dict(
-        max_sideband=2, n_period_samples=32, gains=np.ones_like(freqs),
-        lti_fast_path=False, cache_linearization=False, discrete=False,
-    )
-    dense = pnoise_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss,
-        hb_solver="dense", **common)
-    sparse = pnoise_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss,
-        hb_solver="sparse", **common)
-    iterative = pnoise_solve(
-        {}, {"VIN": 0.0}, freqs, pss_result=pss,
-        hb_solver="iterative", iterative_tol=1e-12, **common)
-
-    assert dense["pnoise_hb_solver"] == "dense"
-    assert sparse["pnoise_hb_solver"] == "sparse"
-    assert iterative["pnoise_hb_solver"] == "iterative"
-    assert sparse["pnoise_hb_sparse_density"] < 1.0
-    assert iterative["pnoise_hb_preconditioner"] == "block_jacobi"
-    assert iterative["pnoise_hb_block_preconditioner_count"] == len(freqs)
-    assert iterative["pnoise_hb_iterative_fallbacks"] == 0
-    assert max(iterative["pnoise_hb_iterative_iterations"]) <= 2
-    np.testing.assert_allclose(sparse["out_psd"], dense["out_psd"],
-                               rtol=1e-8, atol=1e-30)
-    np.testing.assert_allclose(iterative["out_psd"], dense["out_psd"],
-                               rtol=1e-8, atol=1e-30)
-
-
-def test_pnoise_reports_sparse_solver_degradation(monkeypatch):
-    import circuitopt.analysis.pnoise_solver as pns
-
-    R = 1e5
-    C = 1e-9
-    period = 1e-3
-    t = np.linspace(0.0, period, 101)
-    topo = _rc_lowpass_topology(R, C)
-    pss = pss_solve(
-        {}, {"VIN": 0.0}, period, topo=topo, tgrid=t,
-        inputs={"vin": np.zeros_like(t)}, node_inputs={"VIN": "vin"},
-        V0=np.array([0.0]), residual_tol=1e-12, max_shooting_iters=2,
-    )
-    monkeypatch.setattr(pns, "_sp", None)
-    monkeypatch.setattr(pns, "_spla", None)
-
-    with pytest.warns(RuntimeWarning, match="falling back to dense"):
-        pn = pnoise_solve(
-            {}, {"VIN": 0.0}, np.array([100.0]), pss_result=pss,
-            max_sideband=1, n_period_samples=32, gains=np.ones(1),
-            lti_fast_path=False, cache_linearization=False, hb_solver="sparse",
-            discrete=False,
-        )
-    assert pn["pnoise_hb_solver"] == "dense"
-    assert pn["pnoise_degraded"] is True
-    assert any(w["code"] == "hb_sparse_unavailable" for w in pn["pnoise_warnings"])
 
 
 def test_gear2_is_second_order_on_rc_lowpass():
@@ -476,18 +332,6 @@ def test_transient_rejects_removed_cap_modes():
             transient({}, {"VIN": 0.0}, t, **{knob: value}, **common)
 
 
-def test_adaptive_step_policy_sanity():
-    # The numba `_impl` twins of these helpers were removed in v2.0.0;
-    # circuitopt.analysis.adaptive_config is the single source. Lock the formula shape.
-    v_half = np.array([1.0, -2.0, 3.0])
-    v_full = np.array([1.0002, -1.9997, 2.9995])
-    err = adaptive_lte_wrms(v_half, v_full, 2, 1e-4, 1e-6, 1e-12)
-    assert np.isfinite(err) and err > 0.0
-    assert adaptive_next_h(1e-6, 0.0) > 1e-6          # tiny error -> grow (capped)
-    assert adaptive_next_h(1e-6, np.inf) < 1e-6       # huge error -> shrink
-    assert adaptive_next_h(1e-6, 7.0) < adaptive_next_h(1e-6, 0.2)  # monotone
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -516,8 +360,7 @@ def test_adaptive_pss_inputs_match_orbit_grid():
     assert pss["adaptive"] is True
     assert len(pss["inputs"]["vin"]) == len(pss["t"])
     pac = pac_solve({}, {"VIN": 0.0}, np.array([100.0]), pss_result=pss,
-                    input_drive={"vin": 1.0}, lti_fast_path=False,
-                    analytic=True, max_sideband=1, n_period_samples=16)
+                    input_drive={"vin": 1.0}, lti_fast_path=False)
     assert np.isfinite(pac["gains"][0])
 
 
@@ -552,14 +395,13 @@ def test_adaptive_pss_warmup_returns_deterministic_final_grid():
 
     pac = pac_solve(
         {}, {"VIN": 0.0}, np.array([100.0]), pss_result=pss,
-        input_drive={"vin": 1.0}, lti_fast_path=False,
-        analytic=True, max_sideband=1, n_period_samples=16)
+        input_drive={"vin": 1.0}, lti_fast_path=False)
     assert pac["pss"] is pss
     assert np.isfinite(pac["gains"][0])
     pnoise = pnoise_solve(
         {}, {"VIN": 0.0}, np.array([100.0]), pss_result=pss,
         fundamental=1.0 / period, input_drive={"vin": 1.0},
-        lti_fast_path=False, max_sideband=1, n_period_samples=16)
+        lti_fast_path=False, max_sideband=1)
     assert pnoise["pss"] is pss
     assert np.isfinite(pnoise["out_psd"][0])
 
@@ -707,9 +549,9 @@ def _sky130_chopper_pss(n_points=41):
     pytest.importorskip("circuitopt_core")
     from pathlib import Path
 
-    from circuitopt.pdk.sky130.library import _BUNDLED_CARD_DIR
+    from circuitopt.pdk.compiled import SKY130_BUNDLED_CARD_DIR as card_dir
 
-    if not _BUNDLED_CARD_DIR.exists() or not any(_BUNDLED_CARD_DIR.iterdir()):
+    if not card_dir.exists() or not any(card_dir.iterdir()):
         pytest.skip("SKY130 bundled cards not present")
 
     from circuitopt.analysis import analysis_dispatch as ad
@@ -755,7 +597,7 @@ def test_pnoise_solves_the_operating_point_only_for_gated_devices():
             return pnoise_solve(
                 spec.sizes, spec.bias, freqs, pss_result=pss,
                 binding=spec.binding(), fundamental=250e3,
-                max_sideband=1, n_period_samples=8, cache_linearization=False,
+                max_sideband=1, cache_linearization=False,
                 input_drive={"vinp": 0.5, "vinn": -0.5},
                 **kwargs,
             ), len(calls)
@@ -767,20 +609,20 @@ def test_pnoise_solves_the_operating_point_only_for_gated_devices():
         f"{ungated_calls} operating-point solves for devices nothing gates")
 
     gated, gated_calls = run(gds_noise_devices=[names[0]])
-    # One solve per orbit sample for the one gated device -- the gate is
+    # One solve per orbit step for the one gated device -- the gate is
     # still wired up.
-    assert gated_calls == gated["n_period_samples"], gated_calls
+    assert gated_calls == gated["pnoise_discrete_steps"], gated_calls
     # Gating replaces that device's terminal noise with 4kT*gds, so the two
     # runs must not agree; a vacuous gate would make this test pass trivially.
     assert not np.allclose(
         gated["out_psd"], ungated["out_psd"], rtol=1e-9, atol=0.0)
 
 
-def _pnoise_on(spec, pss, samples=8, **kwargs):
+def _pnoise_on(spec, pss, **kwargs):
     return pnoise_solve(
         spec.sizes, spec.bias, np.array([1e3, 1e4]), pss_result=pss,
         binding=spec.binding(), fundamental=250e3, max_sideband=1,
-        n_period_samples=samples, cache_linearization=False,
+        cache_linearization=False,
         input_drive={"vinp": 0.5, "vinn": -0.5}, **kwargs,
     )
 
@@ -832,7 +674,7 @@ def test_batched_terminal_noise_matches_the_scalar_adapter(monkeypatch):
     # sample, at both probe frequencies, and the batched run did none of that.
     assert sorted(set(scalar_calls)) == [1.0, 10.0]
     assert len(scalar_calls) == (
-        2 * scalar["n_period_samples"] * len(pss["topology"].devices))
+        2 * scalar["pnoise_discrete_steps"] * len(pss["topology"].devices))
 
     np.testing.assert_allclose(
         batched["out_psd"], scalar["out_psd"], rtol=1e-12, atol=0.0)
@@ -849,9 +691,9 @@ def test_terminal_noise_batch_failure_falls_back_without_partial_grids(monkeypat
     """
     # Several blocks wide, so the failure genuinely lands mid-orbit: the first
     # block is written before the second one dies.
-    samples = 4 * _device_batch_width()
     spec, pss = _sky130_chopper_pss()
-    reference = _pnoise_on(spec, pss, samples=samples)
+    reference = _pnoise_on(spec, pss)
+    assert reference["pnoise_discrete_steps"] > 2 * _device_batch_width()
 
     import circuitopt.analysis.pnoise_solver as pns
     from circuitopt.circuit import _device_batch
@@ -866,7 +708,7 @@ def test_terminal_noise_batch_failure_falls_back_without_partial_grids(monkeypat
         return original_noise(self, frequencies)
 
     monkeypatch.setattr(_device_batch.NativeOrbitBatch, "noise", dying_noise)
-    recovered = _pnoise_on(spec, pss, samples=samples)
+    recovered = _pnoise_on(spec, pss)
 
     assert state["calls"] > 1, "the batch never reached the failure point"
     assert pns.open_orbit_batch is not None
@@ -975,12 +817,12 @@ def test_orbit_batch_result_is_independent_of_the_block_width(monkeypatch, width
 
     monkeypatch.setattr(_device_batch, "ORBIT_BATCH_SAMPLES", width)
     spec, pss = _sky130_chopper_pss()
-    batched = _pnoise_on(spec, pss, samples=8)
+    batched = _pnoise_on(spec, pss)
 
     import circuitopt.analysis.pnoise_solver as pns
 
     monkeypatch.setattr(pns, "open_orbit_batch", lambda *a, **k: None)
-    scalar = _pnoise_on(spec, pss, samples=8)
+    scalar = _pnoise_on(spec, pss)
 
     np.testing.assert_allclose(
         batched["out_psd"], scalar["out_psd"], rtol=1e-12, atol=0.0)
@@ -1006,52 +848,32 @@ def test_psd_matrix_sqrt_stacks_without_changing_a_single_matrix():
                 rtol=0.0, atol=0.0)
 
 
-def test_pac_forcing_solve_is_shared_across_frequencies():
-    """Hoisting the forcing solve out of the frequency loop must not change it.
+def test_pac_frequencies_solve_together_as_they_do_alone():
+    """A multi-frequency PAC must equal the same frequencies solved one by one.
 
-    Every frequency's per-sample right-hand side is now solved in one
-    multi-right-hand-side call per orbit sample instead of one call per
-    (sample, frequency): same factorization, same LAPACK routine, only a
-    different `nrhs`.
+    The operator factors every orbit step once and then runs the frequencies
+    in parallel; only the phases and the boundary system depend on frequency.
+    A frequency index rolled, reversed or shared between workers is O(1)
+    wrong, so the tolerance only has to admit a different summation order.
 
-    NOT bit-exact, and asserting that it was is what broke this test on Linux
-    and Windows while it passed on macOS. `?getrs` reaches `?trsm`, and every
-    tuned BLAS dispatches nrhs=1 to a different kernel from nrhs>1 -- different
-    blocking, different vectorization, so a different summation order. Accelerate
-    happened to agree; OpenBLAS/MKL differ in the last bit (reported: 2.8e-17
-    absolute, 1.6e-17 relative, ~0.07 ULP).
-
-    So the tolerance has to admit reassociation while still catching what this
-    test is for. Verified by mutation at rtol=1e-12: rolling the consumer's
-    frequency index, reversing the frequency axis during assembly, and laying
-    the right-hand sides out row-wise all fail. Those are O(1) wrong, twelve
-    orders above the floor set here.
-
-    Scope, so nobody over-trusts it: both sides call the same function, so this
-    can only see errors that depend on `len(freqs)`. An error in the solve
-    itself — every sample reusing sample 0's factorization, say — corrupts the
-    batched and the one-at-a-time runs identically and passes. That class is
-    covered by the golden-corpus comparisons, not here.
+    Scope: both sides use the same operator, so this sees only errors that
+    depend on ``len(freqs)``. An error in the step factorization corrupts both
+    identically; that class is covered by the calibration and golden
+    comparisons.
     """
     spec, pss = _sky130_chopper_pss()
     freqs = np.array([1e3, 3e3, 1e4, 3e4])
 
-    def run():
-        return pac_solve(
-            spec.sizes, spec.bias, freqs, pss_result=pss, binding=spec.binding(),
-            input_drive={"vinp": 0.5, "vinn": -0.5}, time_domain=True,
-            td_n_period_samples=16, cache_linearization=False, cache_forcing=False,
-        )
-
-    batched = run()
+    batched = pac_solve(
+        spec.sizes, spec.bias, freqs, pss_result=pss, binding=spec.binding(),
+        input_drive={"vinp": 0.5, "vinn": -0.5}, cache_linearization=False)
+    assert batched["method"] == "pss_discrete_orbit"
     one_at_a_time = np.empty(len(freqs), dtype=complex)
     for index, frequency in enumerate(freqs):
         single = pac_solve(
             spec.sizes, spec.bias, np.array([frequency]), pss_result=pss,
             binding=spec.binding(), input_drive={"vinp": 0.5, "vinn": -0.5},
-            time_domain=True, td_n_period_samples=16,
-            cache_linearization=False, cache_forcing=False,
-        )
+            cache_linearization=False)
         one_at_a_time[index] = single["response"][0]
 
     np.testing.assert_allclose(

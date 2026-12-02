@@ -16,18 +16,17 @@
 - 噪声分析，包括闪烁噪声和热噪声。
 - 瞬态响应仿真。
 - 周期稳态（PSS）shooting 求解。
-- PSS 辅助的 PAC（周期 AC），默认直接在引擎对轨道的离散上求解（精确离散时域），
-  重采样的解析伴随谐波平衡、均匀网格 time-domain Floquet shooting 和有限差分
-  shooting 保留为对照路径。
-- 周期 PNoise，默认是同一个离散算子的伴随，每个噪声源逐步求值；谐波平衡和均匀网格
-  time-domain Floquet-adjoint 为对照路径；含循环平稳噪声折叠。
+- PSS 辅助的 PAC（周期 AC），直接在引擎对轨道的离散上求解（精确离散时域）：
+  没有重采样，也没有边带截断。
+- 周期 PNoise：同一个离散算子的伴随，每个噪声源逐步求值，再做循环平稳噪声折叠。
 - 工艺角与逐器件 mismatch 扰动。
 - 面向 Cadence/Spectre 的验证，涵盖工作点、AC、噪声、瞬态、PSS、PAC 和 PNoise 行为。
 
 实现刻意保持小而自包含，包含 `__init__.py`、CLI 入口 `__main__.py`、校准/PSF/Cadence 网表辅助模块、共享诊断/profiling
 模块、主求解器栈、一套 ML surrogate 层（数据集构建、surrogate 训练、筛选-校验优化器）、接入同一套
-`TransistorModel` 接口的三个硅 PDK——SKY130（随包解析卡 + 原生 Berkeley BSIM4.5）、FreePDK45（平铺卡解析 +
-原生 Berkeley BSIM4.5）与 TSMC28HPC+（内部 HSPICE 解析器 + 同一原生后端）——
+`TransistorModel` 接口的五个硅 PDK——SKY130（随包解析卡）、FreePDK45（平铺卡）、TSMC28HPC+ 与 TSMC65N
+（HSPICE 模型库）、GPDK045（Spectre 模型库），均由 Rust core（`co-spice` + `co-pdk`）编译成 BSIM4 卡、
+由原生 Berkeley BSIM4.5 求值——
 以及架在整个栈之上的可选本地 HTTP 服务层（`circuitopt/service/`）。
 
 ## 文件结构
@@ -35,9 +34,8 @@
 ```text
 circuitopt/
   analysis/            原生器件引擎上的各类分析（DC/AC/噪声/瞬态/周期，以及 dispatch）。
-    ac_mna.py          MNA stamp 原语。
     ac_solver.py       纯 AC 小信号求解器：DC 工作点 + AC 响应（ac_solve）。
-    adaptive_config.py 自适应步进配置共享类型和工具函数。
+    adaptive_config.py 自适应步进配置共享类型。
     analysis_dispatch.py JSON 分析配置 dispatch 入口。
     analysis_options.py 面向 JSON dispatch 的中央求解器选项注册表。
     chopper.py         理想与 PMOS 开关差分 chopper 分析。
@@ -50,7 +48,7 @@ circuitopt/
     parasitic_sensitivity.py 各节点寄生电容灵敏度和前仿误差带。
     periodic_discrete.py 在引擎对轨道的离散上求 PAC/PNoise
                         （只做编排；数值计算在 Rust core 的 `co_core::periodic_orbit`）。
-    pnoise_solver.py   通用 PNoise 求解器（离散伴随；HB + TD adjoint）。
+    pnoise_solver.py   通用 PNoise 求解器（离散轨道伴随 + 噪声折叠）。
     pole_zero.py       AC 结果的零极点、节点归因和相位裕度预算。
     pss_solver.py      基于 transient shooting 的 PSS 求解器。
     startup.py         上电检查：从全关断状态给电源加斜坡，与 DC 工作点比较。
@@ -97,8 +95,15 @@ circuitopt/
   psf.py               Spectre PSFASCII 参考数据解析器。
   calibration.py       本地结果与 Cadence 参考的校准/比较工具。
   cadence_netlist.py   用于验证的 Spectre 网表生成工具。
-  pdk/freepdk45/       平铺模型卡加载器与原生 FreePDK45 nmos/pmos 适配器。
-  pdk/sky130/          随包解析卡加载器与原生 SKY130 nmos/pmos 适配器。
+  pdk/                 编译 PDK core 之上的硅 PDK 注册层（建卡在 Rust 中完成）。
+    native_device.py   NativeBsim4Fet：所有 PDK 共用的唯一器件包装（卡请求 → BSIM4 卡 → 原生求值）。
+    compiled.py        路径解析、每个 PDK 共享一个 circuitopt_core.CompiledPdk、按 PDK 重抛错误类。
+    errors.py          各 PDK 的模型错误类（均为 ValueError 子类）。
+    freepdk45/ sky130/ tsmc28/ tsmc65/ gpdk045/
+                       各 PDK 的常量/规范化函数（__init__）+ device.py 中的器件子类与注册；
+                       gpdk045/passive_expansion.py 整理电阻/MIM 电容展开结果。
+  spice/               基于 core 网表读取器的 Spectre 电路网表导入（spectre_import.py）；
+                       SPICE/Spectre 解析与表达式求值全部在 co-spice 中。
   compact_models/bsim4/ 原生 Berkeley BSIM4 host、ABI，以及连到编译 Rust core 的 ctypes 桥接层。
   oracle/              独立的 ngspice 参考 oracle + 双引擎交叉比对（不在生产路径上）。
     __init__.py        仅包说明；生产分析路径不 import oracle/。
@@ -112,12 +117,6 @@ circuitopt/
     ngspice_ac.py      整电路 .ac / .noise / .op / 环路增益 ngspice oracle。
     ngspice_transient.py 整电路 .tran ngspice oracle（也是 `*_ngspice` 瞬态后端）。
     engine_crosscheck.py 双引擎交叉比对（原生 vs ngspice）+ `ensure_oracle_registered`。
-  freepdk45_model.py, sky130_model.py, tsmc28_model.py, ngspice_*.py, engine_crosscheck.py
-                       已弃用的单版本兼容 shim：别名到 circuitopt.oracle.<name>，导入时发出警告。
-  ac_solver.py, topology.py, corners.py, sar.py, ...（每个移入
-                       analysis/ circuit/ campaign/ adc/ 的模块）
-                       子包拆分前旧路径上的单版本弃用 shim：各自别名到
-                       circuitopt.<pkg>.<name>，导入时发出警告。
   service/             可选的本地 FastAPI HTTP 服务层（`serve` extra）——见下文。
     __init__.py        只重导出 CLI 胶水代码；从不 import fastapi（import circuitopt 保持无 fastapi 依赖）。
     app.py             create_app() —— /api/v1 路由（health/capabilities/validate/solve/jobs/*）；薄适配，无数值逻辑。
@@ -153,7 +152,7 @@ flowchart TB
     direction LR
     D1["circuit_loader"]
     D2["device_factory"]
-    D3["pdk/* · compact_models/bsim4<br/>spice/*"]
+    D3["pdk/* · compact_models/bsim4<br/>spice/spectre_import"]
   end
 
   subgraph SOLV["L2–L4 — 求解器"]
@@ -223,7 +222,6 @@ circuit/topology.py    <- 无内部依赖
 circuit/compiled_topology.py <- 无内部依赖; 运行时消费 Topology 形状的对象
 circuit/device_model.py <- 无内部依赖 （仅 abc / dataclasses）
 circuit/device_batch.py <- circuit/_device_batch
-analysis/ac_mna.py     <- 无内部依赖
 run_contract.py        <- 无内部依赖 （analysis/dc_measurements 为延迟导入）
 analysis/analysis_options.py <- 无内部依赖 （注册表）
 analysis/adaptive_config.py <- 无内部依赖 （仅 dataclass）
@@ -243,9 +241,7 @@ _parallel.py           <- 无内部依赖
 analysis/_rust_lti.py  <- 无内部依赖 （序列化桥）
 analysis/_rust_transient.py <- 无内部依赖 （序列化桥）
 analysis/_rust_periodic.py <- 无内部依赖 （序列化桥）
-spice/parser.py        <- 无内部依赖
-spice/expressions.py   <- 无内部依赖
-spice/elaborator.py    <- spice/parser, spice/expressions
+spice/spectre_import.py <- 无内部依赖（circuitopt_core 网表读取器）
 circuit/circuit_loader.py <- circuit/topology, circuit/device_model
 circuit/device_factory.py <- circuit/device_model, run_contract （叶子器件层；不导入求解器/工作流）
 analysis/dc_measurements.py <- run_contract
@@ -253,12 +249,14 @@ circuit/pmos_tft_model.py <- circuit/device_model （方程在 circuitopt_core.O
 cadence_netlist.py     <- circuit/topology
 campaign/_campaign_sweep.py <- _engine
 compact_models/bsim4/abi.py         <- 无内部依赖
-compact_models/bsim4/card_cache.py  <- 无内部依赖
 compact_models/bsim4/native.py      <- compact_models/bsim4/abi
 compact_models/bsim4/rust_transient.py <- analysis/_rust_transient, circuit/compiled_topology, bsim4/native
 compact_models/bsim4/transient.py   <- analysis/adaptive_config, circuit/compiled_topology, circuit/device_factory
-pdk/<name>/library.py  <- compact_models/bsim4, spice, toolchain
-pdk/<name>/device.py   <- compact_models/bsim4, circuit/device_model, pdk/<name>/library
+pdk/errors.py          <- 无内部依赖
+pdk/compiled.py        <- pdk/errors, toolchain（circuitopt_core.CompiledPdk）
+pdk/native_device.py   <- pdk/compiled, compact_models/bsim4, circuit/device_model
+pdk/<name>/device.py   <- pdk/native_device, pdk/compiled, compact_models/bsim4, circuit/device_model
+pdk/gpdk045/passive_expansion.py <- pdk/compiled, pdk/errors
 oracle/sky130_model.py      <- pdk/sky130, toolchain
 oracle/freepdk45_model.py   <- pdk/freepdk45, circuit/device_model, oracle/ngspice_device
 oracle/tsmc28_model.py      <- circuit/device_model, oracle/ngspice_device, oracle/ngspice_process, toolchain
@@ -274,9 +272,9 @@ analysis/noise_solver.py <- analysis/ac_solver, circuit/compiled_topology, circu
 analysis/transient_solver.py <- analysis/ac_solver, analysis/adaptive_config, circuit/compiled_topology, circuit/device_factory, circuit/topology, analysis/transient_profile
 analysis/transient_noise.py <- diagnostics, circuit/device_factory, analysis/noise_solver, circuit/topology
 analysis/ltv_noise.py  <- 无内部依赖（circuitopt_core.ltv_*）
-analysis/pss_solver.py <- analysis/ac_mna, analysis/ac_solver, analysis/adaptive_config, circuit/device_factory, circuit/topology, analysis/transient_solver
-analysis/pac_solver.py <- analysis/ac_mna, analysis/ac_solver, circuit/device_factory, circuit/topology, analysis/transient_solver
-analysis/pnoise_solver.py <- circuit/_device_batch, analysis/ac_mna, circuit/device_factory, analysis/noise_solver, analysis/pac_solver, run_contract
+analysis/pss_solver.py <- analysis/ac_solver, analysis/adaptive_config, circuit/device_factory, circuit/topology, analysis/transient_solver
+analysis/pac_solver.py <- analysis/ac_solver, circuit/device_factory, circuit/topology, analysis/transient_solver
+analysis/pnoise_solver.py <- circuit/_device_batch, circuit/device_factory, analysis/noise_solver, analysis/pac_solver, run_contract
 analysis/analysis_dispatch.py <- analysis/ac_solver, analysis/noise_solver, analysis/transient_solver, analysis/pss_solver, analysis/pac_solver,
                           analysis/pnoise_solver, circuit/circuit_loader, analysis/analysis_options, analysis/adaptive_config, run_contract
 calibration.py         <- analysis/ac_solver, analysis/adaptive_config, analysis/noise_solver
@@ -463,12 +461,6 @@ leaf 器件构建层：只依赖 `device_model`（不 import 任何 solver 或 w
 
 这样 AC、noise 和 transient 使用同一套 indexing/stamping 约定，同时仍能保持 JSON 电路替换能力。
 
-它还承载两个小的编组辅助函数 `term_arrays()`（把 `(kind, ref_or_value)` terminal token 拆成并行的
-`kind`/`ref`/`value` int/float 数组）和 `index_array()`（把可选整数 index 打包成 int64 数组，`None`
-→ `-1`）。通用瞬态与原生 BSIM 瞬态编组都
-基于这两个辅助函数构建同一套 stamp-ready 数组，所以它们和拓扑 token 放在一起，而不是每个后端各自
-复制一份。
-
 ### `circuit/circuit_loader.py`
 
 加载 JSON 电路描述并返回 `CircuitSpec`，包含：
@@ -516,15 +508,6 @@ frequency"` 键（若某个非标准写入器只给出裸 `"fundamental"` 拼法
 （`[:, -1]`）拿总量，且要先查 `.shape[1]` 再去切某个具体字段——不能假设宽度
 总是 3。
 
-### `analysis/ac_mna.py`
-
-提供小信号求解器使用的底层 MNA stamp 原语：
-
-- 导纳 stamp。
-- VCCS、VCVS、CCCS、CCVS stamp。
-- 理想电压源 stamp（bordered MNA）。
-- MOS 小信号 stamp。
-
 ### `analysis/ac_solver.py`
 
 求解 DC 工作点和 AC 响应：
@@ -542,9 +525,12 @@ frequency"` 键（若某个非标准写入器只给出裸 `"fundamental"` 拼法
 - 小信号：自带端口线性化的器件（BSIM4）直接盖 4x4 的 `G`/`C`；其余器件（OTFT）
   由引擎在解出的状态上求值一次（`device_small_signal`），得到覆盖其端口和内部未知量
   的 8x8 块，内部未知量排在电路自身未知量之后（标签 `<器件>:<节点>`）。电源功耗用同一次
-  求值的端电流，包含栅漏电。`lti::System` 在组装时找出行和列只被一个稠密器件触及的未知量，
-  在每个频率上先把它们消去（Schur 补，再回代），稠密复数 LU 只在电路自身的未知量上做；
-  这个变换是精确的，返回的向量仍包含所有未知量。
+  求值的端电流，包含栅漏电。`lti::System` 只负责组装和扫频：每个频点都由共用的
+  `linalg::LinearSystem`（和 Newton 求解用的是同一个类型）在复数上求解。未知量少于 256 个
+  （`SPARSE_THRESHOLD`）时走稠密求解，器件私有未知量被凝聚掉，结果按分量后向误差校验；
+  达到 256 个时走稀疏 LU，非零模式和最小度排序每次组装只求一次。噪声的伴随求解直接用
+  同一个矩阵的分解解转置系统，所以它的选主元与正向求解完全一致。没有晶体管的电路同样
+  在引擎里求 DC 工作点（即器件数为零的器件问题）。
 - 返回增益、带宽、节点工作点以及提取的小信号参数（`ss` 只用于报告，不再参与 AC 系统）。
   对引擎器件，`ss` 和 `operating_regions` 都来自同一次引擎求值，而不是第二个模型：
   `DeviceTransientProblem.terminal_small_signal` 把每个器件的块消去内部未知量、约化到它的
@@ -603,7 +589,7 @@ AC 的 `dc_op`、小信号参数和增益，避免重复 DC/AC 求解；频点�
 - `pmos_chopper_lptv_analysis(...)` 用这些有限边沿谐波权重折叠 PMOS-switch
   sideband response/noise。这是一个快速的**一阶** quasi-static 估计，会低估基带
   增益约 10%(漏掉了高阶 LPTV 变换)。要 Cadence 级的增益/噪声请用无经验常数的
-  谐波平衡路径(`pmos_chopper_pss` → `pmos_chopper_pac`/`pmos_chopper_pnoise`)。
+  周期分析路径(`pmos_chopper_pss` → `pmos_chopper_pac`/`pmos_chopper_pnoise`)。
   原来那两个 Cadence 拟合常数(换向相位/噪声 PSD scale)已retire;
   `conversion_phase_rad`/`periodic_noise_psd_scale` 仍保留为手动可调参数。
 - `pmos_chopper_transient(...)` 用有限边沿 clock 驱动八 PMOS 拓扑。默认 clock
@@ -630,27 +616,19 @@ AC 的 `dc_op`、小信号参数和增益，避免重复 DC/AC 求解；频点�
   `circuitopt.analysis.pac_solver.pac_solve(...)`，和它一样默认走精确离散路径
   （`method="pss_discrete_orbit"`，见 `analysis/periodic_discrete.py`）：在引擎对轨道所走的步和
   积分行上求 PAC，所以每个 OTFT 都保留内部的 `d1 s1 gate1` 节点和 `ddt` 未知量。
-  `discrete=False` 时走重采样路径：均匀网格 time-domain Floquet PAC
-  （`time_domain=True`，`method="pss_time_domain"`）、解析伴随 HB（`time_domain=False`），
-  或 `analytic=False` 回退到原有限差分 shooting 路径。静态 PSS 会自动退化为普通
-  `ac_solve` fast path，不跑 PAC transient。
+  静态 PSS 会自动退化为普通 `ac_solve`。
 - `pmos_chopper_pnoise(...)` 是 chopper 兼容包装器，内部调用通用
   `circuitopt.analysis.pnoise_solver.pnoise_solve(...)`，默认使用精确离散伴随
-  （`method="pss_discrete_orbit_adjoint"`）。`discrete=False` 时走均匀网格
-  time-domain Floquet adjoint（`time_domain=True`）或谐波平衡路径（`time_domain=False`）：
-  沿轨道 N 点采样 → 时变小信号 G(t)/C(t) → FFT 到频域 → 组装 `nb×nb` 块矩阵
-  `Y[kr,kc] = G_{kr-kc} + jω·C_{kr-kc}` → 每基带频率一次伴随求解得到传递阻抗
-  Z_{j,k} → 噪声折叠到 baseband 输出。与 `pmos_chopper_lptv_analysis` 不同，
-  所有路径都无需 Cadence 标定常数。
+  （`method="pss_discrete_orbit_adjoint"`）：PAC 算子的转置，每个噪声源逐步求值后
+  折叠到 baseband 输出。与 `pmos_chopper_lptv_analysis` 不同，它无需 Cadence 标定常数。
 
 PMOS-switch sideband 路径最初使用 `pmos_chopper_lptv_analysis` 配合 Cadence 标定
 常数验证通过。原生 `pmos_chopper_pac` 和 `pmos_chopper_pnoise` 现在已替代这些依赖
 标定的路径，提供第一性原理的周期小信号和噪声求解。瞬态 finite-edge 路径已与
-Spectre `tran` 对齐。对 D3 / `chop_tb_d3` 官方 `slow` corner PSS/PAC/PNoise
-参考，默认 time-domain PAC 约 +0.03%，原生 TD PNoise IRN 约 +0.02%。旧 HB-K32
-PNoise IRN 三 corner 误差为 slow/typical/fast = +1.81% / +1.05% / +0.66%；
-TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成的“假舒适”
-彻底揭掉，同时仍是第一性原理求解。
+Spectre `tran` 对齐。对照三 corner 的 Spectre chopper 标定，周期分析路径的增益误差
+在 0.1% 以内，IRN 误差在 0.7% 以内（见 `calibration/README.md`）。它取代的重采样方法
+（按 K 个边带截断的谐波平衡、均匀网格 Floquet 伴随、有限差分 shooting）已删除：
+它们只能随自身网格或边带数的增加逼近这个结果。
 
 ### `analysis/pss_solver.py`
 
@@ -691,11 +669,12 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 ### `analysis/pac_solver.py`
 
 - `pac_solve(sizes, bias, freqs, pss_result=..., input_drive=...)`
-- 与具体电路无关，只要求 PSS 结果包含 `topology`、`t`、`nodes`、`x0`、`x_end`、
-  `output` 以及周期输入波形元数据。
+- 与具体电路无关，只要求 PSS 结果包含 `topology`、`t`、`nodes`、`x0` 以及周期输入
+  波形（`inputs`）。
 - `input_drive` 是小信号复幅值映射，例如差分输入为 `{"vip": 0.5, "vin": -0.5}`，
-  单端输入为 `{"vin": 1.0}`。
-- **精确离散 PAC（默认，`discrete=True`；`analysis/periodic_discrete.py`）。** 从 PSS 的 `x0`
+  单端输入为 `{"vin": 1.0}`。每个 key 都必须是轨道的输入波形之一（否则抛
+  `ValueError`）。
+- **精确离散 PAC（`analysis/periodic_discrete.py`）。** 从 PSS 的 `x0`
   出发、在轨道自己的网格上重跑一个周期并打开 `linearize`，然后直接在瞬态实际积分的算子
   上求 PAC：每个接受的步 `k`（含 `max_step` 加密）保留自己的行
   `(G_k + a0_k C_k) dx_k + a1_k C_{k-1} dx_{k-1} + a2_k C_{k-2} dx_{k-2} = b_k`，
@@ -707,43 +686,20 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   结构：数值计算在 Rust core（`co_core::periodic_orbit`，绑定为
   `circuitopt_core.DiscreteOrbitOperator`；`periodic_discrete.py` 只负责重跑周期、缓存、
   映射驱动和输出）。每一步只与频率无关地分解一次，各步并行，用的是引擎自己的
-  `mna::DenseSystem`：器件私有未知量被凝聚（分组由 `PrivateGroup::from_pattern` 从记录的
+  `linalg::LinearSystem`：器件私有未知量被凝聚（分组由 `PrivateGroup::from_pattern` 从记录的
   模式求出，适用于任何器件族），一步的所有列作为一个块求解，并逐列按分量后向误差 `1e-13`
   校验（一步迭代精化），不满足的步改用平衡后的完整 LU 重新分解。递推和 monodromy 只在
   `r` 个带电荷的行上进行（`pac_discrete_charge_rows`），各频点并行。记录和算子
-  （4570 步斩波器记录约 70 MB）缓存在 `pss_result` 上并与 PNoise 共享。驱动不是轨道波形、引擎没有记录
-  （ngspice）或轨道溢出时，回退到下面的重采样路径；`discrete=False` 显式选择它们。
-- **重采样轨道小信号**（`_engine_orbit_linearization`，`discrete=False` 的路径）：
-  同一份记录，均匀周期网格上的第 `m` 个样本是记录在单元 `[t_m - h/2, t_m + h/2]`
-  上的精确平均。换一套网格会让 `C(V)*ddt(V)` 轨道本身改变（边沿电荷取决于所走的步），点采样又会
-  把 `ddt` 未知量在时钟边沿上的尖峰混叠进来。由于 OTFT 的 `C(V)*ddt(V)` 由显式的 `ddt`
-  未知量承载，`C` 就是积分电荷的导数，所以对所有器件族 HB 转换都用电荷形式
-  （`d/dt(C x)`）。状态是节点加上所有器件的内部未知量（`pac_device_internal_states`），
-  支路电流以 bordered 方式处理。
-- 路径按优先级依次尝试：
-  1. **LTI fast path** — 静态 PSS 轨道直接退化为普通 `ac_solve`。
-  1a. **精确离散 PAC**（`discrete=True`，默认）— 见上。
-  2. **Time-domain Floquet PAC**（`discrete=False, time_domain=True`）— 在均匀轨道网格上
-     采样周期性 G(t)/C(t) 和输入耦合，先构建一次与频率无关的 monodromy（只有 `C` 列非零、
-     即带电荷的状态会把上一步传到下一步，所以递推、monodromy 和边界求解都只在这些状态上做，
-     见 `pac_td_dynamic_states`，完整状态再用一次乘法还原），
-     再对每个频点求 `(exp(jωT)I - Ψ)x0 = g`。它避免 HB 边带截断和大型
-     `(2K+1)n` 转换矩阵。bordered 或 vsource 驱动的情形返回 `None`，继续尝试下一条路径。
-     均匀网格上的 BE/BDF2 对 `td_n_period_samples` 是一阶的：在 chopper 上随网格加密收敛到
-     离散结果（网格每加倍，差距减半）。
-  3. **解析伴随**（`discrete=False`，`analytic=True`）— 沿 PSS 轨道采样周期性 G(t)/C(t)
-     和输入耦合列 G_in(t)/C_in(t)，FFT 到谐波系数，构建谐波平衡转换矩阵
-     Y_HB(f)，每频率一次伴随线性求解得到 sideband-0 增益。O(1) 求解，零额外
-     瞬态运行。由 `n_period_samples`（时域分辨率）和 `max_sideband`（边带数）控制。
-  4. **有限差分 shooting**（`analytic=False`）— 有限差分状态转移矩阵 Φ 和
-     复输入扰动，求解 `(Φ-γI)dx0=-b`。每频点需 `n_state+2` 次瞬态运行。
-     结果缓存在 `pss_result` 上供重复调用。
-- 结果中包含 `pac_period_runs`、`pac_state_cache_hit`、`pac_input_cache_hits`、
-  `pac_td_setup_time_s` 和 `pac_discrete_steps` 等计数器，以及 `method` 字段
-  （`"pss_discrete_orbit"`、`"pss_time_domain"`、`"pss_analytic_adjoint"` 或
-  `"pss_fd_shooting"`）。
-  PAC condition 诊断默认关闭，只会在 `profile=True`、`debug=True` 或显式
-  `compute_condition=True` 时启用；该诊断每频点做一次 SVD，不影响 gain/BW/noise。
+  （4570 步斩波器记录约 70 MB）缓存在 `pss_result` 上并与 PNoise 共享
+  （`cache_linearization=False` 时两者都不保留）。状态是节点加上所有器件的内部未知量
+  （`pac_device_internal_states`），支路电流以 bordered 方式处理。
+- 路径：静态 PSS 轨道精确退化为普通 `ac_solve`（`method="lti_ac_fast_path"`，
+  `lti_fast_path=False` 可跳过）；其余轨道都走离散算子（`method="pss_discrete_orbit"`）。
+  没有别的方法，也没有可回退的路径：轨道重跑不收敛、算子无法构建（少于两步、某一步奇异
+  或溢出）或响应非有限时，抛 `SimulationInvalid`。
+- 结果中包含 `pac_discrete_steps`、`pac_state_size`、`pac_discrete_charge_rows`、
+  `pac_device_internal_states`、`pac_discrete_setup_time_s`、`pac_cache_enabled` 和
+  `method`。
 
 ### `analysis/pnoise_solver.py`
 
@@ -751,9 +707,8 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
 - 基于通用 `Topology` 的器件、电阻、电容 stamp；PMOS 器件噪声沿 PSS 轨道采样，
   电阻热噪声按 stationary source 折叠。
 - 静态 PSS 轨道会直接走普通 `noise_analysis` 的 LTI fast path；真正的 LPTV
-  路径会把采样 `G(t)/C(t)`、HB block 和相同频点的 adjoint 解缓存到
-  `pss_result`（HB 路径适用时）。
-- **精确离散伴随（默认，`discrete=True`）。** 伴随就是离散 PAC 算子的精确转置
+  路径与 PAC 共享轨道记录和分解好的算子，并把逐步噪声源的谐波缓存到 `pss_result`。
+- **精确离散伴随。** 伴随就是离散 PAC 算子的精确转置
   （`analysis/periodic_discrete.py`，数值在 `co_core::periodic_orbit`）：每个频点在轨道各步上做
   一次反向递推（各频点并行），只在带电荷的行上，再加一个只构建一次、与频率无关的周期边界部分。`Z_r`（sideband `r = -K..K`）是在每个节点
   注入单位电流 `exp(j(ω + rω0)t)` 时输出的响应，按步求和。每个噪声源在每一步上按该步工作点
@@ -761,33 +716,18 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   其谐波是这些样本的精确周期梯形积分：白噪声 PSD 的谐波构成 Toeplitz 功率矩阵，闪烁噪声按
   `sqrt(PSD)` 调制，与之前相同，但不再做任何单元平均。积分在 Rust 算子里完成
   （`DiscreteOrbitOperator.harmonics`）；引擎承载的器件一次向量化读出记录里的逐步 PSD。
-  `max_sideband` 只是折叠的边带数，
-  `n_period_samples` 不再使用。返回 `method="pss_discrete_orbit_adjoint"`、
-  `pnoise_conversion="discrete"` 和 `pnoise_discrete_steps`。
-- 设置 `discrete=False, time_domain=True` 时，PNoise 会用稀疏 Floquet 伴随 BVP 替代 K 截断的 HB
-  adjoint 求解（结果字段 `pnoise_time_domain_used=True`）。各块只按结构非零模式写入（显式零
-  会让 SuperLU 把每个块都填满），每个频率的 Woodbury 修正的秩是角块非零行数，即带电荷的
-  状态数，而不是 `n`。这条路径在转换边带上无截断；
-  剩余误差主要来自时域网格离散，因此默认式 `n_period_samples < 640` 会自动抬到 768。
-  这条路径返回 `method="pss_time_domain_floquet_adjoint"`；HB 兜底路径返回
-  `method="pss_harmonic_balance_conversion_matrix"`。它的 BE 网格对 `n_period_samples`
-  是一阶的：在 chopper 标定上 768 点时比离散结果低 0.25%，随网格加密收敛到离散结果。
-- HB adjoint 求解支持 `hb_solver="auto" | "dense" | "sparse" | "iterative"`。
-  默认小矩阵继续走 dense BLAS/LAPACK；HB 规模变大且非常稀疏时切到 SciPy sparse
-  direct。强制 `iterative` 时使用按谐波对角块 LU 的 block-Jacobi 预条件 GMRES，
-  若不收敛会回退 sparse direct，避免损失精度。
-- HB block 组装和标量 `freq × source × sideband²` 噪声折叠由编译 Rust core
-  （`circuitopt_core`）执行；轨道的 G/C 和 OTFT 的沟道噪声来自引擎的记录（见
-  `analysis/pac_solver.py`）。端口噪声（BSIM4）器件和按电导门控的开关噪声仍在插值轨道上求值。
+  `max_sideband` 只是折叠的边带数：伴随本身在边带上没有截断。返回
+  `method="pss_discrete_orbit_adjoint"`、`pnoise_discrete_steps`、`pnoise_state_size`、
+  `pnoise_device_internal_states`，以及计时字段 `pnoise_linearization_time_s` /
+  `pnoise_adjoint_time_s` / `pnoise_fold_time_s`。和 PAC 一样没有别的方法：算子无法构建的
+  轨道会抛 `SimulationInvalid`。
+- 标量 `freq × source × sideband²` 噪声折叠由编译 Rust core 执行
+  （`pnoise_rust_fold_used`）；端口噪声（BSIM4）源带相关的 4×4 矩阵，在 Python 里折叠。
   `gds_noise_devices`（用 `4kT|gds|` 代替器件自身噪声）只门控带端口噪声矩阵的紧凑模型；
   引擎器件始终在轨道状态上给出自身的噪声语句，与 Spectre 一致（对 OTFT 开关，这些噪声
   已经随沟道导通/关断变化）。其中列出的引擎器件记录在
   `pnoise_engine_noise_devices_not_gated`，实际门控的集合记录在
   `pnoise_conductance_gated_devices`。
-  结果字段 `pnoise_rust_hb_used` / `pnoise_rust_fold_used` 标记某次调用是否
-  命中了 Rust 快速路径。编译实现主要能加速矩阵填充和
-  噪声折叠循环；HB 线性求解本身主要由 BLAS/LAPACK、SuperLU 或 GMRES 决定，
-  不是 Python 循环开销主导。
 - 如果未显式传入 `gains` 或 `pac_result`，可传入同一套 `input_drive`，函数会调用
   通用 `pac_solve` 得到输入参考所需的 PAC 增益。
 
@@ -879,8 +819,8 @@ TD adjoint 后为 +0.02% / −0.00% / +0.57%。这把此前由边带截断造成
   `adaptive_h0`；内部会统一归一化成 `AdaptiveConfig`，供
   transient/PSS/chopper 共用。PSS 额外从同一个 config 读取
   `adaptive_freeze_factor`。
-  adaptive LTE policy 的常量和 Python helper 位于 `circuitopt/analysis/adaptive_config.py`；
-  编译 Rust core（`co-core`）保留一份对应 mirror，并由测试校验两边一致。Newton 失败的
+  adaptive LTE policy（误差范数、步长放大/缩小、最小步长）只在 Rust core
+  （`co_core::step_control`）里实现。Newton 失败的
   reject 现在会缩小候选步长，零误差 accepted step 才允许放大。
 - 包含拓扑定义的负载电容（及电容元件），加上电阻和理想电流源支路。
 - 在牛顿迭代期间重新计算非线性电容，并包含 PDK Verilog-A 使用的 PMOS
@@ -1108,7 +1048,7 @@ mismatch/latch 相关工作：
   已验证的 `periodic` 瞬态得到的、激励无关的波形特征）、`pss`（周期稳态质量 + 轨道输出）、`pac`（基带
   转换增益 + PAC 网格内 −3dB 角）和 `pnoise`（带内积分输出/等效输入周期噪声——斩波的核心指标）。
   `pss`/`pac`/`pnoise` 三组每候选共享一次 `run_analysis_suite` 调用，配置 `analyses` 块里已验证的求解
-  设置（`time_domain`、drive、band、打靶容差）原样生效；`pac`/`pnoise` 要求配置带对应 `analyses` 块。
+  设置（drive、band、`max_sideband`、打靶容差）原样生效；`pac`/`pnoise` 要求配置带对应 `analyses` 块。
   **设计轴语法**在 `DEV.W/.L/.NF`/bias 之外还支持：`<Cap>.C` / `<Res>.R`（具名无源器件值——`structural`，通过
   `candidate_circuit()` 逐候选重建电路）、`periodic.frequency`（clock）、`pvt0`/`pbeta0`（连续全局工艺
   偏移——采样它就把离散 corner 扫描变成一个连续 PVT 训练轴）。和 `campaign/explore.py` 一样，`campaign/dataset.py` 的硅
@@ -1132,16 +1072,21 @@ mismatch/latch 相关工作：
 
 ### 硅 PDK 与紧凑模型后端
 
-三套硅 PDK 都通过与 AT4000TG OTFT 相同的 `TransistorModel` 接口暴露 BSIM4。
-SKY130、FreePDK45 与 TSMC28HPC+ 的正常 DC、AC、noise、transient、PSS、PAC、
+硅 PDK 都通过与 AT4000TG OTFT 相同的 `TransistorModel` 接口暴露 BSIM4。
+SKY130、FreePDK45、TSMC28HPC+、TSMC65N 与 GPDK045 的正常 DC、AC、noise、transient、PSS、PAC、
 PNoise 均使用进程内原生 Berkeley BSIM4 后端。
 
-`compact_models/bsim4/card_cache.py` 提供三者共用的只读 card 缓存。有界、
-线程安全的 LRU 键覆盖完整 PDK/model/section/bin 绑定、几何尺寸、NF/倍乘、
-温度、corner、失配、源文件指纹和适配器特有实例字段。它只缓存
-PDK/model/instance card，不缓存可变器件对象或运行时端口偏置。按键
-single-flight 构建既保留并行 PVT 能力，也避免同一冷 card 被重复展开；模型源的
-路径、mtime 或大小变化会使对应派生项自动失效。
+所有 card 都来自同一份 Rust 实现。`co-spice` 解析 SPICE/HSPICE 模型库和 Spectre
+模型库、展开 section/子电路并求值表达式；`co-pdk` 通过唯一入口
+`circuitopt_core.CompiledPdk.device_card(...)` 把器件请求变成数值 BSIM4 卡，五个 PDK
+共用（另有 TSMC28 的 `macro_parameters` 和 GPDK045 的 `expand_passive`）。卡参数保持模型库中的
+插入顺序，因为 vendor BSIM4 的 setup 并非完全与顺序无关。Python 侧 `pdk/native_device.py`
+（`NativeBsim4Fet`）是唯一的器件包装：各 PDK 子类只声明所用编译器、默认值、接受的关键字和错误类。
+编译式硅 campaign 用每个器件的 `card_request` 经同一个 `device_card` 重建候选卡，标量器件与
+campaign 器件因此不会分叉。`CompiledPdk` 在进程内存中按路径 + mtime/大小缓存解析后的模型库与
+展开结果；`native_device` 另有一个有界 LRU 缓存已建好的卡对，仅在卡文件标识不变时命中。卡内容
+从不落盘。`tools/pdk_card_digests.py` 用从原 Python 适配器冻结下来的 SHA-256 摘要核对输出
+（`data/pdk_digests/`，仅本地；见 `rust/crates/co-pdk/PARITY.md`）。
 
 `compact_models/bsim4/native.py` 另行维护有界的 setup 完成可变 native handle 池。
 一个不可变 card key 可以对应多个 handle 槽位，使匹配 MOS 实例并发求值时不会共享
@@ -1160,8 +1105,8 @@ TSMC28 MDAC signoff 清单只为六个 adaptive residue/code-transition case 显
 bypass。该选项默认值为 0，且不得超过 `newton_vtol`；每次独占 transient 求值后
 都会恢复 handle 设置，scalar 分析和再生式 SAR 仍走精确路径。
 
-- **`pdk/sky130/library.py` / `device.py`** ——加载随包的按几何展开 BSIM4.5
-  参数卡，注册原生 `sky130.nmos` / `sky130.pmos`。`extract_w` 选择参考宽度卡，
+- **`pdk/sky130/`** ——随包的按几何展开 BSIM4.5 参数卡（`cards/`，由 `co-pdk` 读取），
+  以及原生 `sky130.nmos` / `sky130.pmos` 注册。`extract_w` 选择参考宽度卡，
   实例仍使用实际几何；缺卡时清晰报错，不自动启动外部仿真器。
 - **`oracle/sky130_model.py`** ——兼容导出与显式 `extract_sky130_card()` ngspice
   准备工具。正常仿真使用随包卡，不调用该提取路径。
@@ -1169,7 +1114,7 @@ bypass。该选项默认值为 0，且不得超过 `newton_vtol`；每次独占 
 ### 第三个 PDK：FreePDK45 原生适配（`pdk/freepdk45/`）
 
 FreePDK45 现与 TSMC28HPC+ 共用原生 Berkeley BSIM4.5 内核。
-`pdk/freepdk45/library.py` 把平铺的 level-54 VTG 卡解析为数值模型卡；
+`co-pdk` 把平铺的 level-54 VTG 卡读成数值模型卡；
 `pdk/freepdk45/device.py` 通过 `freepdk45.nmos` / `.pmos` 提供完整四端电流、
 电导、电荷、电容和相关噪声。源卡声明 `version=4.0`；内置 Berkeley 源码仅把
 该字段作为元数据，回归测试以 ngspice 核对单管工作点/噪声和五管 OTA。
@@ -1207,20 +1152,19 @@ state/current/charge 轨迹。
 的 ctypes 绑定是 Python 侧调用同一份编译库做单点 op/AC/noise 求值的入口。
 v2.0.0 起生产路径不再有独立的 Python 数值实现。
 
-- **`pdk/freepdk45/library.py`** ——可迁移卡路径解析、严格绑定/corner/极性校验、
-  数值解析与公共只读 card 缓存。
+- **`pdk/freepdk45/__init__.py`** ——基于 `co-pdk` 的卡路径辅助函数与 corner/极性规范化
+  （卡解析、严格绑定与校验都在 Rust 中完成）。
 - **`pdk/freepdk45/device.py`** ——原生 `TransistorModel` 适配器和默认 `freepdk45.*` 注册。
 - **`oracle/freepdk45_model.py`** ——兼容导出与可选的旧 `freepdk45_ngspice.*` 网格别名。
 - **`oracle/ngspice_char.py` / `oracle/ngspice_device.py` / `oracle/ngspice_transient.py`** ——保留为外部
   回归 oracle 基础设施，不再是 FreePDK45 默认运行路径。
-  整个 ngspice 参考层位于 `circuitopt/oracle/`；原顶层 `circuitopt.<name>` 模块是
-  单版本弃用 shim。迁移没有移动表征缓存：`oracle/ngspice_char.py` 仍从仓库根目录
+  整个 ngspice 参考层位于 `circuitopt/oracle/`。迁移没有移动表征缓存：`oracle/ngspice_char.py` 仍从仓库根目录
   解析 `data/pdk/<namespace>/*.npz`，缓存键中也不含模块路径。
 
-### TSMC28HPC+ 原生适配（`spice/` / `compact_models/bsim4/` / `pdk/tsmc28/`）
+### TSMC28HPC+ 原生适配（`co-spice` / `co-pdk` / `compact_models/bsim4/` / `pdk/tsmc28/`）
 
-内部 HSPICE 前端负责 `.lib`/`.include` 闭包、参数表达式、子电路、foundry MOS macro
-和尺寸 bin。TSMC28 library 层为每个实例选择 0.9V `nch_mac` / `pch_mac` core 模型，
+内部 HSPICE 前端（`co-spice`）负责 `.lib`/`.include` 闭包、参数表达式、子电路、foundry MOS macro
+和尺寸 bin。TSMC28 编译器（`co-pdk`）为每个实例选择 0.9V `nch_mac` / `pch_mac` core 模型，
 再把展开后的模型参数和实例参数交给原生 Berkeley BSIM4.5 后端。
 
 原生器件提供四端电流、电荷、电导、电容和相关噪声，因此 DC、AC、noise、transient、
@@ -1370,12 +1314,10 @@ python3 -m benchmarks.bench_sweep --n-candidates 200 --warm-runs 3
 评估负载。v2.0.0 起 `CIRCUIT_ENGINE` 只接受 `rust`，已没有其他引擎可比较
 （v1.x numba/解释执行基线见 `docs/environment_performance.md`）。
 
-旧 UI chopper 全流程瓶颈是通用 HB PAC frequency solve：显式
-`PSS+PAC(HB)+PNoise`（`time_domain=False`）61 点约 25.6s（PSS≈0.35s、
-PAC≈24.7s、PNoise≈0.55s），121 点约 48.9s（PSS≈0.44s、PAC≈47.6s、
-PNoise≈0.93s）。当前默认 chopper time-domain PAC 在引擎的轨道记录上线性化（含每个
-OTFT 的全部内部未知量）；同一 PSS 轨道上 61 点约 1.6s。非 chopper AFE 的 `DC+AC+Noise` 121 点在复用
-AC 结果时约 1.8ms。
+在 UI chopper 轨道上（61 个频点），周期分析链路的耗时约为：PSS shooting 0.23 s，
+轨道算子分解好之后 PAC 约 3 ms、PNoise 约 8 ms（一条轨道上的第一次 PAC 或 PNoise
+要为记录重跑一个周期，约 0.2 s）。它取代的谐波平衡 PAC 在同样 61 个频点上要 24.7 s。
+非 chopper AFE 的 `DC+AC+Noise` 121 点在复用 AC 结果时约 1.8ms。
 
 ## 校准状态
 
@@ -1395,14 +1337,12 @@ AC 结果时约 1.8ms。
   `21.369 dB`，带宽 `738.6 Hz` 对 `721.9 Hz`，IRN `12.592 µVrms` 对
   `12.591 µVrms`。
 - 原生 `pmos_chopper_pac` 和 `pmos_chopper_pnoise`（第一性原理，无标定常数）已
-  与 D3 / `chop_tb_d3` 官方 `slow` corner Spectre PSS/PAC/PNoise 对齐：
-  `f_chop=200 Hz` 时默认 time-domain PAC 约 +0.03%，TD-adjoint PNoise IRN 约 +0.02%。
-  slow/typical/fast 三 corner 的旧 HB-K32 IRN 误差为 +1.81% / +1.05% / +0.66%，
-  TD PNoise 后为 +0.02% / −0.00% / +0.57%。
+  与 `f_chop=225 Hz` 的三 corner Spectre PSS/PAC/PNoise chopper 标定对齐：fast、slow、
+  typical 三个 corner 的增益误差在 0.1% 以内，IRN 误差在 0.7% 以内。
 - SC-LPF calibration 只用 adaptive Gear2 完成 stabilization，随后在并入全部
-  时钟边沿的 3201 点基础确定性网格上完成 shooting，并返回 PAC/PNoise 轨迹。
-  PNoise 使用 512 点重采样和 `pnoise_max_sideband=20`。对入库 Spectre 参考，
-  PAC 增益、带宽与积分输出噪声误差分别为 −0.34%、+1.07% 与 +0.11%。
+  时钟边沿的 12801 点基础确定性网格上完成 shooting，并返回 PAC/PNoise 轨迹；
+  PAC 和 PNoise 就在这些步上求解，噪声折叠使用 `pnoise_max_sideband=20`。对入库
+  Spectre 参考，PAC 增益、带宽与积分输出噪声误差分别为 +0.02%、+0.06% 与 +1.21%。
 - 最终锁定设计约 22.9 dB 增益、549 Hz 带宽、37 µVrms 等价输入噪声。
 
 上述数据描述当前的 AT4000TG 验证案例。后续 PDK 或拓扑应针对其各自的仿真器参考重新进行校准。

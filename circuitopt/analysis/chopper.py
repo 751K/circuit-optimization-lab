@@ -39,6 +39,7 @@ from threading import RLock
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from .ac_solver import bw_from_gain, ac_solve
 from .dc_solver import is_afe_topology
 from .adaptive_config import resolve_adaptive_config
@@ -54,7 +55,7 @@ from .transient_solver import transient
 # The quasi-static `pmos_chopper_lptv_analysis` below is a fast FIRST-ORDER
 # sideband-sum estimate; it underestimates PAC gain by ~10% because it omits the
 # higher-order LPTV conversion (and a small cyclostationary noise increment). For
-# Cadence-grade accuracy use the first-principles harmonic-balance path
+# Cadence-grade accuracy use the first-principles periodic path
 # (`pmos_chopper_pss` -> `pmos_chopper_pac`/`pmos_chopper_pnoise`), which carries
 # NO empirical constants and is what `circuitopt/calibration.py` validates. The old
 # Cadence-fit conversion-phase (24.93 deg) and noise-PSD-scale (1.0355) constants
@@ -948,7 +949,7 @@ def _charge_injection_sources(build, all_sizes, all_nf, bias, tgrid, clk_a, clk_
         vg_off = hi if abs(hi - vg_on) >= abs(lo - vg_on) else lo
         try:
             qch = float(charge_scale) * engine.channel_charge(name, vg_off)
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             raise ModelEvaluationError(
                 name, "switch channel-charge evaluation", exc) from exc
         if qch <= 0.0:
@@ -1329,41 +1330,16 @@ def pmos_chopper_pss(sizes, bias, f_chop, *, input_diff=0.0,
 
 
 def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
-                     nf=None, corner=None,
-                     pacmag=1.0, fd_state_step=1e-4, fd_input_step=1e-4,
-                     pss_kwargs=None, transient_kwargs=None,
-                     cache_linearization=True, cache_forcing=True,
-                     compute_condition=None, lti_fast_path=True,
-                     analytic=True, n_period_samples=384, max_sideband=64,
-                     time_domain=True, td_integration="gear2",
-                     td_n_period_samples=768, discrete=True,
-                     profile=False, debug=False):
+                     nf=None, corner=None, pacmag=1.0, pss_kwargs=None,
+                     cache_linearization=True, lti_fast_path=True):
     """PSS-assisted small-signal PAC for the PMOS chopper.
 
     Builds the chopper PSS orbit when needed, then delegates to
-    :func:`circuitopt.analysis.pac_solver.pac_solve`. By default (``discrete=True``)
-    PAC is solved on the engine's own discretization of the orbit -- its steps
-    and integration rows, the OTFT internal states included -- with no
-    resampling and no sideband truncation. ``discrete=False`` selects the
-    resampled kernels for comparison: the uniform-grid time-domain shooting
-    PAC (``time_domain=True``, first order in ``td_n_period_samples``), the
-    analytic-adjoint HB conversion matrix (``time_domain=False``), or
-    ``analytic=False`` for the finite-difference shooting kernel.
-
-    ``max_sideband`` defaults to 64 here (vs. 10 for smooth orbits) for the
-    optional HB path: the hard switch edges spread the input/output commutation
-    across many sidebands, so the baseband conversion gain only converges to
-    Spectre PAC once many sidebands are kept.
-
-    Do not lower the HB ``max_sideband`` default when using
-    ``time_domain=False`` as a Cadence comparison path. The per-frequency cost is
-    ~((2K+1)*n)^3 so a smaller K is tempting, but a 3-corner calibration K-sweep
-    (2026-06-26) showed K=64 was load-bearing for the old collapsed HB model.
-    The production default no longer pays that cost because it uses the
-    truncation-free time-domain PAC path.
+    :func:`circuitopt.analysis.pac_solver.pac_solve`, which solves PAC on the
+    engine's own discretization of the orbit -- its steps and integration
+    rows, with no resampling and no sideband truncation.
     """
     pss_kwargs = dict(pss_kwargs or {})
-    transient_kwargs = dict(transient_kwargs or {})
     if pss_result is None:
         pss_defaults = dict(charge_injection=False, max_shooting_iters=0,
                             tstab_periods=1)
@@ -1378,45 +1354,26 @@ def pmos_chopper_pac(sizes, bias, freqs, f_chop, *, pss_result=None,
     return pac_solve(
         sizes, bias, freqs, pss_result=pss_result,
         input_drive={"vip": 0.5, "vin": -0.5}, nf=nf, corner=corner,
-        fd_state_step=fd_state_step, fd_input_step=fd_input_step,
-        transient_kwargs=transient_kwargs, pacmag=pacmag,
-        cache_linearization=cache_linearization,
-        cache_forcing=cache_forcing,
-        compute_condition=compute_condition,
+        pacmag=pacmag, cache_linearization=cache_linearization,
         lti_fast_path=lti_fast_path,
-        analytic=analytic, n_period_samples=n_period_samples,
-        max_sideband=max_sideband,
-        time_domain=time_domain, td_integration=td_integration,
-        td_n_period_samples=td_n_period_samples, discrete=discrete,
-        profile=profile, debug=debug,
     )
 
 
 def pmos_chopper_pnoise(sizes, bias, freqs, f_chop, *, pss_result=None, nf=None,
-                        corner=None,
-                        max_sideband=32, n_period_samples=384,
-                        time_domain=True, discrete=True,
+                        corner=None, max_sideband=32,
                         band=(0.05, 100.0), gains=None, pac_result=None,
                         noise_devices=None, switch_noise_conductance_gated=True,
                         cache_linearization=True, lti_fast_path=True,
-                        hb_solver="auto", hb_sparse_min_size=384,
-                        hb_sparse_max_density=0.12, hb_sparse_drop_tol=0.0,
-                        iterative_tol=1e-10, iterative_maxiter=10,
-                        profile=False, pss_kwargs=None, base_topo=AFE_TOPO):
+                        pss_kwargs=None, base_topo=AFE_TOPO):
     """PSS-based LPTV periodic noise for the eight-PMOS chopper.
 
     This wrapper builds the chopper PSS orbit when needed, then delegates the
     periodic-noise conversion to :func:`circuitopt.analysis.pnoise_solver.pnoise_solve`.
 
-    By default (``discrete=True``) the adjoint is the transpose of the engine's
-    own discretization of the orbit and every noise source enters at each step
-    with its PSD at that step's operating point (no resampling, no cell
-    averaging). ``discrete=False`` selects the resampled paths for comparison:
-    ``time_domain=True`` is the uniform-grid Floquet adjoint on cell-averaged
-    matrices (first order in ``n_period_samples``), ``time_domain=False`` the
-    harmonic-balance path. ``max_sideband`` (32) is the fold's sideband count;
-    for the HB path it also truncates the conversion matrix, which converges
-    more slowly than Spectre's shooting PNoise for hard switch edges.
+    The adjoint is the transpose of the engine's own discretization of the
+    orbit and every noise source enters at each step with its PSD at that
+    step's operating point (no resampling, no cell averaging).
+    ``max_sideband`` (32) is the fold's sideband count.
 
     The switches are Verilog-A OTFTs on the device engine, so each contributes
     its own noise statements along the orbit (as in Spectre);
@@ -1440,30 +1397,20 @@ def pmos_chopper_pnoise(sizes, bias, freqs, f_chop, *, pss_result=None, nf=None,
     if corner is None:
         corner = pss_result.get("corner")
     gds_noise_devices = pss_result.get("switch_names", ())
-    # Input-refer with the chopper's own PAC gain (same discretization choice
-    # as the noise). Otherwise pnoise_solve falls back to pac_solve's
-    # generic HB defaults, which are not tuned for hard-switch chopper gain.
+    # Input-refer with the chopper's own PAC gain on the same orbit.
     if gains is None and pac_result is None:
         pac_result = pmos_chopper_pac(
             sizes, bias, freqs, f_chop, pss_result=pss_result, nf=nf,
-            corner=corner, discrete=discrete)
+            corner=corner)
     return pnoise_solve(
         sizes, bias, freqs, pss_result=pss_result, fundamental=f_chop,
         nf=nf, corner=corner, max_sideband=max_sideband,
-        n_period_samples=n_period_samples, time_domain=time_domain,
-        discrete=discrete, band=band, gains=gains, pac_result=pac_result,
+        band=band, gains=gains, pac_result=pac_result,
         input_drive={"vip": 0.5, "vin": -0.5},
         noise_devices=noise_devices, gds_noise_devices=gds_noise_devices,
         switch_noise_conductance_gated=switch_noise_conductance_gated,
         cache_linearization=cache_linearization,
         lti_fast_path=lti_fast_path,
-        hb_solver=hb_solver,
-        hb_sparse_min_size=hb_sparse_min_size,
-        hb_sparse_max_density=hb_sparse_max_density,
-        hb_sparse_drop_tol=hb_sparse_drop_tol,
-        iterative_tol=iterative_tol,
-        iterative_maxiter=iterative_maxiter,
-        profile=profile,
     )
 
 
@@ -1485,7 +1432,7 @@ def pmos_chopper_lptv_analysis(sizes, bias, freqs, f_chop, *,
     This is a fast FIRST-ORDER estimate: it sums the frozen-phase sideband
     responses with the chopper's finite-edge harmonic weights, so it omits the
     higher-order LPTV conversion and underestimates the baseband gain by ~10%.
-    For Cadence-grade gain/noise use the first-principles harmonic-balance path
+    For Cadence-grade gain/noise use the first-principles periodic path
     (``pmos_chopper_pss`` -> ``pmos_chopper_pac``/``pmos_chopper_pnoise``), which
     carries no empirical constants. ``conversion_phase_rad`` and
     ``periodic_noise_psd_scale`` remain as optional manual knobs (default 0 / 1,
@@ -1579,7 +1526,7 @@ def pmos_chopper_lptv_analysis(sizes, bias, freqs, f_chop, *,
             "First-order quasi-static PMOS-switch sideband folding with finite-edge "
             "harmonic weights; underestimates gain ~10% (omits higher-order LPTV "
             "conversion) and is not a correlated periodic-noise solve. Use the "
-            "harmonic-balance pmos_chopper_pac / pmos_chopper_pnoise for accuracy."
+            "periodic pmos_chopper_pac / pmos_chopper_pnoise for accuracy."
         ),
     }
 

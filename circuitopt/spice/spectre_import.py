@@ -1,7 +1,9 @@
 """Map a parsed Spectre netlist onto a CircuitOpt circuit dictionary.
 
-Parsing and mapping are separate on purpose.  :mod:`spectre_netlist` reads
-syntax and is free of opinions; this module has to *make choices* — which nets
+Parsing and mapping are separate on purpose.  :func:`parse_spectre_netlist`
+reads syntax (the escape-aware reader in the compiled core,
+``circuitopt_core.spectre_parse_netlist``) and is free of opinions; the mapping
+has to *make choices* — which nets
 are supply rails, which parasitics are worth keeping, what a foundry instance
 parameter means — and choices belong where a caller can see and override them.
 
@@ -27,8 +29,151 @@ import re
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-from .parser import parse_spice_number
-from .spectre_netlist import Instance, SpectreNetlist
+import circuitopt_core
+
+#: A netlist statement could not be read (a ``ValueError``; ``.line`` is the
+#: 1-based first physical line of the statement).
+SpectreSyntaxError = circuitopt_core.SpectreSyntaxError
+parse_spice_number = circuitopt_core.spice_parse_number
+
+
+# ── statements ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Instance:
+    """``name (t1 t2 ...) master p=v ...`` — a device.
+
+    ``name``, ``terminals`` and ``master`` are **unescaped**: the Spectre
+    ``CONFIG\\(1\\)`` reaches you as ``CONFIG(1)``.  ``params`` values stay raw
+    text, because a value may be a number, a quoted string or an expression and
+    only the consumer knows which it wants.
+    """
+
+    name: str
+    terminals: tuple[str, ...]
+    master: str
+    params: Mapping[str, str]
+    line: int
+
+
+@dataclass(frozen=True)
+class Directive:
+    """A parenthesis-free statement: ``simulatorOptions options reltol=1e-3``."""
+
+    name: str
+    keyword: str
+    params: Mapping[str, str]
+    line: int
+
+
+@dataclass(frozen=True)
+class Include:
+    """``include "path" section=tt_lib`` (or ``ahdl_include``)."""
+
+    path: str
+    section: str | None
+    ahdl: bool
+    line: int
+
+
+@dataclass(frozen=True)
+class Global:
+    """``global 0 vdd!`` — nodes shared by every scope."""
+
+    nodes: tuple[str, ...]
+    line: int
+
+
+@dataclass(frozen=True)
+class Language:
+    """``simulator lang=spectre``."""
+
+    lang: str
+    line: int
+
+
+@dataclass(frozen=True)
+class Unknown:
+    """A statement the reader has no shape for. Kept so nothing vanishes."""
+
+    text: str
+    line: int
+
+
+Statement = Instance | Directive | Include | Global | Language | Unknown
+
+
+@dataclass(frozen=True)
+class SpectreNetlist:
+    """Every statement of one ``.scs`` file, in source order."""
+
+    statements: tuple[Statement, ...]
+    path: str | None = None
+
+    @property
+    def instances(self) -> tuple[Instance, ...]:
+        return tuple(s for s in self.statements if isinstance(s, Instance))
+
+    @property
+    def includes(self) -> tuple[Include, ...]:
+        return tuple(s for s in self.statements if isinstance(s, Include))
+
+    @property
+    def unknowns(self) -> tuple[Unknown, ...]:
+        return tuple(s for s in self.statements if isinstance(s, Unknown))
+
+    @property
+    def global_nodes(self) -> tuple[str, ...]:
+        out: list[str] = []
+        for statement in self.statements:
+            if isinstance(statement, Global):
+                out.extend(n for n in statement.nodes if n not in out)
+        return tuple(out)
+
+    def masters(self) -> dict[str, int]:
+        """Instance count per master, most common first — a netlist inventory."""
+        counts: dict[str, int] = {}
+        for instance in self.instances:
+            counts[instance.master] = counts.get(instance.master, 0) + 1
+        return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+    def nodes(self) -> tuple[str, ...]:
+        """Every distinct terminal net, in first-seen order."""
+        seen: dict[str, None] = {}
+        for instance in self.instances:
+            for terminal in instance.terminals:
+                seen.setdefault(terminal, None)
+        return tuple(seen)
+
+
+_STATEMENT_TYPES = {cls.__name__: cls for cls in
+                    (Instance, Directive, Include, Global, Language, Unknown)}
+
+
+def _statement(record: Mapping) -> Statement:
+    fields = dict(record)
+    cls = _STATEMENT_TYPES[fields.pop("type")]
+    for key in ("terminals", "nodes"):
+        if key in fields:
+            fields[key] = tuple(fields[key])
+    return cls(**fields)
+
+
+def parse_spectre_netlist(text: str, *, path: str | None = None) -> SpectreNetlist:
+    """Read a flat Spectre netlist into a typed statement stream.
+
+    Comments, continuations and Spectre's backslash escapes are resolved by the
+    compiled reader; a statement it has no shape for comes back as
+    :class:`Unknown`. Hierarchy is *not* elaborated: a ``subckt`` body comes
+    back as :class:`Unknown` statements. Malformed syntax raises
+    :data:`SpectreSyntaxError`.
+    """
+    parsed = circuitopt_core.spectre_parse_netlist(text, path)
+    return SpectreNetlist(
+        statements=tuple(_statement(record) for record in parsed["statements"]),
+        path=parsed["path"],
+    )
 
 
 # Foundry instance parameters the native backend has no home for. Listed so the

@@ -8,6 +8,15 @@
 > 历史记录，不再更新，文中的"当前""下一步""待定"等措辞对应规划撰写时点
 > （2026-07-17/18），不代表现状。
 >
+> **补记（2026-12）：SPICE/PDK 部分已完成。** 文中把 Python 版
+> `circuitopt/spice/{parser,expressions,elaborator}.py` 与 `circuitopt/pdk/*/library.py`
+> 冻结为 differential reference 的安排已经结束：差分验证通过后，这些 Python 实现
+> （连同 `compact_models/bsim4/card_cache.py`）已删除。SPICE/Spectre 解析与表达式求值只在
+> `rust/crates/co-spice`，五个 PDK 的建卡只在 `rust/crates/co-pdk`（唯一入口
+> `CompiledPdk.device_card`，`CompiledPdk::numeric_card` 已删除）；Python 侧为
+> `circuitopt/pdk/{native_device,compiled}.py`。回归基线见 `tools/pdk_card_digests.py` 与
+> `rust/crates/co-pdk/PARITY.md`，变更说明见 `CHANGELOG.md` `[Unreleased]`。
+>
 > 内部规划文档，2026-07-17，2026-07-18 更新 R5 边界，基于 v1.4.0
 >（分支 `codex/rust-core-rewrite`）。
 > 目标读者：本仓库维护者与实现 agent。行号引用以 v1.4.0 为准。

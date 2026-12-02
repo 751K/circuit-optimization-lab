@@ -105,7 +105,7 @@ pub(crate) fn dense_neg_solve<'py>(
     let (solved, matrix, rhs) = py.detach(move || {
         let mut matrix = matrix.to_vec();
         let mut rhs = rhs.to_vec();
-        let solved = n == 0 || mna::solve_dense_neg_rhs_in_place(&mut matrix, &mut rhs);
+        let solved = n == 0 || co_core::linalg::solve_dense_neg_rhs_in_place(&mut matrix, &mut rhs);
         (solved, matrix, rhs)
     });
     let matrix = Array2::from_shape_vec((n, n), matrix)
@@ -248,6 +248,19 @@ impl LtiProblem {
         )
     }
 
+    /// This problem with a grounded capacitance (farads) added at each
+    /// unknown, for parasitic what-if solves.
+    fn with_grounded_capacitance(&self, extra: PyReadonlyArray1<'_, f64>) -> PyResult<Self> {
+        let extra = extra
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("extra must be a contiguous float64 array"))?;
+        let system = self
+            .system
+            .with_grounded_capacitance(extra)
+            .ok_or_else(|| PyValueError::new_err("extra must be finite, one value per unknown"))?;
+        Ok(Self { system })
+    }
+
     fn solve<'py>(
         &self,
         py: Python<'py>,
@@ -256,7 +269,9 @@ impl LtiProblem {
         let frequencies = frequencies
             .as_slice()
             .map_err(|_| PyValueError::new_err("frequencies must be a contiguous float64 array"))?;
-        let system = self.system.clone();
+        // Borrowed, not cloned: the system keeps the solve templates (and a
+        // sparse system's ordering) it builds on first use.
+        let system = &self.system;
         let width = system.size;
         let rows = py.detach(move || {
             system
@@ -278,7 +293,7 @@ impl LtiProblem {
         let sense = sense
             .as_slice()
             .map_err(|_| PyValueError::new_err("sense must be a contiguous float64 array"))?;
-        let system = self.system.clone();
+        let system = &self.system;
         let width = system.size;
         let rows = py.detach(move || {
             system

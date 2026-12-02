@@ -450,7 +450,7 @@ bit 的 `decision_time` 附近脉冲到 `high`（评估）——锁存器在 CDA
   其 LTE 范数只控制动态节点电压，明确排除理想源的代数支路电流。通用 OTFT
   adaptive 路径仍要求 `n_aug == n`。生产路径不存在 Python 数值兜底；已废弃的
   `numba_grid_solver` 结果键已不存在（测试断言其不出现）。
-- **PSS / PAC / PNoise** 同样支持：shooting monodromy 与 harmonic-balance 矩阵都用支路电流未知量做 bordered 扩展（PNoise 在有电压源时走 dense 路径）。
+- **PSS / PAC / PNoise** 同样支持：shooting monodromy 与周期小信号算子都用支路电流未知量做 bordered 扩展。
 
 ### `vcvs`
 
@@ -604,22 +604,13 @@ solver 参数后 dispatch/schema/docs 继续漂移。
   "pac": {
     "freqs": [100.0, 1000.0],
     "input_drive": {"vin": 1.0},
-    "analytic": true,
-    "max_sideband": 10,
-    "n_period_samples": 384,
-    "time_domain": false,
-    "td_integration": "gear2",
-    "td_n_period_samples": 768,
-    "discrete": true,
     "lti_fast_path": true,
-    "cache_linearization": true,
-    "cache_forcing": true
+    "cache_linearization": true
   },
   "pnoise": {
     "freqs": [100.0, 1000.0],
     "input_drive": {"vin": 1.0},
     "max_sideband": 0,
-    "n_period_samples": 32,
     "lti_fast_path": true,
     "cache_linearization": true,
     "band": [100.0, 1000.0]
@@ -715,39 +706,25 @@ dispatch 随后转发下列选项。pulse/square 周期输入会在自适应运�
 pulse/square 边沿断点的确定性 final grid。shooting、monodromy、profile 与最终返回的
 轨迹都使用该网格。
 
-#### PAC
+#### PAC 与 PNoise
 
-| 键 | 默认 | 含义 |
-| --- | --- | --- |
-| `discrete` | `true` | 直接在引擎对 PSS 轨道的离散上求解（所走的步与积分行；不重采样、无边带截断）。支持任何驱动和 bordered 系统；`false` 选择下面的重采样路径。它也是 PNoise 的键：在那里选择同一算子的伴随，每个噪声源逐步求值。 |
-| `analytic` | `true` | `discrete: false` 时：解析伴随谐波平衡：在轨道转换矩阵上每频点一次伴随线性求解，无额外瞬态运行。只有需要原有限差分 shooting 时才设为 `false`。 |
-| `max_sideband` | — | 谐波平衡分辨率。 |
-| `n_period_samples` | — | 谐波平衡分辨率。 |
-| `time_domain` | `false` | 优先尝试加速的 time-domain Floquet 路径，面向 rail-driven chopper 类电路；不支持的拓扑在 `analytic` 为 `true` 时回退到谐波平衡。 |
-| `td_integration` | — | time-domain 路径的 BDF 设置。 |
-| `td_n_period_samples` | — | time-domain 路径的网格设置。 |
+两者都直接在引擎对 PSS 轨道的离散上求解：用它实际接受的步和积分行，不重采样，也没有
+边带截断。PNoise 是 PAC 所解算子的伴随，每个噪声源逐步求值。没有方法可选。时不变的
+轨道会精确退化为普通 AC / 噪声分析。
 
-#### PAC/PNoise 缓存
+| 键 | 适用分析 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `lti_fast_path` | PAC、PNoise | `true` | 把静态轨道退化为普通 AC / 噪声分析（精确）。 |
+| `cache_linearization` | PAC、PNoise | `true` | 把轨道记录和分解好的算子保留在 PSS 结果上，让同一轨道上的 PAC 和 PNoise 共用。设为 `false` 时每次调用重建，且不保留。 |
+| `pacmag` | PAC | `1.0` | 记录的驱动幅度。 |
+| `max_sideband` | PNoise | `10` | 噪声折叠累加的边带数。伴随本身在边带上没有截断。 |
 
-| 键 | 默认 | 含义 |
-| --- | --- | --- |
-| `lti_fast_path` | `true` | 静态轨道 LTI 快速路径。 |
-| `cache_linearization` | `true` | 复用挂在 PSS 结果上的线性化。 |
-| `cache_forcing` | `true` | 复用挂在 PSS 结果上的激励项。 |
-
-将其中任一项设为 `false` 可强制重新做有限差分或谐波平衡计算。缓存开启时，PNoise 会
-复用 `pss_result` 上的采样 `G(t)`/`C(t)`、HB block 与相同频点的伴随解。
-
-#### PNoise
-
-| 键 | 默认 | 含义 |
-| --- | --- | --- |
-| `hb_solver` | `"auto"` | `"sparse"` 强制稀疏直接求解，`"iterative"` 强制 block-Jacobi 预条件 GMRES。`"auto"` 让小矩阵保持稠密，仅在 HB 矩阵足够大且非常稀疏时切换。 |
-| `compute_condition` | `false` | PAC 边界矩阵的 condition 诊断。默认关闭，因为它每个频点都需要一次 SVD；`"profile": true` 或 `"debug": true` 同样会启用它。 |
-
-JSON dispatch 的 `pnoise` 入口和 `pmos_chopper_pnoise(...)` 一样，默认使用精确离散伴随
-（`discrete: true`），在转换边带上无截断。`discrete: false` 时走重采样 HB 路径，
-`time_domain: true` 时走均匀网格 TD adjoint。
+重采样方法（谐波平衡、均匀网格时域伴随、有限差分 shooting）已经删除，下列选项也随之
+删除：`discrete`、`time_domain`、`analytic`、`n_period_samples`、`td_integration`、
+`td_n_period_samples`、`fd_state_step`、`fd_input_step`、`transient_kwargs`、
+`cache_forcing`、`compute_condition`、`hb_solver`、`hb_sparse_*`、`iterative_tol`、
+`iterative_maxiter`、`profile`、`debug`，以及 PAC 的 `max_sideband`。配置里仍带这些键
+时会被拒绝并说明原因，删掉该键即可。
 
 ### `signoff`
 
@@ -947,4 +924,4 @@ pnoise_irn = results["pnoise"]["irn_uV_band"]
 - 层次化子电路。
 - 任意用户电路 SPICE 网表导入。项目内部 HSPICE 解析器当前只用于受支持的本地模型库展开。
 
-电路描述能力的扩展通过 ``circuitopt/circuit/device_model.py``（器件模型注册表）和 ``circuitopt/analysis/ac_mna.py``（MNA 电压源 / VCCS / VCVS / CCCS / CCVS stamp 原语）实现。
+电路描述能力的扩展通过 ``circuitopt/circuit/device_model.py``（器件模型注册表）和 Rust core 的 ``co_core::lti``（MNA 电压源 / VCCS / VCVS / CCCS / CCVS stamp）实现。

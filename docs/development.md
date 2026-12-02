@@ -14,18 +14,18 @@ without breaking another backend.”
 | `circuitopt/circuit/device_model.py` | Device-model interface and PDK registry |
 | `circuitopt/circuit/device_factory.py` | Per-device model construction and binding |
 | `circuitopt/analysis/dc_solver.py` | Nonlinear operating point |
-| `circuitopt/analysis/ac_solver.py` / `analysis/ac_mna.py` | Small-signal MNA |
+| `circuitopt/analysis/ac_solver.py` / `rust/crates/co-core/src/lti.rs` | Small-signal MNA |
 | `circuitopt/analysis/noise_solver.py` | Stationary noise |
 | `circuitopt/analysis/transient_solver.py` | Native transient dispatch and integration |
 | `circuitopt/analysis/pss_solver.py` | Shooting periodic steady state |
 | `circuitopt/analysis/pac_solver.py` | Periodic small-signal conversion |
 | `circuitopt/analysis/pnoise_solver.py` | Cyclostationary noise |
-| `circuitopt/spice/` | HSPICE library parser and elaborator |
-| `circuitopt/compact_models/bsim4/` | Native BSIM4 ABI, shared card cache, and implementation |
-| `circuitopt/pdk/{freepdk45,sky130,tsmc28}/` | PDK-specific model resolution and native device adapters |
-| `circuitopt/ngspice_*.py` | Explicit external ngspice characterization and oracle paths |
+| `circuitopt/spice/` | Spectre circuit-netlist import (`spectre_import.py`); parsing itself is in `co-spice` |
+| `circuitopt/compact_models/bsim4/` | Native BSIM4 ABI, card types, and implementation |
+| `circuitopt/pdk/` | `native_device.py` (the one native BSIM4 device wrapper), `compiled.py` (paths + shared `CompiledPdk`), per-PDK registration for freepdk45/sky130/tsmc28/tsmc65/gpdk045 |
+| `circuitopt/oracle/` | Explicit external ngspice characterization and oracle paths |
 | `circuitopt/campaign/dataset.py` | Dataset generation and provenance |
-| `circuitopt/surrogate*.py` / `campaign/optimize.py` | Surrogate training and optimization |
+| `campaign/surrogate*.py` / `campaign/optimize.py` | Surrogate training and optimization |
 | `circuitopt/service/` | Optional local HTTP layer |
 | `rust/crates/` | Compiled core (`co-core`/`co-bsim4`/`co-spice`/`co-pdk`/`co-py`) — the sole compute engine as of v2.0.0; see [Rust Core](#rust-core) below |
 | `examples/` | Runnable circuits and scripts |
@@ -108,8 +108,8 @@ The `rust/` workspace hosts the compiled core as five crates:
 |---|---|
 | `co-core` | Device, MNA, LTI, and transient solver kernels; the OTFT model and the periodic (PSS/PAC/PNoise) assembly |
 | `co-bsim4` | Berkeley BSIM4.5 host |
-| `co-spice` | HSPICE parameter expression engine (lexer/parser/evaluator) |
-| `co-pdk` | FreePDK45 / SKY130 / TSMC28 PDK compilers (numeric model cards) |
+| `co-spice` | SPICE/Spectre front end: HSPICE expression engine, deck parser and elaborator, Spectre model-library and netlist readers (the only implementation) |
+| `co-pdk` | FreePDK45 / SKY130 / TSMC28 / TSMC65 / GPDK045 PDK compilers behind one `CompiledPdk.device_card` (numeric BSIM4 cards; also TSMC28 macro parameters and GPDK045 passives) |
 | `co-py` | The `circuitopt_core` PyO3 extension joining the above to Python |
 
 `co-bsim4` compiles the *unmodified* vendored Berkeley C (the same translation
@@ -118,10 +118,22 @@ reimplements the `host.c` adapter layer in Rust (parameter binding,
 internal-node reduction, terminal I/G/Q/C extraction, noise combination);
 `bindgen` derives the shared struct layouts so the port keeps an identical ABI
 with the compiled C. As of v2.0.0 this core is the sole engine: OTFT/BSIM4
-transient, AC/noise MNA, the periodic HB/PAC/PNoise assembly, PDK/HSPICE
-compilation, and the no-GIL design-space campaign all run through it. SciPy
-sparse/FFT orchestration and the DC basin/root-selection control plane remain
-in Python.
+transient, AC/noise MNA, the periodic PAC/PNoise orbit operator, PDK/HSPICE
+compilation, and the no-GIL design-space campaign all run through it. The PSS
+shooting loop and the DC basin/root-selection control plane remain in Python.
+
+All SPICE/Spectre parsing, expression evaluation and PDK card compilation run
+in `co-spice` / `co-pdk`; Python only resolves paths and wraps the result. When
+changing either crate, also run the card regression check against the digests
+frozen from the former Python adapters (local only, gitignored
+`data/pdk_digests/`; they cannot be regenerated and become invalid if a PDK
+delivery file changes):
+
+```bash
+PDK_ROOT=... python tools/pdk_card_digests.py          # or --pdk freepdk45|sky130|tsmc28|tsmc65|gpdk045|spice
+```
+
+See `rust/crates/co-pdk/PARITY.md` for the Python surface and known deviations.
 
 The coarse PyO3 entry points accept read-only, C-contiguous NumPy arrays for
 frequency grids, source waveforms, states, and device grids. Rust borrows those
@@ -234,10 +246,14 @@ release workflow rejects a tag that does not match the canonical version.
 
 ### Adding a PDK
 
-1. Keep process-specific parsing and file resolution outside the numerical
-   solver modules.
-2. Implement the `TransistorModel` contract and register model keys through
-   `register_pdk`.
+1. Put the card compiler in `co-pdk` (deck parsing and expressions come from
+   `co-spice`; do not add a second parser) behind `CompiledPdk.device_card`,
+   and keep path resolution in `circuitopt/toolchain.py` /
+   `circuitopt/pdk/compiled.py`.
+2. Subclass `circuitopt.pdk.native_device.NativeBsim4Fet` (compiler, defaults,
+   accepted keywords, error class) and register model keys through
+   `register_pdk`. The compiled campaign then builds the same cards with no
+   extra code.
 3. State whether the backend exposes terminal conductance, charge,
    capacitance, and correlated noise.
 4. Define corner normalization and fail on unknown corners.

@@ -59,13 +59,6 @@ def native_bsim4_model_names(model_types):
     )
 
 
-def freepdk45_model_names(model_types):
-    """Compatibility alias for callers that previously queried ngspice routing."""
-    return tuple(name for name in ngspice_model_names(model_types)
-                 if str(model_types[name]).startswith(
-                     ("freepdk45.", "freepdk45_ngspice.")))
-
-
 def transient(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float],
               tgrid: np.ndarray, vip: Any = None, vin: Any = None,
               nf: int | Mapping[str, int] | None = None, V0: Any = None,

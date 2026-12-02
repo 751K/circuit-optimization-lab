@@ -15,8 +15,9 @@ import tempfile
 from pathlib import Path
 from typing import Dict
 
-from ..pdk.sky130 import Sky130Nfet, Sky130Pfet
-from ..pdk.sky130.library import (
+from ..pdk.sky130 import (
+    Sky130Nfet,
+    Sky130Pfet,
     normalize_corner,
     normalize_polarity,
     sky130_card_dirs,

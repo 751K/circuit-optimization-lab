@@ -10,16 +10,6 @@ def _core():
     return circuitopt_core
 
 
-def hb_blocks(Gf, Cf, K, fundamental, charge_caps):
-    return _core().periodic_hb_blocks(
-        np.ascontiguousarray(Gf, dtype=np.complex128),
-        np.ascontiguousarray(Cf, dtype=np.complex128),
-        int(K),
-        float(fundamental),
-        bool(charge_caps),
-    )
-
-
 def fold_psd(adjs, freqs, K, fundamental, p_indices, q_indices,
              thermal_grids, flicker_grids):
     return _core().periodic_fold_psd(

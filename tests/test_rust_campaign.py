@@ -510,25 +510,21 @@ def _si_geometries(pdk, spec, camp):
 
 
 def _si_probe(camp, sizes, corner):
-    """True when every device's numeric card resolves for this candidate.
+    """True when every device's card resolves for this candidate.
 
     Mirrors the campaign's own card requests (same nf/mult per device), so a
     False here means *both* sides reject the geometry (e.g. outside a TSMC28
     bin) and the (candidate, corner) pair is skipped consistently.
     """
-    from circuitopt.campaign._rust_campaign import silicon_pdk_root
     from circuitopt.circuit.device_factory import dev_nf
-    import circuitopt_core
 
     try:
-        pdk = circuitopt_core.CompiledPdk(camp.pdk, silicon_pdk_root(camp.pdk))
         for name in camp.device_names:
             w, l = sizes[name]
-            model = camp.model_types[name].split(".", 1)[1]
-            temp_c = 27.0 if camp.pdk == "tsmc28" else 25.0
-            pdk.numeric_card(model, corner, temp_c, w_um=float(w), l_um=float(l),
-                             nf=int(dev_nf(camp.nf, name)),
-                             mult=int(camp._mult[name]), mismatch=0.0)
+            camp.compiled_pdk.device_card(
+                **camp.card_requests[name], width_um=float(w), length_um=float(l),
+                nf=int(dev_nf(camp.nf, name)), mult=int(camp._mult[name]),
+                corner=corner)
         return True
     except ValueError:
         return False

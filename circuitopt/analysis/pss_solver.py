@@ -6,9 +6,10 @@ nonlinear device model and time discretization.  It solves the shooting equation
     Phi_T(x0) - x0 = 0
 
 where Phi_T is one-period backward-Euler integration over the supplied periodic
-input waveforms.  The first implementation uses a finite-difference shooting
-Jacobian, which is practical for the current small AFE/chopper topologies and
-keeps all device/capacitance behavior identical to transient analysis.
+input waveforms.  The shooting Jacobian is the analytic monodromy of the
+integrator's own steps (a finite-difference Jacobian is kept as the fallback
+and for ``analytic_jacobian=False``), so all device/capacitance behavior is
+identical to transient analysis.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
 from .ac_solver import ac_solve
 from ..circuit.device_factory import resolve_binding
 from .adaptive_config import resolve_adaptive_config
@@ -149,7 +151,7 @@ def _initial_vector(sizes, bias, topo, nf, V0, corner=None,
                       device_kwargs=device_kwargs)
         if ac is not None and "dc_op" in ac:
             return np.asarray([ac["dc_op"][node] for node in topo.solved], float)
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         diagnostics.note("pss.dc_seed_fail", exc)
 
     guesses = topo.dc_guess_vectors(bias)
@@ -208,7 +210,7 @@ def _dominant_multiplier(phi):
     map is (near-)unstable at this orbit; tau>>T circuits sit near 1."""
     try:
         return float(np.max(np.abs(np.linalg.eigvals(np.asarray(phi, float)))))
-    except Exception as exc:
+    except NUMERICAL_FAILURES as exc:
         diagnostics.note("pss.dominant_multiplier_fail", exc)
         return float("nan")
 
@@ -570,7 +572,7 @@ class _PSSShootingStepper:
                 self.jac_age = 0
                 self.jac = jac
                 return jac, "analytic_monodromy", False
-            except Exception as exc:
+            except NUMERICAL_FAILURES as exc:
                 diagnostics.note("pss.analytic_monodromy_fail", exc)
                 jac = None
 

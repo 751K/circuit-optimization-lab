@@ -473,9 +473,8 @@ Array form: `["V1", "IN", "GND", 2.0]`. At least one of `p`, `q` must be a solve
   The generic OTFT adaptive path still requires `n_aug == n`.
   There is no Python numeric fallback in production; the retired `numba_grid_solver` result
   key no longer exists (tests assert its absence).
-- **PSS / PAC / PNoise** are supported too: the shooting monodromy and the harmonic‑balance
-  matrices are bordered with the branch‑current unknowns (PNoise forces its dense path when
-  a source is present).
+- **PSS / PAC / PNoise** are supported too: the shooting monodromy and the periodic
+  small-signal operator are bordered with the branch‑current unknowns.
 
 ### `vcvs`
 
@@ -646,22 +645,13 @@ Unknown keys in an `analyses` block are rejected with an error (a typo such as
   "pac": {
     "freqs": [100.0, 1000.0],
     "input_drive": {"vin": 1.0},
-    "analytic": true,
-    "max_sideband": 10,
-    "n_period_samples": 384,
-    "time_domain": false,
-    "td_integration": "gear2",
-    "td_n_period_samples": 768,
-    "discrete": true,
     "lti_fast_path": true,
-    "cache_linearization": true,
-    "cache_forcing": true
+    "cache_linearization": true
   },
   "pnoise": {
     "freqs": [100.0, 1000.0],
     "input_drive": {"vin": 1.0},
     "max_sideband": 0,
-    "n_period_samples": 32,
     "lti_fast_path": true,
     "cache_linearization": true,
     "band": [100.0, 1000.0]
@@ -763,41 +753,29 @@ period. Adaptive gear2 then supplies only the warm start and its accepted grid i
 frozen; dispatch builds a deterministic final grid carrying the same pulse/square edge
 breakpoints. Shooting, monodromy, profiling, and the returned orbit all use that grid.
 
-#### PAC
+#### PAC and PNoise
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `discrete` | `true` | Solve on the engine's own discretization of the PSS orbit (its steps and integration rows; no resampling, no sideband truncation). Every drive and bordered system is supported; `false` selects the resampled paths below. Also a PNoise key: there it selects the adjoint of the same operator, with every noise source evaluated per step. |
-| `analytic` | `true` | With `discrete: false`: analytic-adjoint harmonic balance: one adjoint linear solve per frequency on the orbit conversion matrix, with no extra transient runs. Set `false` only for the original finite-difference shooting path. |
-| `max_sideband` | — | Harmonic-balance resolution. |
-| `n_period_samples` | — | Harmonic-balance resolution. |
-| `time_domain` | `false` | Try the accelerated time-domain Floquet path first. Intended for rail-driven chopper-like circuits; unsupported topologies fall back to harmonic balance when `analytic` is `true`. |
-| `td_integration` | — | BDF setting of the time-domain path. |
-| `td_n_period_samples` | — | Grid setting of the time-domain path. |
+Both solve on the engine's own discretization of the PSS orbit: its accepted
+steps and integration rows, with no resampling and no sideband truncation. PNoise
+is the adjoint of the operator PAC solves, with every noise source evaluated at
+each step. There is no method to choose. A time-invariant orbit reduces exactly
+to ordinary AC / noise analysis.
 
-#### PAC/PNoise caches
+| Key | Analyses | Default | Meaning |
+| --- | --- | --- | --- |
+| `lti_fast_path` | PAC, PNoise | `true` | Reduce a static orbit to ordinary AC / noise analysis (exact). |
+| `cache_linearization` | PAC, PNoise | `true` | Keep the orbit record and its factored operator on the PSS result, so PAC and PNoise on the same orbit share them. `false` rebuilds them for the call and keeps nothing. |
+| `pacmag` | PAC | `1.0` | Recorded drive magnitude. |
+| `max_sideband` | PNoise | `10` | Number of sidebands the noise fold sums over. The adjoint itself is exact in the sideband index. |
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `lti_fast_path` | `true` | Static-orbit LTI fast path. |
-| `cache_linearization` | `true` | Reuse linearization attached to the PSS result. |
-| `cache_forcing` | `true` | Reuse forcing attached to the PSS result. |
-
-Set any of them to `false` to force fresh finite-difference or harmonic-balance work.
-With the caches on, PNoise reuses the sampled `G(t)`/`C(t)`, the HB blocks, and
-identical-frequency adjoint solves from `pss_result`.
-
-#### PNoise
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `hb_solver` | `"auto"` | `"sparse"` forces a sparse direct solve, `"iterative"` forces block-Jacobi preconditioned GMRES. `"auto"` keeps small matrices dense and switches only when the HB matrix is large and very sparse. |
-| `compute_condition` | `false` | PAC boundary-matrix condition diagnostics. Off by default because they require an SVD at every frequency; `"profile": true` or `"debug": true` also enable them. |
-
-The JSON dispatch `pnoise` entry, like `pmos_chopper_pnoise(...)`, defaults to the
-exact discrete adjoint (`discrete: true`), which is truncation-free in the
-conversion sideband index. With `discrete: false` it runs the resampled HB path,
-or the uniform-grid TD adjoint with `time_domain: true`.
+The resampled methods (harmonic balance, the uniform-grid time-domain adjoint,
+finite-difference shooting) were removed, and with them the options `discrete`,
+`time_domain`, `analytic`, `n_period_samples`, `td_integration`,
+`td_n_period_samples`, `fd_state_step`, `fd_input_step`, `transient_kwargs`,
+`cache_forcing`, `compute_condition`, `hb_solver`, `hb_sparse_*`,
+`iterative_tol`, `iterative_maxiter`, `profile`, `debug`, and PAC's
+`max_sideband`. A config that still sets one is rejected with a message saying
+so; delete the key.
 
 ### `signoff`
 

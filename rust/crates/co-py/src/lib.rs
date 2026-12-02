@@ -53,14 +53,15 @@ use devices::{
 };
 use lti::{LtiProblem, dense_neg_solve, mna_term_values};
 use pdk::PyCompiledPdk;
-use periodic::{
-    PyDiscreteOrbitOperator, periodic_fold_psd, periodic_hb_blocks, periodic_shooting_monodromy,
-};
+use periodic::{PyDiscreteOrbitOperator, periodic_fold_psd, periodic_shooting_monodromy};
 use spice::{
-    ParameterCycleError, SpiceElaborationError, SpiceExpressionError, SpiceScope, SpiceSyntaxError,
-    UnknownSymbolError, spice_elaborate, spice_elaborate_instance, spice_eval, spice_logical_lines,
-    spice_parse_assignments, spice_parse_library, spice_parse_library_text, spice_parse_number,
-    spice_select_sections,
+    ParameterCycleError, SpectreModelSyntaxError, SpectreSyntaxError, SpiceElaborationError,
+    SpiceExpressionError, SpiceScope, SpiceSyntaxError, UnknownSymbolError, spectre_logical_lines,
+    spectre_parse_model_library, spectre_parse_model_library_text, spectre_parse_netlist,
+    spectre_parse_statement, spectre_split_assignments, spectre_tokenize, spectre_unescape,
+    spice_elaborate, spice_elaborate_instance, spice_eval, spice_expression_symbols,
+    spice_logical_lines, spice_parse_assignments, spice_parse_library, spice_parse_library_text,
+    spice_parse_number, spice_select_sections,
 };
 use transient::{CircuitProblem, DeviceTransientProblem, integration_rows};
 
@@ -110,7 +111,6 @@ fn circuitopt_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(otft_newton_batch, m)?)?;
     m.add_function(wrap_pyfunction!(mna_term_values, m)?)?;
     m.add_function(wrap_pyfunction!(dense_neg_solve, m)?)?;
-    m.add_function(wrap_pyfunction!(periodic_hb_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(periodic_fold_psd, m)?)?;
     m.add_function(wrap_pyfunction!(periodic_shooting_monodromy, m)?)?;
     m.add_class::<PyDiscreteOrbitOperator>()?;
@@ -148,8 +148,36 @@ fn circuitopt_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spice_select_sections, m)?)?;
     m.add_function(wrap_pyfunction!(spice_elaborate, m)?)?;
     m.add_function(wrap_pyfunction!(spice_elaborate_instance, m)?)?;
+    m.add_function(wrap_pyfunction!(spice_expression_symbols, m)?)?;
+    // Spectre model-library parser + flat netlist reader parity surface.
+    m.add(
+        "SpectreModelSyntaxError",
+        m.py().get_type::<SpectreModelSyntaxError>(),
+    )?;
+    m.add(
+        "SpectreSyntaxError",
+        m.py().get_type::<SpectreSyntaxError>(),
+    )?;
+    m.add_function(wrap_pyfunction!(spectre_split_assignments, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_parse_model_library_text, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_parse_model_library, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_parse_netlist, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_parse_statement, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_logical_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_tokenize, m)?)?;
+    m.add_function(wrap_pyfunction!(spectre_unescape, m)?)?;
     // PDK compilers parity surface.
     m.add_class::<PyCompiledPdk>()?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_normalize_instance_overrides, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_constants, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_normalize_corner, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_normalize_polarity, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_normalize_model, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_tsmc65_normalize_voltage, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_gpdk045_normalize_passive, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_freepdk45_corner_card_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_freepdk45_card_path, m)?)?;
+    m.add_function(wrap_pyfunction!(pdk::pdk_sky130_card_filename, m)?)?;
     m.add_class::<PyCompiledCampaign>()?;
     m.add_class::<PyPreparedCampaign>()?;
     // SAR conversion batch (R8).

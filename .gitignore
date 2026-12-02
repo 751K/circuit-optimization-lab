@@ -53,6 +53,8 @@ figures/generated/
 # (ngspice_char caches; regenerated on first use).
 data/pdk/tsmc28hpcp/
 data/pdk/freepdk45/
+# Frozen PDK-card regression digests (tools/pdk_card_digests.py; local only, D12)
+data/pdk_digests/
 
 # Licensed foundry model payloads live at a stable project-relative entry point.
 PDK/tsmc28hpcp/models/

@@ -197,35 +197,6 @@ def _ac_term(token) -> tuple[int, int, float]:
     return (2, 0, float(payload))
 
 
-def _reference_width_um(dev) -> float | None:
-    """The device's SKY130 ``extract_w`` card-bin width, or ``None``.
-
-    Mirrors the sky130 device wrapper exactly (``extract_w`` kwarg, else the class
-    ``EXTRACT_W`` default): the card is binned on this width while the instance
-    ``w`` keeps the actual geometry. ``None`` for FreePDK45/TSMC28 (no reference-
-    width binning), so the Rust silicon pipeline bins on the actual width there.
-    """
-    ref = getattr(dev, "extract_w", None)
-    if ref is None:
-        ref = getattr(type(dev), "EXTRACT_W", None)
-    return None if ref is None else float(ref)
-
-
-def _macro_params(dev) -> list[tuple[str, float | None, str | None]]:
-    """TSMC28 explicit ``instance`` overrides as ``(name, number, expression)``
-    records. The layout itself travels separately (:func:`_macro_layout`) so the
-    Rust card build regenerates it at every candidate geometry."""
-    return [(str(name), None, value) if isinstance(value, str)
-            else (str(name), float(value), None)
-            for name, value in getattr(dev, "macro_instance", ())]
-
-
-def _macro_layout(dev) -> str | None:
-    """TSMC28 instance-geometry layout, ``None`` for other PDKs."""
-    layout = getattr(dev, "macro_layout", None)
-    return None if layout is None else str(layout)
-
-
 def _vin_norm(input_drives: Mapping[str, float], ac_drives: Mapping[str, float]) -> float:
     """Reproduce the gain normalization in ``ac_solver.ac_solve``."""
     norm_vals = list(ac_drives.values()) if ac_drives else list(input_drives.values())
@@ -378,21 +349,17 @@ def _silicon_pdk_of(model_types: Mapping[str, str]) -> str:
     return {"tsmc28hpcp": "tsmc28"}.get(family, family)
 
 
-def silicon_pdk_root(pdk: str) -> str:
-    """Card root for :class:`circuitopt_core.CompiledPdk`, per PARITY.md."""
-    if pdk == "freepdk45":
-        from ..toolchain import pdk_root
+def _shared_compiled_pdk(built: Mapping[str, Any], names: Sequence[str]):
+    """The one ``CompiledPdk`` every device of the circuit built its card with.
 
-        return pdk_root()
-    if pdk == "sky130":
-        from ..pdk.sky130.library import _BUNDLED_CARD_DIR
-
-        return str(_BUNDLED_CARD_DIR)
-    if pdk == "tsmc28":
-        from ..toolchain import tsmc28_model_dir
-
-        return tsmc28_model_dir()
-    raise ValueError(f"unknown silicon pdk {pdk!r}")
+    The campaign compiles candidate cards through that same compiler (same
+    paths, same in-memory deck cache), so candidate and scalar cards cannot
+    come from different deliveries.
+    """
+    compilers = {id(built[name].compiled_pdk): built[name].compiled_pdk for name in names}
+    if len(compilers) != 1:
+        raise ValueError("devices of one silicon campaign must share one PDK delivery")
+    return next(iter(compilers.values()))
 
 
 class BsimCampaign:
@@ -433,7 +400,8 @@ class BsimCampaign:
         self.device_names = tuple(name for name, *_ in topo.devices)
 
         # Built once only to extract candidate-invariant statics (vb,
-        # temperature, polarity, mult); cards themselves are compiled in Rust.
+        # temperature, polarity, mult, card request); candidate cards are
+        # compiled in Rust.
         built = build_devices(self.base_sizes, nf=self.nf, corner=None, topo=topo,
                               model_types=self.model_types,
                               device_kwargs=self.device_kwargs)
@@ -449,6 +417,12 @@ class BsimCampaign:
             }
             for dp in self.plan.devices
         ]
+        # Candidate cards are the scalar devices' own ``device_card`` requests
+        # (binding, overrides, layout, extract width, temperature) completed
+        # with the candidate geometry/corner/mismatch, on the same compiler.
+        self.compiled_pdk = _shared_compiled_pdk(built, self.device_names)
+        self.card_requests = {name: dict(built[name].card_request)
+                              for name in self.device_names}
         # The corner a ``corner=None`` scalar build resolves to (device-class
         # default: freepdk45 ``nom``, sky130/tsmc28 ``tt``) — what a nominal
         # size-sweep candidate must stamp so the campaign matches the scalar path.
@@ -475,12 +449,9 @@ class BsimCampaign:
             ))
             acd, acg, acs = ac_devs[dp.name]
             devices.append((
-                str(dev.POLARITY), float(dev.vb), float(dev.temperature),
-                float(dev.temperature) - 273.15,
+                dict(dev.card_request), int(dev.TYPE), float(dev.vb),
+                float(dev.temperature),
                 _ac_term(acd), _ac_term(acg), _ac_term(acs),
-                _reference_width_um(dev),
-                _macro_params(dev),
-                _macro_layout(dev),
             ))
 
         rail_span = max((abs(float(v)) for v in bias.values()), default=1.0)
@@ -489,8 +460,7 @@ class BsimCampaign:
                        if len(outs) == 2 else None)
 
         template = {
-            "pdk": self.pdk,
-            "root": silicon_pdk_root(self.pdk),
+            "pdk": self.compiled_pdk,
             "circuit": circuitopt_core.CircuitProblem(
                 passive_problem_spec(
                     self.plan,

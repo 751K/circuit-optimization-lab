@@ -388,14 +388,6 @@ def _run_sar_conversion_reference(spec: CircuitSpec, vin: float, *, config=None,
     )
 
 
-def _compiled_sar_codes(spec, cfg, vin, corner, mismatch):
-    from .sar_rust import build_sar_batch
-
-    batch = build_sar_batch(spec, cfg, corner=corner, vins=vin)
-    cap_values = [float(capacitor[3]) for capacitor in spec.topology.capacitors]
-    return batch.run([(mismatch or {}, cap_values)], workers=1)[0]
-
-
 def _run_sar_conversions(
     spec,
     vin,

@@ -2,8 +2,9 @@
  * Which result fields are *measurements* and what they mean.
  *
  * A solver result is a flat bag mixing three very different kinds of field:
- * engineering quantities (`bw_Hz`), solver telemetry (`pnoise_hb_sparse_nnz`,
- * `shooting_jacobian_reuses`), and health flags (`diverged`, `pnoise_degraded`).
+ * engineering quantities (`bw_Hz`), solver telemetry (`pnoise_discrete_steps`,
+ * `shooting_jacobian_reuses`), and health flags (`diverged`,
+ * `adaptive_grid_frozen`).
  * A PNoise result has 33 scalars, of which four are things an engineer reads.
  *
  * Rendering them undifferentiated is not merely cluttered — it flattens the
@@ -130,13 +131,6 @@ export const HEALTH: Record<string, HealthSpec> = {
     bad: true,
     severity: "error",
     hint: "The warm-up transient did not stay bounded before shooting began.",
-  },
-  pnoise_degraded: {
-    label: "PNoise degraded",
-    bad: true,
-    severity: "warn",
-    hint: "The harmonic-balance solve fell back from its intended path; the "
-      + "noise numbers are approximate.",
   },
   adaptive_grid_frozen: {
     label: "Adaptive grid frozen",

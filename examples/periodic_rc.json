@@ -49,7 +49,6 @@
       "freqs": [100.0, 1000.0],
       "input_drive": {"vin": 1.0},
       "max_sideband": 0,
-      "n_period_samples": 32,
       "band": [100.0, 1000.0]
     }
   }

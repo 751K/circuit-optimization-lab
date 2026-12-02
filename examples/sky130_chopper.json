@@ -60,13 +60,11 @@
             "tstab_periods": 8, "integration_method": "gear2"},
     "pac": {
       "freqs": {"start": 100.0, "stop": 100000.0, "num": 21, "scale": "log"},
-      "input_drive": {"vinp": 0.5, "vinn": -0.5},
-      "time_domain": true
+      "input_drive": {"vinp": 0.5, "vinn": -0.5}
     },
     "pnoise": {
       "freqs": {"start": 10.0, "stop": 100000.0, "num": 21, "scale": "log"},
       "input_drive": {"vinp": 0.5, "vinn": -0.5},
-      "time_domain": true,
       "band": [10.0, 10000.0]
     }
   },

@@ -294,8 +294,7 @@ def _run_local_sc_lpf(metadata, want):
     out = {}
     if {"pac", "pnoise"} & set(want):
         pf = np.logspace(-1, 3, 41)
-        pac = pac_solve(sizes, {}, pf, pss_result=pss, input_drive={"vin": 1.0},
-                        fd_state_step=1e-4, fd_input_step=1e-4)
+        pac = pac_solve(sizes, {}, pf, pss_result=pss, input_drive={"vin": 1.0})
         g = np.asarray(pac["gains"], float)
     if "pac" in want:
         out["pac"] = {"gain_baseband": float(g[0]), "bw_Hz": _bw_interp(pf, g)}
@@ -305,7 +304,6 @@ def _run_local_sc_lpf(metadata, want):
         pn = pnoise_solve(sizes, {}, nf, pss_result=pss, fundamental=f_clk,
                           input_drive={"vin": 1.0},
                           max_sideband=int(s.get("pnoise_max_sideband", 10)),
-                          n_period_samples=int(s.get("pnoise_n_period_samples", 128)),
                           band=band)
         out["pnoise"] = {"out_uVrms": float(pn["out_uV_band"])}
     return out

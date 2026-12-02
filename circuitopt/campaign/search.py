@@ -42,6 +42,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from ..run_contract import NUMERICAL_FAILURES
+
 FAILED = 1e6           # cost of an evaluation that raised
 TIER = 1000.0          # cost offset per rejection level (see Penalty.check)
 _THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
@@ -151,7 +153,7 @@ class _Objective:
             out = self.cost(p)
         except Rejected as stop:
             return stop.cost, p, stop.metrics
-        except Exception as exc:   # noqa: BLE001 - a failed candidate, not a failed search
+        except NUMERICAL_FAILURES as exc:  # a failed candidate, not a failed search
             return FAILED, p, {"error": f"{type(exc).__name__}: {exc}"[:200]}
         if isinstance(out, tuple):
             f, metrics = out

@@ -83,7 +83,7 @@ ln -s /path/to/gpdk045_v_6_0 PDK/gpdk045
 
 ## 统计模型（Python API）
 
-模型库里的统计量通过器件构造函数和 `Gpdk045Library.device_cards` 暴露，随机数由调用方抽取。
+模型库里的统计量通过器件构造函数（`Gpdk045NativeNfet` / `Gpdk045NativePfet`）暴露，随机数由调用方抽取。
 
 - `mismatch=(z1, z2)`：包装子电路里叫 `misa1`/`misa2` 的两个逐器件标准正态随机量。
   子电路按 `1/sqrt(m*nf*L*W)`（Pelgrom）把它们换算成 Vth、L、W、tox 的偏移。对标准
@@ -92,12 +92,12 @@ ln -s /path/to/gpdk045_v_6_0 PDK/gpdk045
   全局工艺随机量折算进工艺角偏移。同一个 Monte Carlo 样本里的所有器件必须传入相同的 `process`。
 
 ```python
-from circuitopt.pdk.gpdk045 import load_gpdk045_library
+from circuitopt.pdk.gpdk045 import Gpdk045NativeNfet
 
-lib = load_gpdk045_library()
-card, model, instance = lib.device_cards(
-    "nmos", model="nmos1v", width_um=2.0, length_um=0.1,
-    corner="mc", process={"random1": 0.8}, mismatch=(-1.2, 0.4))
+dev = Gpdk045NativeNfet(2.0, 0.1, corner="mc",          # W、L 单位 µm；模型 nmos1v
+                        process={"random1": 0.8}, mismatch=(-1.2, 0.4))
+dev.model_card, dev.instance_card   # 原生后端求值用的 BSIM4 卡片
+dev.bin_name, dev.card_path         # 选中的分箱和来源模型库
 ```
 
 ## 电阻与 MIM 电容
@@ -131,7 +131,8 @@ card, model, instance = lib.device_cards(
   所以不接受 `inherit`；`run --corner X` 时如果某个无源器件的 section 不是 `X` 会直接报错。
   与 `gpdk045.scs` 一致，`fs`、`sf` 工艺角使用慢速的无源器件 section。
 - `spec.passives` 给出每个器件的子电路名、端到端电阻和寄生电容。
-- Python API `load_gpdk045_passives().expand(...)` 还接受 `process`（配合 `corner="mc"`）
+- Python API `circuitopt.pdk.gpdk045.expand_passive(model, name, terminals,
+  width_um=..., length_um=..., ...)` 给出同样的展开结果，还接受 `process`（配合 `corner="mc"`）
   和 `mismatch`（MIM 电容的 `mimfactor_b_mis`）。
 
 扩散电阻和 n 阱电阻（`ressndiff`、`resnwsti` 等）内含随偏置变化的对 body 结二极管，

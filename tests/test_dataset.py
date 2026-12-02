@@ -319,7 +319,7 @@ def test_pac_group_requires_drive_for_multi_input(tmp_path):
 
 def test_pac_pnoise_groups_end_to_end(tmp_path):
     # single periodic input -> input_drive defaults to {vin: 1.0}; the analyses
-    # blocks carry the (HB) PAC/PNoise settings exactly as `run -a pss,pac,pnoise`.
+    # blocks carry the PAC/PNoise settings exactly as `run -a pss,pac,pnoise`.
     c = json.loads(json.dumps(_TRAN_CONFIG))
     c["analyses"] = {
         "pac": {"freqs": {"start": 1.0, "stop": 100.0, "num": 5, "scale": "log"}},

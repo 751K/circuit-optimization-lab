@@ -118,9 +118,9 @@ def test_dataset_chopper_labels(tmp_path, suite):
 
 
 def test_frozen_clock_lti_oracles(spec):
-    """With constant clocks the PAC/PNoise HB folds must reduce EXACTLY to the
-    stationary AC / noise analyses — validates the silicon linearization, HB
-    conversion, adjoint, and noise fold end to end."""
+    """With constant clocks PAC/PNoise must reduce EXACTLY to the stationary
+    AC / noise analyses — validates the silicon linearization on the frozen
+    orbit end to end."""
     import copy
     from circuitopt.analysis.analysis_dispatch import run_analysis_suite
     from circuitopt.circuit.circuit_loader import circuit_from_dict

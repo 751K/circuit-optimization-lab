@@ -102,3 +102,56 @@ def test_model_ss_params_failure_is_recorded_and_raised():
     assert diagnostics.snapshot().get("model.ss_params_failed", 0) >= 1
     assert "candidate is invalid" in diagnostics.last_details()[
         "model.ss_params_failed"]
+
+
+# ---------------------------------------------------------------------------
+# Recovery paths absorb numerical failures only (run_contract.NUMERICAL_FAILURES)
+# ---------------------------------------------------------------------------
+
+def test_numerical_failures_cover_the_deliberate_error_types():
+    import numpy as np
+
+    from circuitopt.run_contract import (NUMERICAL_FAILURES, ModelEvaluationError,
+                                         SimulationInvalid)
+
+    for exc in (np.linalg.LinAlgError("singular"), FloatingPointError("overflow"),
+                ZeroDivisionError("x"), SimulationInvalid("c", "m"),
+                ModelEvaluationError("M1", "eval", ValueError("v"))):
+        assert isinstance(exc, NUMERICAL_FAILURES)
+    for exc in (TypeError(), AttributeError(), NameError(), KeyError(), IndexError(),
+                ImportError()):
+        assert not isinstance(exc, NUMERICAL_FAILURES)
+
+
+def test_dc_residual_check_recovers_from_numerics_but_not_from_bugs():
+    from circuitopt.analysis.dc_solver import dc_residual_ok
+
+    def singular(_x):
+        raise FloatingPointError("overflow")
+
+    assert dc_residual_ok(singular, [0.0]) is False
+    assert diagnostics.snapshot().get("dc.residual_eval_fail") == 1
+
+    def buggy(_x):
+        return undefined_name  # noqa: F821
+
+    with pytest.raises(NameError):
+        dc_residual_ok(buggy, [0.0])
+
+
+def test_search_marks_a_failed_candidate_but_raises_on_a_bug():
+    from circuitopt.campaign.search import FAILED, Variable, _Objective
+
+    variables = [Variable("w", 0.1, 10.0)]
+
+    def diverged(_p):
+        raise RuntimeError("no DC convergence")
+
+    cost, _p, metrics = _Objective(diverged, variables, {})([0.5])
+    assert cost == FAILED and "RuntimeError" in metrics["error"]
+
+    def buggy(p):
+        return p["missing"]
+
+    with pytest.raises(KeyError):
+        _Objective(buggy, variables, {})([0.5])

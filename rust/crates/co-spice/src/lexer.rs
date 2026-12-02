@@ -1,6 +1,6 @@
 //! Tokenizer for the supported HSPICE expression subset.
 //!
-//! Hand-written to reproduce the exact behaviour of the Python reference's
+//! Hand-written to reproduce the exact behaviour of the former Python lexer's
 //! regular expressions (`_TOKEN_NUMBER`, `_TOKEN_IDENT`, `_SPICE_NUMBER`) and
 //! operator sets, so token boundaries and SPICE-number values match bit-for-bit
 //! without pulling in a regex dependency.
@@ -9,6 +9,7 @@
 //! align with Python's code-point indexing.
 
 use crate::error::{SpiceError, SpiceResult};
+use crate::pystr::py_repr;
 
 /// Token classes, mirroring the Python `Token.kind` strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,8 +108,10 @@ pub fn tokenize(expression: &str) -> SpiceResult<Vec<Token>> {
             continue;
         }
         return Err(SpiceError::expression(format!(
-            "unsupported character {:?} at offset {} in {:?}",
-            c, index, expression
+            "unsupported character {} at offset {} in {}",
+            py_repr(&c.to_string()),
+            index,
+            py_repr(expression)
         )));
     }
 
@@ -250,7 +253,7 @@ fn suffix_factor(suffix: &str) -> f64 {
 /// into its `f64` value, preserving the reference's `float(number) * factor`
 /// evaluation order (which affects rounding).
 pub fn spice_number_value(text: &str) -> SpiceResult<f64> {
-    let invalid = || SpiceError::expression(format!("invalid SPICE number {:?}", text));
+    let invalid = || SpiceError::expression(format!("invalid SPICE number {}", py_repr(text)));
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut i = 0usize;

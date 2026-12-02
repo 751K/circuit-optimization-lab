@@ -1,6 +1,6 @@
 {
   "env": {
-    "commit": "4319851602255cb197879811e258b33c47fedc60",
+    "commit": "2e1465f8443822236267984d2a8505a61bf33cc4",
     "machine": "arm64",
     "numpy": "2.5.4",
     "platform": "macOS-27.2.1-arm64-arm-64bit",
@@ -8,11 +8,11 @@
     "scipy": "1.18.1"
   },
   "files": {
-    "tests/golden/engine_parity/circuits/afe_explore--ac-noise.json": "51cf5cb08420dd6b2283f96ff836e7766b9c35cdc0f87f5ef0de8f37e3b5ddc9",
-    "tests/golden/engine_parity/circuits/freepdk45_5t_ota--ac-noise-transient.json": "f90d49dd4e7e02dc7f9168af10a5d69a5bc3511afabaa931cbdc580a833943aa",
-    "tests/golden/engine_parity/circuits/periodic_rc--ac-noise-pss-pac-pnoise.json": "27769eae07ec1728acbd661e857eb8ac9ed1696e56141f6065fdb59e2a0670db",
-    "tests/golden/engine_parity/circuits/sky130_5t_ota--ac-noise.json": "0bd85abd610774a2670483a2781aa8ede8755d1b83a0b830aeab51d6b28dcb0e",
-    "tests/golden/engine_parity/circuits/tsmc28hpcp_5t_ota--ac-noise.json": "cc9e750984bd5851850ee24813ad06f676c4af013b68dfba97ce4c8502620ab8",
+    "tests/golden/engine_parity/circuits/afe_explore--ac-noise.json": "20da0a2b381c9deee4acafd99e6a0c0c09843b7fcecd432da997e78267145bff",
+    "tests/golden/engine_parity/circuits/freepdk45_5t_ota--ac-noise-transient.json": "5c3490b87a4af34511affdad325ea6337f6dfed1f414d7a4ff5d9fa3d75e8595",
+    "tests/golden/engine_parity/circuits/periodic_rc--ac-noise-pss-pac-pnoise.json": "0edfbbdc0976177aec8f981cffb47e9b7d5e551cb6d50cb1ebe342f44f429440",
+    "tests/golden/engine_parity/circuits/sky130_5t_ota--ac-noise.json": "98995827b6218f3c7aafb0f08c373578906fe1d61e4ea5a9ddbf92b87efefbac",
+    "tests/golden/engine_parity/circuits/tsmc28hpcp_5t_ota--ac-noise.json": "1f00090c266473706e36fd259a0898d0f73886cb861ce00f300d28ffee9f9a98",
     "tests/golden/engine_parity/devices.npz": "9d8ada194463c704c02d9221deed5100b88487f64e80d8bd30081b1d4db21f53"
   },
   "frozen_circuit_cases": [
@@ -183,10 +183,10 @@
     "tsmc28hpcp|pmos|W2L0.1NF2|ff|T233.15: ok",
     "tsmc28hpcp|pmos|W2L0.1NF2|ff|T300.15: ok",
     "tsmc28hpcp|pmos|W2L0.1NF2|ff|T398.15: ok",
-    "circuit afe_explore.json [ac,noise]: ok (0.2s)",
-    "circuit freepdk45_5t_ota.json [ac,noise,transient]: ok (0.3s)",
-    "circuit sky130_5t_ota.json [ac,noise]: ok (0.2s)",
-    "circuit tsmc28hpcp_5t_ota.json [ac,noise]: ok (0.4s)",
-    "circuit periodic_rc.json [ac,noise,pss,pac,pnoise]: ok (0.2s)"
+    "circuit afe_explore.json [ac,noise]: ok (0.5s)",
+    "circuit freepdk45_5t_ota.json [ac,noise,transient]: ok (0.4s)",
+    "circuit sky130_5t_ota.json [ac,noise]: ok (0.4s)",
+    "circuit tsmc28hpcp_5t_ota.json [ac,noise]: ok (0.7s)",
+    "circuit periodic_rc.json [ac,noise,pss,pac,pnoise]: ok (0.4s)"
   ]
 }

@@ -52,44 +52,6 @@ def test_native_devices_load_flat_version_4_cards_without_ngspice(monkeypatch):
     assert pmos._evaluate(1.0, 0.5, 0.3).operating_point["internal_nodes"] == 4
 
 
-def test_native_card_bundle_cache_reuses_immutable_cards():
-    from circuitopt.pdk.freepdk45.library import load_freepdk45_library
-
-    library = load_freepdk45_library("nmos", "nom")
-    library.clear_card_cache()
-    request = {
-        "pdk": "freepdk45",
-        "model": "nmos",
-        "section": "inherit",
-        "bin_selector": "auto",
-        "width_um": 1.0,
-        "length_um": 0.05,
-        "nf": 2,
-        "mult": 1,
-        "corner": "nom",
-        "temperature_c": 27.0,
-        "mismatch_v": 0.0,
-    }
-    first = library.device_cards(**request)
-    second = library.device_cards(**request)
-    assert all(left is right for left, right in zip(first, second, strict=True))
-    info = library.card_cache_info()
-    assert (info.hits, info.misses, info.maxsize, info.currsize) == (
-        1, 1, 1024, 1)
-    with pytest.raises(TypeError):
-        first[0].instance_parameters["nf"] = 4
-    with pytest.raises(TypeError):
-        first[1].parameters["vth0"] = 0.0
-    with pytest.raises(TypeError):
-        first[2].parameters["nf"] = 4
-
-    hot = library.device_cards(**(request | {"temperature_c": 125.0}))
-    extra = library.device_cards(
-        **(request | {"instance_parameters": {"rgeo": 1.0}}))
-    assert hot[0] is not first[0]
-    assert extra[0] is not first[0]
-
-
 def test_native_single_devices_are_finite_conservative_and_noisy(monkeypatch):
     from circuitopt.circuit.device_model import create_transistor
 

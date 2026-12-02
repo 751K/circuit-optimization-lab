@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
+from ..run_contract import NUMERICAL_FAILURES
 from ..circuit.device_factory import (dev_corner, dev_nf, is_per_device_corner,
                              apply_silicon_corner, build_devices, get_ss_params,
                              resolve_binding)
@@ -166,7 +167,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
             # kcl_sign is +1 for source-high (PMOS/OTFT) — byte-identical to abs() —
             # and -1 for source-low (NMOS), whose drain current leaves the drain.
             return getattr(dev, "kcl_sign", 1.0) * abs(dev.get_Idc(Vs, Vd, Vg))
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             reraise_invalid(exc)
             raise ModelEvaluationError(name, "drain-current evaluation", exc) from exc
 
@@ -176,7 +177,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
             return None
         try:
             return dev.get_terminal_currents(Vs, Vd, Vg)
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             reraise_invalid(exc)
             raise ModelEvaluationError(name, "terminal-current evaluation", exc) from exc
 
@@ -214,11 +215,13 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
 
         rust_dc_problem = build_bsim4_problem(
             plan, _dev_inst, native_batch_handles)
-    elif _dev_inst and all(
+    elif all(
             getattr(dev, "TRANSIENT_BACKEND", None) == "otft_va"
             for dev in _dev_inst.values()):
         # Verilog-A OTFTs: DC and the small-signal system come from the same
-        # engine problem as the transient (internal nodes included).
+        # engine problem as the transient (internal nodes included). A circuit
+        # with no transistors at all is the same problem with no devices, so
+        # a passive network finds its operating point in the engine too.
         from ..compact_models.bsim4.rust_transient import build_device_problem
 
         rust_dc_problem = build_device_problem(plan, _dev_inst, None)
@@ -324,7 +327,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
                 sol, _, ier, _ = fsolve(residuals, x0, full_output=True, xtol=1e-12, maxfev=3000)
                 if dc_residual_ok(residuals, sol, tol=dc_tol) or (per_dev and ier == 1):
                     break
-            except Exception as exc:
+            except NUMERICAL_FAILURES as exc:
                 reraise_invalid(exc)
                 diagnostics.note("dc.fsolve_guess_fail", exc)
         else:
@@ -343,7 +346,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
                                           maxfev=4000)
                     return s if (dc_residual_ok(rfun, s, tol=dc_tol) or
                                  (per_dev and ier == 1)) else None
-                except Exception as exc:
+                except NUMERICAL_FAILURES as exc:
                     reraise_invalid(exc)
                     diagnostics.note("dc.fallback_solve_fail", exc)
                     return None
@@ -456,7 +459,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
     if rust_dc_problem is not None and not native_terminal_dc:
         try:
             engine = engine_small_signal(rust_dc_problem, plan, engine_state)
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             reraise_invalid(exc)
             raise ModelEvaluationError(
                 "circuit", "small-signal evaluation", exc) from exc
@@ -474,7 +477,7 @@ def ac_solve(sizes: Mapping[str, tuple[float, float]], bias: Mapping[str, float]
                     sizes[name][0], sizes[name][1], *bpts[name],
                     corner=dev_corner(corner, name), nf=dev_nf(nf, name),
                     dev_inst=_dev_inst[name])
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             reraise_invalid(exc)
             raise ModelEvaluationError(
                 name, "small-signal evaluation", exc) from exc

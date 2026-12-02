@@ -113,9 +113,7 @@ def test_ngspice_experiments_are_explicit_oracles_or_comparisons():
     violations = []
     for path in sorted((ROOT / "experiments").glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        # The ngspice oracle lives in circuitopt.oracle (the old flat path is
-        # a deprecation shim); match either spelling.
-        if "circuitopt.oracle.ngspice_" not in source and "circuitopt.ngspice_" not in source:
+        if "circuitopt.oracle.ngspice_" not in source:
             continue
         if not any(token in path.stem for token in ("oracle", "compare")):
             violations.append(path.name)

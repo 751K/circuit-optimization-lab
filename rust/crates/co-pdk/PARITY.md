@@ -1,12 +1,18 @@
 # R5-B parity surface — `circuitopt_core`
 
 The compiled core (`circuitopt_core`, built by `co-py`) exposes the co-spice
-deck parser + elaborator and the co-pdk PDK compilers for **differential
-verification only**. Production keeps using the Python `circuitopt.spice` /
-`circuitopt.pdk` paths; nothing here is wired into the solver. Every entry point
-is a 1:1 port of the frozen Python reference, verified to match it bit-for-bit
-(or within a relative error of 1e-14 where an expression evaluates through
-`libm pow`). All heavy compute runs under `py.detach` (GIL released); Rust errors
+deck parser + elaborator + Spectre readers and the co-pdk PDK compilers (all
+five PDKs through one `CompiledPdk.device_card`). Production builds every
+device card through it: the one shared Python wrapper
+(`circuitopt.pdk.native_device.NativeBsim4Fet`, registered per PDK), the
+GPDK045 passives, the TSMC28 oracle macro parameters and the compiled silicon
+campaign all call the same `device_card` / `macro_parameters` /
+`expand_passive` through `circuitopt.pdk.compiled`. Every entry point
+was a 1:1 port of the Python reference implementation (the former
+`circuitopt/pdk/*/library.py`, `gpdk045/passives.py` and `circuitopt/spice`
+parser/elaborator/expression modules), verified against it bit-for-bit before
+that reference was deleted; "the reference" below means that deleted code,
+whose behaviour (messages, ordering, CPython arithmetic) the core keeps. All heavy compute runs under `py.detach` (GIL released); Rust errors
 map to Python exceptions and never panic across the boundary.
 
 ## Exceptions (all `ValueError` subclasses)
@@ -18,11 +24,16 @@ map to Python exceptions and never panic across the boundary.
 | `ParameterCycleError` | `SpiceExpressionError` | lazy-parameter cycle |
 | `SpiceSyntaxError` | `ValueError` | malformed deck syntax |
 | `SpiceElaborationError` | `ValueError` | section cycle / unknown section / unknown subckt |
+| `SpectreModelSyntaxError` | `ValueError` | malformed Spectre model library (`spectre_models`) |
+| `SpectreSyntaxError` | `ValueError` | malformed Spectre netlist (`spectre_netlist`) |
 
 PDK-specific model errors (the Python `Freepdk45ModelError` / `Sky130ModelError`
-/ `Tsmc28ModelError`, themselves `ValueError` subclasses) surface as plain
-`ValueError`. Numericization failures inside TSMC28 elaboration surface as the
-matching co-spice class above.
+/ `Tsmc28ModelError` / `Tsmc65ModelError` / `Gpdk045ModelError` /
+`Gpdk045PassiveError`, themselves `ValueError` subclasses) surface as plain
+`ValueError` with the reference's message text. Failures the reference lets
+propagate from `circuitopt.spice` (e.g. numericization inside TSMC
+elaboration) surface as the matching co-spice class above; an I/O failure while
+reading a deck is `OSError`.
 
 ## SPICE deck parser + elaborator functions
 
@@ -44,6 +55,44 @@ spice_elaborate_instance(path, sections, subckt, params=None, overrides=None) ->
 `{"temper": 27.0}`); `params` are subcircuit instance overrides
 (`Mapping[str, float | str]`).
 
+### Expression scope, dependency walk and Spectre readers
+
+```python
+class SpiceScope:                                   # circuitopt.spice.EvaluationScope
+    def __init__(self, values: dict[str, float] | None = None): ...
+    def define(self, name, expression); def set_value(self, name, value)
+    def define_function(self, name, formals: list[str], expression)
+    def resolve_symbol(self, name) -> float
+    def evaluate(self, expression) -> float; def evaluate_all(self) -> dict[str, float]
+spice_eval(expression: str, values: dict | None = None) -> float
+spice_expression_symbols(expression: str) -> frozenset[str] | None   # expression_symbols
+spectre_split_assignments(text) -> dict[str, str]                    # spectre_models.split_assignments
+spectre_parse_model_library(path) -> dict                            # UTF-8, errors ignored
+spectre_parse_model_library_text(text, path="<text>") -> dict
+spectre_parse_netlist(text, path=None) -> {"path", "statements"}     # spectre_netlist
+spectre_parse_statement(text, line) -> dict
+spectre_logical_lines(text) -> list[tuple[int, str]]
+spectre_tokenize(line) -> list[str]; spectre_unescape(token) -> str
+```
+
+Built-in functions: `abs sqrt exp tanh log log10 int sgn max min selmin pow
+pwr agauss` (`log`/`log10` of a non-positive argument is CPython's
+`math domain error`). Error messages are the reference's verbatim: a raw
+Python arithmetic exception (`float division by zero`, `0.0 cannot be raised
+to a negative power`, `(34, 'Result too large')` from a `**` overflow — the C
+library's `strerror(ERANGE)`, so `Numerical result out of range` on Linux —,
+`math range error`, `math domain error`, `cannot convert float infinity/NaN to
+integer`) is wrapped by the innermost lazy parameter that hit it (`failed to
+evaluate parameter 'x': ...`, the name as spelled at the reference) or else by
+the top-level `evaluate` (`failed to evaluate expression '...': ...`); parse
+errors and non-finite results quote with Python `repr` and `str(float)`.
+`**`/`pow`/`pwr` follow CPython `float_pow` case-for-case (NaN/inf operands).
+`evaluate_all` resolves lazy parameters in definition order (so the first
+failure it reports is the reference's) and returns a dict in the reference's
+insertion order (seed values, then resolution order). The Spectre trees mirror the `spectre_models` /
+`spectre_netlist` dataclasses field-for-field (`SpectreSection.order` as
+`("parameters", {..})` / `("include", (path, section))`).
+
 ### Canonical tree shape (field names mirror the Python dataclasses 1:1)
 
 ```
@@ -62,68 +111,205 @@ Python, canonicalize its dataclasses with the same shape (tuples → lists,
 
 ## PDK compiler
 
+One compiler per PDK; **one** entry point, `device_card`, serves all five.
+
 ```python
 class circuitopt_core.CompiledPdk:
-    def __init__(self, pdk: str, root: str | None = None): ...
-        # pdk: "freepdk45" | "sky130" | "tsmc28"
-        # root: freepdk45 -> PDK_ROOT dir (holds freepdk45/models_*/)
-        #       sky130    -> resolved card directory (holds *.json)
-        #       tsmc28    -> HSPICE model directory (holds the .l delivery)
-    def numeric_card(self, polarity, corner, temp_c,
-                     w_um=None, l_um=None, nf=1, mult=1, mismatch=None,
-                     reference_width_um=None, layout=None,
-                     macro_params=None) -> dict
+    def __init__(self, pdk: str, root: str | None = None, *,
+                 search_dirs: list[str] | None = None,
+                 voltage_dirs: dict[str, str] | None = None): ...
+        # pdk: "freepdk45" | "sky130" | "tsmc28" ("tsmc28hpcp") | "tsmc65" ("tsmc65n") | "gpdk045"
+    pdk: str                                     # canonical kind (read-only)
+    def device_card(self, polarity, *, width_um, length_um, pdk=None, model=None,
+                    section=None, bin_selector="auto", nf=1, mult=1, corner=None,
+                    temperature_c=27.0, mismatch_v=0.0, mismatch=None,
+                    reference_width_um=None, instance_parameters=None, instance=None,
+                    layout=None, voltage=None, process=None) -> dict
+    def macro_parameters(self, polarity, *, width_um, length_um, nf=1, corner="tt",
+                         temperature_c=27.0, instance=None, layout="virtuoso") -> dict  # TSMC28
+    def expand_passive(self, model, name, terminals: dict, *, width_um, length_um,
+                       mult=1.0, corner="tt", temperature_c=27.0, process=None,
+                       mismatch=None) -> dict                                          # GPDK045
+    def process_variables(self) -> tuple[str, ...]                                     # GPDK045
+    def passive_variables(self) -> tuple[tuple[str, ...], tuple[str, ...]]             # GPDK045
+
+circuitopt_core.pdk_normalize_instance_overrides(values: dict | None, allowed: list[str],
+                                                 where: str) -> tuple[tuple[str, float], ...]
+
+# Stateless helpers behind the circuitopt.pdk.<pdk> package functions/constants:
+circuitopt_core.pdk_constants(pdk) -> dict      # corners (+ supported_models, voltages,
+                                                #  mos_flavours, passive_models)
+circuitopt_core.pdk_normalize_corner(pdk, corner=None) -> str
+circuitopt_core.pdk_normalize_polarity(pdk, polarity) -> str        # not GPDK045
+circuitopt_core.pdk_normalize_model(pdk, model) -> (str, str, str)  # tsmc65 / gpdk045
+circuitopt_core.pdk_tsmc65_normalize_voltage(voltage) -> str
+circuitopt_core.pdk_gpdk045_normalize_passive(model) -> (str, str)
+circuitopt_core.pdk_freepdk45_corner_card_dir(polarity, corner=None) -> str
+circuitopt_core.pdk_freepdk45_card_path(root, polarity, corner=None) -> str
+circuitopt_core.pdk_sky130_card_filename(polarity, width_um, length_um, corner=None) -> str
 ```
 
-`layout` and `macro_params` are TSMC28-only (other PDKs reject them). `layout`
-is `None` (the `virtuoso` default) or `"macro"`/`"virtuoso"`, mirroring
-`Tsmc28CoreLibrary.device_cards(layout=...)`: `virtuoso` regenerates the CDF's
-layout-dependent macro parameters (`virtuoso_lde`, same float operation order)
-at the requested geometry. `macro_params` is a list of `(name, number, None)` /
-`(name, None, expression)` explicit overrides, merged over the layout values in
-dict-merge order (`instance=` in Python).
+Paths (the Rust side reads no environment; pass what `circuitopt.toolchain` /
+the adapters resolve):
 
-`temp_c` is used only by TSMC28; `w_um`/`l_um` are required (positive µm);
-`mismatch` is `None` (no offset) or a `delvto` volts value.
-`reference_width_um` is the SKY130 `extract_w` card-bin width — `None` bins the
-card on the actual `w_um` (`load_sky130_card`'s `None` branch); a positive value
-bins the card filename on that reference while the instance `w` keeps `w_um`
-(the sky130 explore path, `extract_w != W`). FreePDK45/TSMC28 bin on corner and
-ignore it.
+| PDK | configuration | former Python reference (deleted) |
+|-----|---------------|------------------|
+| freepdk45 | `root=pdk_root()` | `load_freepdk45_library(pol, corner).device_cards(...)` |
+| sky130 | `search_dirs=[str(p) for p in sky130_card_dirs()]` (or one card dir as `root`) | `load_sky130_device_cards(pol, ...)` |
+| tsmc28 | `root=tsmc28_model_dir()` | `load_tsmc28_core_library().device_cards(pol, ...)` / `.macro_parameters(...)` |
+| tsmc65 | `voltage_dirs={"2.5V": tsmc65_model_dir("2.5V"), "3.3V": tsmc65_model_dir("3.3V")}` (`root` = fallback for both) | `load_tsmc65_core_library(voltage=v).device_cards(pol, ...)` |
+| gpdk045 | `root=gpdk045_model_dir()` | `load_gpdk045_library().device_cards(pol, ...)`, `load_gpdk045_passives().expand(...)` |
 
-Returned dict:
+### `device_card` request (keyword arguments of the Python adapters)
+
+| argument | PDKs | meaning (`None` = adapter default) |
+|----------|------|------------------------------------|
+| `polarity` | all | `nmos`/`pmos` (+ `n`/`nfet`/`p`/`pfet`); FreePDK45 also `nmos_vtl`/`pmos_vtl` (the loaded library's flavour); GPDK045 compares it un-normalized, as the reference |
+| `pdk` | all | binding PDK (`freepdk45`, `sky130`, `tsmc28hpcp`, `tsmc65n`, `gpdk045`) |
+| `model` | all | binding model; empty/`None` = polarity. TSMC65: bare/`_mac` flavours (`nch_hvt`, `pch_25od33_mac` ...); GPDK045: short / Virtuoso-cell / subckt names |
+| `section` | all | `"inherit"` or the corner; default `"inherit"` (FreePDK45/SKY130) or the corner |
+| `bin_selector` | all | `"auto"` or the resolved bin/model name (case-insensitive) |
+| `width_um`, `length_um`, `nf`, `mult` | all | drawn geometry |
+| `corner` | all | per-PDK names + aliases (`nom`); FreePDK45 corner is also the loaded corner |
+| `temperature_c` | all | elaboration temperature (TSMC/GPDK045) and the card-key check |
+| `mismatch_v` | all but GPDK045 | `delvto` (FreePDK45/SKY130) / `_delvto` macro shift (TSMC) |
+| `mismatch` | GPDK045 | `(misa1, misa2)` |
+| `reference_width_um` | SKY130 | `extract_w` card-bin width |
+| `instance_parameters` | FreePDK45, SKY130 | instance passthrough `{name: float}` |
+| `instance` | TSMC28, GPDK045 | explicit overrides `{name: float | SPICE string}` validated against the macro/wrapper parameters |
+| `layout` | TSMC28 (`virtuoso`/`macro`), GPDK045 (`virtuoso`/`wrapper`) | instance-geometry generator |
+| `voltage` | TSMC65 | `2.5V`/`3.3V` + aliases (`2.5`, `2d5`, ...) |
+| `process` | GPDK045 | global process draws (`random1` ...), corner `mc` only |
+
+A field the PDK's Python signature does not have must stay at its default
+(else `ValueError: <pdk> device cards do not accept: ...`).
+
+### `device_card` response
 
 ```
 {
-  "model_parameters":    {name: float},   # == Python *Card.model_parameters
-  "instance_parameters": {name: float},   # == Python *Card.instance_parameters
-  "model_name": str,                       # freepdk45: NMOS_VTG/PMOS_VTG; sky130: card stem; tsmc28: bin name
-  "model_type": str,                       # freepdk45/sky130: polarity; tsmc28: model_type
-  "source_version": float,                 # 4.0 (freepdk45) / 4.5 (sky130, tsmc28)
-  "bin": {"name", "lmin", "lmax", "wmin", "wmax"} | None,   # tsmc28 only
-  "source": {"pdk","polarity","corner","path","temperature_c","macro_name","bin_name"}
+  "pdk": str, "polarity": str, "polarity_sign": +1 | -1, "corner": str, "temperature_c": float,
+  "model_name": str,        # FreePDK45 NMOS_VTG...; SKY130 card stem; TSMC/GPDK045 bin name
+  "bin_name": str,          # the wrappers' bin_name (FreePDK45/SKY130: == model_name)
+  "model_type": "nmos" | "pmos",
+  "bsim4_version": float,   # Bsim4ModelCard(version=...): 4.0 FreePDK45, 4.5 others
+  "source_version": float,
+  "model_parameters": {name: float},     # == the dict Python hands Bsim4ModelCard (post mulu0 fold; level/version kept, the card drops them)
+  "instance_parameters": {name: float},  # == the dict Python hands Bsim4InstanceCard (mulu0 removed)
+  "card_path": str,         # FreePDK45 card.path, SKY130 str(card.path), TSMC .l / GPDK045 .scs path
+  "macro_name": str | None, # TSMC macro / GPDK045 wrapper subckt
+  "voltage": str | None,    # TSMC65
+  "layout": str | None,     # TSMC28 card.layout / GPDK045
+  "instance_overrides": ((name, float), ...),          # TSMC28 card.instance_overrides / GPDK045
+  "macro_overrides": ((name, float | str), ...),       # TSMC28 card.macro_overrides
+  "bin": {"name","lmin","lmax","wmin","wmax"} | None,  # TSMC28/TSMC65
+  "mulu0": float | None, "card_u0": float | None,      # TSMC fold record (pre-fold u0 when non-unity)
 }
 ```
 
-`source` carries only paths and section/bin identifiers — never card text.
+`Bsim4ModelCard(polarity=r["polarity_sign"], parameters=r["model_parameters"],
+version=r["bsim4_version"])` and `Bsim4InstanceCard(r["instance_parameters"])`
+equal the Python bundle's cards — values *and iteration order*.
+`model_parameters` / `instance_parameters` iterate exactly like the
+reference's dicts (deck/JSON order, `evaluate_all` resolution order, the
+`mulu0` fold and Virtuoso-layout updates in place). The order is observable:
+the native BSIM4 host marshals a card in its own order and the vendored setup
+is not perfectly order-neutral (a reordered TSMC28 card moved a terminal
+current by ~5e-10 relative), so the same order makes the native evaluation
+bit-identical too. The compiled silicon campaign sets its handles in this
+order as well.
 
-### Reference paths for the differential gate
+Validation order and messages follow each adapter exactly, including the
+`make_bsim4_card_cache_key` checks (finite geometry/temperature/mismatch,
+non-empty binding fields, extra-parameter finiteness and duplicates) and the
+post-build requested-bin check.
 
-| PDK | Python reference | Rust `root` |
-|-----|------------------|-------------|
-| freepdk45 | `load_freepdk45_library(pol, corner).device_card(width_um, length_um, nf, mult, mismatch_v)` | `circuitopt.toolchain.pdk_root()` |
-| sky130 | `load_sky130_card(pol, width_um, length_um, nf, mult, corner, mismatch_v)` | `circuitopt.pdk.sky130.library._BUNDLED_CARD_DIR` |
-| tsmc28 | `load_tsmc28_core_library().core_card(pol, width_um, length_um, nf, mult, corner, temperature_c, mismatch_v)` | `circuitopt.toolchain.tsmc28_model_dir()` (set `TSMC28_PDK_ROOT`) |
+### `macro_parameters` / `expand_passive` / normalizer
+
+`macro_parameters` returns `{name: float}` in application order (layout values,
+then overrides), each evaluated in the macro scope; `layout="macro"` with no
+`instance` returns `{}` without touching the deck. `expand_passive` returns
+`{"model", "subckt", "internal_nodes": [str], "resistors": [(name, a, b, ohm)],
+"capacitors": [(name, a, b, farad)]}` (= `ExpandedPassive` fields;
+`terminal_resistance`/`total_capacitance` are derived properties).
+`pdk_normalize_instance_overrides` is `normalize_instance_overrides(...,
+error=ValueError)`. `instance` (and the normalizer's `values`) is read the way
+the reference reads it: a falsy argument means no overrides, a truthy
+non-`Mapping` raises `... instance overrides must be a mapping of name -> value`,
+`str` values are SPICE expressions and every other value goes through Python
+`float()` (bool/bytes/numpy pass; a value `float()` rejects raises the
+reference's `... instance parameter 'x'=<repr> is not a number` after the name
+checks).
+
+### Regression baseline (frozen from the deleted reference)
+
+Before the Python reference was deleted, the exhaustive differential sweep
+(per PDK: geometry drawn per model bin — interior points, exact bounds, the
+nearest floats inside/outside every bound, 1e-9-relative neighbours, bin
+corners —, nf 1/2/3/4/5/8/16/40, mult 1/2/7, every corner and spelling, every
+model alias, -40/0/27/85/125 °C, layouts, mismatch/process draws, overrides
+incl. SPICE strings and invalid values, numpy scalars, every error path; TSMC28
+`macro_parameters`; GPDK045 passives; a 20k-case random-expression fuzz of the
+evaluator) matched Rust and Python on every case, bit-for-bit including
+parameter order, and a few hundred cards per PDK gave identical native BSIM4
+evaluations. Its case list (seed 0) and a SHA-256 digest of the reference's
+canonical outcome per case (ordered parameter names + `float.hex` values,
+polarity, version, binding metadata; error messages; passive element lists;
+expression outcomes) were frozen locally:
+
+```
+PDK_ROOT=... python tools/pdk_card_digests.py [--pdk X|spice]
+```
+
+re-runs every case through `CompiledPdk` / `SpiceScope` and compares digests.
+The baseline (`data/pdk_digests/`, gitignored, D12: hashes plus locally
+derived case geometry, never a parameter value) cannot be regenerated — the
+reference it came from is gone. Case counts: freepdk45 7500, sky130 8784,
+tsmc28 11870 (incl. 3682 `macro_parameters`), tsmc65 11974, gpdk045 25156
+(incl. 3640 passives), spice 20000 (32 documented complex-power deviations
+frozen from the Rust side). Behaviour tests on the public API
+(the per-PDK tests — `tests/test_freepdk45_native.py`, `tests/test_sky130.py`,
+`tests/test_tsmc28.py`, `tests/pdk/`, `tests/test_gpdk045.py` — and
+`tests/spice/`) cover
+error paths, bin edges, layouts, overrides and passive structure without
+values.
+
+### Known deviations
+
+- The reference parses TSMC decks when the library object is built, before
+  binding validation; here parsing happens at first elaboration, so a corrupt
+  deck is reported after (not before) a binding-validation error.
+- FreePDK45 non-numeric `.model` parameter errors name the parameter only (no
+  expression text, D12).
+- A `KeyError` the reference raises raw (a missing GPDK045 `stat` include
+  section, a missing `r`/`c`/`w`/`nf` key) surfaces as `ValueError` with the
+  quoted key message.
+- A negative finite base raised to a fractional power is a *complex* number in
+  the reference: it escapes as a raw `TypeError` where a real is needed, or is
+  silently swallowed by `==`/`!=`/`!`/`&&`/`||`/`?:` (e.g. `(-1)**0.5 ? 1 : 2`
+  evaluates). co-spice has no complex values and raises `SpiceExpressionError`
+  (`negative number cannot be raised to a fractional power`) at the `**`. No
+  PDK deck reaches it in the sweep; the expression fuzz counts it separately.
+- Argument typing at the `CompiledPdk` boundary is stricter than the Python
+  duck typing (values are never affected): `nf`/`mult` must be integers
+  (`int()` would truncate `2.7`), real-valued arguments must be real numbers
+  (`float("1.0")` would parse a string; numpy scalars and `Decimal` pass),
+  `instance_parameters`/`process` values must be real numbers, GPDK045
+  `mismatch` must be a 2-tuple, `bin_selector` a string, and an explicit
+  `None` for `corner`/`section`/`pdk`/`layout` selects the adapter default
+  where the reference would stringify it (`'none'`). These raise `TypeError`
+  (or succeed) where the reference raised its own `ValueError`/`TypeError`;
+  the device wrappers always pass `int`/`float`/`str`.
+- PDK model errors surface as plain `ValueError` (not the per-PDK subclass);
+  the message is the reference's.
+- The GPDK045 geometry-invariant bin-value cache is not reproduced (values are
+  identical by construction; every bin expression is evaluated).
 
 Cache (D12): immutable `CompiledPdk` + a process-local, thread-safe in-memory
-cache keyed on the canonical file path + mtime/size, plus (for TSMC28) the
-elaborated section set + temperature. No card content is persisted.
-
-### Documented deviation
-
-- TSMC28 `numeric_card` returns the **raw** card parameters (matching
-  `Tsmc28CoreCard.model_parameters` / `.instance_parameters`). The `to_bsim4_cards`
-  `mulu0 → u0` mobility fold is a downstream co-bsim4 step, not applied here.
+cache keyed on file path + mtime/size (FreePDK45/SKY130 cards; TSMC28/TSMC65
+parsed decks per voltage with elaborated programs per (corner, temperature
+[, flavour]); GPDK045 deck with global scopes per (corner, flavour,
+temperature, process); GPDK045 passive decks). No card content is persisted.
 
 ## Compiled campaign / candidate executor (R5-C)
 
@@ -237,15 +423,16 @@ circuit JSON; marshalled once):
 
 ```
 {
-  "pdk": "freepdk45" | "sky130" | "tsmc28",
-  "root": <CompiledPdk root, see the PDK table above>,
+  "pdk": circuitopt_core.CompiledPdk,   # the devices' own compiler (device.compiled_pdk)
   "circuit": CircuitProblem(passive_problem_spec(plan)),  # passive MNA circuit
   "n_aug": int,
   "bias_names": ["VDD", "VCM", "VB", ...],
   "bias_defaults": [floats in matching slot order],
   "dc_devices": [ ([d, g, s, (2, 0, vb)], [di, gi, si, -1]), ... ],  # solve_dc records
-  "devices": [ (polarity, vb, temperature_k, temp_c, ac_d, ac_g, ac_s,
-                reference_width_um | None), ... ],   # extract_w card-bin width
+  "devices": [ (card_request, polarity_sign, vb, temperature_k, ac_d, ac_g, ac_s), ... ],
+      # card_request = device.card_request: the device_card keyword arguments
+      # without width_um/length_um/nf/mult/corner/mismatch_v (binding pdk/model/
+      # section/bin, temperature_c, extract width, overrides, layout ...)
   "ac_caps"/"ac_resistors"/"ac_vccs"/"ac_vsources"/"ac_vcvs"/"ac_cccs"/"ac_ccvs":
       LtiProblem-shaped element records (drives applied),
   "resistor_noise": [ (a_term, b_term, R_ohms), ... ],          # 4kT/R at shared device temperature
@@ -268,11 +455,11 @@ the OTFT family; the full vector feeds both passive MNA terms and MOS terminal
 resolution during DC and operating-point linearization.
 
 Per-candidate pipeline (each step 1:1 with the frozen path):
-`CompiledPdk::numeric_card` → `Bsim4ModelCard`-equivalent normalization
-(lower-cased keys, `level`/`version` dropped) → **TSMC28 only:**
-`co_pdk::apply_mulu0_fold` (the `to_bsim4_cards()` fold: always pop `mulu0`
-from the instance card; multiply the model `u0` when non-unity; error if `u0`
-is absent) → `co_bsim4` `create(polarity, temp_K)` / `set_model*` /
+`CompiledPdk::device_card` on the device's own `card_request` completed with
+the candidate geometry/corner/`delvto` — the very call the scalar wrapper makes,
+so the TSMC28 `mulu0 -> u0` fold and the Virtuoso LDE values are shared →
+`Bsim4ModelCard`-equivalent normalization (lower-cased keys, `level`/`version`
+dropped) → `co_bsim4` `create(polarity, temp_K)` / `set_model*` /
 `set_instance*` / `setup` (the `_NativeDevice.__init__` sequence; fresh handles
 per candidate, freed on drop) → `transient_engine::solve_dc` (the exact kernel
 Python's rust engine calls through `DeviceTransientProblem.solve_dc`) → one
@@ -301,14 +488,12 @@ BSIM4-backend/solver callbacks during the batch.
 - **SKY130 reference width (`extract_w`) — supported (R5-D).** The frozen loader
   accepts `reference_width_um` (the device wrapper passes `extract_w` / its class
   default), letting the instance `w` differ from the card-stem width.
-  `CompiledPdk::numeric_card` now takes a matching `reference_width_um`
-  (`None` = the loader's actual-width branch), and the silicon campaign marshals
-  each device's effective reference width into the template device record, so
+  The device's `card_request` carries its effective `reference_width_um`
+  (`None` = the loader's actual-width branch) into the campaign, so
   `extract_w != W` geometries (the sky130 explore path) route through the
-  campaign. Parity is pinned bit-for-bit against `load_sky130_card` over every
-  bundled geometry × two off-reference actual widths
-  (`test_sky130_extract_w_reference_width_parity`), and the instance `w` is
-  asserted to carry the actual width, not the reference.
+  campaign. Parity was pinned bit-for-bit against the reference loader over
+  every bundled geometry with off-reference actual widths (now part of the
+  frozen `tools/pdk_card_digests.py` baseline).
 - **TSMC28 `mulu0` delivery values.** The exercised core-library bins/corners
   all carry `mulu0 = 1.0`, so end-to-end tsmc28 parity exercises the
   (load-bearing) *pop* arm — an un-popped `mulu0` would fail `set_instance` —

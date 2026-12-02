@@ -1,8 +1,15 @@
 //! Linear time-invariant MNA assembly and complex frequency solves.
 
-use crate::{CoreError, mna::Term};
+use crate::{
+    CoreError,
+    linalg::{LinearSystem, PrivateGroup, SPARSE_THRESHOLD},
+    mna::Term,
+};
 use rayon::prelude::*;
-use std::ops::{Add, AddAssign, Div, Mul, Sub, SubAssign};
+use std::sync::OnceLock;
+
+/// The frequency-domain scalar.
+pub type Complex = num_complex::Complex64;
 
 // Rayon task dispatch costs more than the tiny LU for the common 61-point,
 // ~10-state sweeps. Use cubic matrix work as a conservative crossover proxy.
@@ -109,104 +116,75 @@ pub struct System {
     pub rhs_g: Vec<f64>,
     pub rhs_g_im: Vec<f64>,
     pub rhs_c: Vec<f64>,
-    /// Device-private unknowns eliminated block-by-block before the dense
-    /// solve (see [`Elimination`]); `None` when no unknown qualifies.
-    elimination: Option<Elimination>,
+    /// The structural nonzeros `(row, column, g, c)` of `G + jωC`, row by
+    /// row: what every frequency stamps.
+    entries: Vec<(usize, usize, f64, f64)>,
+    /// Device-private unknowns (see [`private_groups`]); the dense solve
+    /// condenses them out, the sparse ordering eliminates them on its own.
+    private_groups: Vec<PrivateGroup>,
+    /// The [`LinearSystem`] each sweep copies, stamps and solves. Built on
+    /// first use, so the storage choice, the sparse pattern and its ordering
+    /// are found once per assembly rather than per frequency. The adjoint
+    /// solves the transposed system from this same matrix's factors.
+    template: OnceLock<LinearSystem<Complex>>,
 }
 
-/// Unknowns whose rows and columns the assembled matrices touch only inside one
-/// dense device's own terms (a compact model's internal nodes). Each such group
-/// is eliminated per frequency by its own small LU -- the Schur complement onto
-/// the device's remaining terms -- so the dense solve runs on the outer
-/// unknowns only, and the private ones are recovered by back-substitution. The
-/// transform is exact; it is the elimination order a sparse solver would pick.
-#[derive(Clone, Debug)]
-struct Elimination {
-    /// Kept unknowns, ascending.
-    outer: Vec<usize>,
-    /// Full index -> position in `outer` (`usize::MAX` for a private unknown).
-    position: Vec<usize>,
-    groups: Vec<PrivateGroup>,
-}
+/// Diagonal-preference threshold for a sparse factorisation, as for the
+/// Newton Jacobians: accepting a diagonal within a tenth of the best
+/// candidate keeps the factorisation close to its fill-reducing ordering.
+const SPARSE_PIVOT_TOLERANCE: f64 = 0.1;
 
-#[derive(Clone, Debug)]
-struct PrivateGroup {
-    /// Eliminated unknowns (full indices).
-    private: Vec<usize>,
-    /// The device's kept unknowns the private block couples to (full indices).
-    ports: Vec<usize>,
-}
-
-impl Elimination {
-    fn detect(problem: &Problem, system: &System) -> Option<Self> {
-        let size = system.size;
-        // How many dense devices list each unknown.
-        let mut owners = vec![0usize; size];
-        for device in &problem.dense_devices {
-            let mut seen: Vec<usize> = device.terms.iter().filter_map(|t| solved(*t)).collect();
-            seen.sort_unstable();
-            seen.dedup();
-            for index in seen {
-                owners[index] += 1;
-            }
+/// Unknowns whose rows and columns the assembled matrices touch only inside
+/// one dense device's own terms (a compact model's internal nodes), grouped
+/// per device with the device's other unknowns they couple to.
+fn private_groups(problem: &Problem, system: &System) -> Vec<PrivateGroup> {
+    let size = system.size;
+    // How many dense devices list each unknown.
+    let mut owners = vec![0usize; size];
+    for device in &problem.dense_devices {
+        let mut seen: Vec<usize> = device.terms.iter().filter_map(|t| solved(*t)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        for index in seen {
+            owners[index] += 1;
         }
-        let nonzero = |row: usize, col: usize| {
-            let k = row * size + col;
-            system.conductance[k] != 0.0 || system.capacitance[k] != 0.0
-        };
-        let mut position = vec![0usize; size];
-        let mut groups = Vec::new();
-        let mut is_private = vec![false; size];
-        for device in &problem.dense_devices {
-            let mut terms: Vec<usize> = device.terms.iter().filter_map(|t| solved(*t)).collect();
-            terms.sort_unstable();
-            terms.dedup();
-            let mut member = vec![false; size];
-            for &index in &terms {
-                member[index] = true;
-            }
-            let private: Vec<usize> = terms
-                .iter()
-                .copied()
-                .filter(|&i| {
-                    owners[i] == 1
-                        && (0..size).all(|j| member[j] || (!nonzero(i, j) && !nonzero(j, i)))
-                })
-                .collect();
-            if private.is_empty() {
-                continue;
-            }
-            for &i in &private {
-                is_private[i] = true;
-            }
-            let ports = terms
-                .iter()
-                .copied()
-                .filter(|i| !private.contains(i))
-                .collect();
-            groups.push(PrivateGroup { private, ports });
-        }
-        if groups.is_empty() {
-            return None;
-        }
-        let mut outer = Vec::with_capacity(size);
-        for index in 0..size {
-            if is_private[index] {
-                position[index] = usize::MAX;
-            } else {
-                position[index] = outer.len();
-                outer.push(index);
-            }
-        }
-        if outer.is_empty() {
-            return None;
-        }
-        Some(Self {
-            outer,
-            position,
-            groups,
-        })
     }
+    // Every unknown a row or column couples to, from the structural entries.
+    let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); size];
+    for &(row, col, _, _) in &system.entries {
+        if row != col {
+            neighbours[row].push(col);
+            neighbours[col].push(row);
+        }
+    }
+    let mut groups = Vec::new();
+    let mut member = vec![false; size];
+    for device in &problem.dense_devices {
+        let mut terms: Vec<usize> = device.terms.iter().filter_map(|t| solved(*t)).collect();
+        terms.sort_unstable();
+        terms.dedup();
+        for &index in &terms {
+            member[index] = true;
+        }
+        let private: Vec<usize> = terms
+            .iter()
+            .copied()
+            .filter(|&i| owners[i] == 1 && neighbours[i].iter().all(|&j| member[j]))
+            .collect();
+        for &index in &terms {
+            member[index] = false;
+        }
+        if private.is_empty() {
+            continue;
+        }
+        let ports = terms
+            .iter()
+            .copied()
+            .filter(|i| !private.contains(i))
+            .collect();
+        groups.push(PrivateGroup { private, ports });
+    }
+    groups
 }
 
 fn solved(term: Term) -> Option<usize> {
@@ -346,7 +324,9 @@ impl Problem {
             rhs_g: vec![0.0; self.size],
             rhs_g_im: vec![0.0; self.size],
             rhs_c: vec![0.0; self.size],
-            elimination: None,
+            entries: Vec::new(),
+            private_groups: Vec::new(),
+            template: OnceLock::new(),
         };
         for device in &self.dense_devices {
             let width = device.terms.len();
@@ -501,7 +481,8 @@ impl Problem {
                 -source.gamma,
             );
         }
-        system.elimination = Elimination::detect(self, &system);
+        system.refresh_entries();
+        system.private_groups = private_groups(self, &system);
         Some(system)
     }
 
@@ -512,328 +493,137 @@ impl Problem {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Complex {
-    pub re: f64,
-    pub im: f64,
-}
-
-impl Complex {
-    fn norm_sqr(self) -> f64 {
-        self.re * self.re + self.im * self.im
-    }
-}
-
-impl Add for Complex {
-    type Output = Self;
-    fn add(self, rhs: Self) -> Self {
-        Self {
-            re: self.re + rhs.re,
-            im: self.im + rhs.im,
-        }
-    }
-}
-impl AddAssign for Complex {
-    fn add_assign(&mut self, rhs: Self) {
-        *self = *self + rhs;
-    }
-}
-impl Sub for Complex {
-    type Output = Self;
-    fn sub(self, rhs: Self) -> Self {
-        Self {
-            re: self.re - rhs.re,
-            im: self.im - rhs.im,
-        }
-    }
-}
-impl SubAssign for Complex {
-    fn sub_assign(&mut self, rhs: Self) {
-        *self = *self - rhs;
-    }
-}
-impl Mul for Complex {
-    type Output = Self;
-    fn mul(self, rhs: Self) -> Self {
-        Self {
-            re: self.re * rhs.re - self.im * rhs.im,
-            im: self.re * rhs.im + self.im * rhs.re,
-        }
-    }
-}
-impl Div for Complex {
-    type Output = Self;
-    fn div(self, rhs: Self) -> Self {
-        let denominator = rhs.norm_sqr();
-        Self {
-            re: (self.re * rhs.re + self.im * rhs.im) / denominator,
-            im: (self.im * rhs.re - self.re * rhs.im) / denominator,
-        }
-    }
-}
-
-fn solve_complex(matrix: &mut [Complex], rhs: &mut [Complex], size: usize) -> bool {
-    for pivot_col in 0..size {
-        let mut pivot_row = pivot_col;
-        let mut pivot_abs = matrix[pivot_col * size + pivot_col].norm_sqr();
-        for row in pivot_col + 1..size {
-            let candidate = matrix[row * size + pivot_col].norm_sqr();
-            if candidate > pivot_abs {
-                pivot_abs = candidate;
-                pivot_row = row;
-            }
-        }
-        if pivot_abs < 1e-60 || !pivot_abs.is_finite() {
-            return false;
-        }
-        if pivot_row != pivot_col {
-            for col in 0..size {
-                matrix.swap(pivot_col * size + col, pivot_row * size + col);
-            }
-            rhs.swap(pivot_col, pivot_row);
-        }
-        let pivot = matrix[pivot_col * size + pivot_col];
-        for row in pivot_col + 1..size {
-            let factor = matrix[row * size + pivot_col] / pivot;
-            matrix[row * size + pivot_col] = Complex::default();
-            for col in pivot_col + 1..size {
-                let pivot_value = matrix[pivot_col * size + col];
-                matrix[row * size + col] -= factor * pivot_value;
-            }
-            let pivot_rhs = rhs[pivot_col];
-            rhs[row] -= factor * pivot_rhs;
-        }
-    }
-    for row in (0..size).rev() {
-        let mut value = rhs[row];
-        for col in row + 1..size {
-            value -= matrix[row * size + col] * rhs[col];
-        }
-        rhs[row] = value / matrix[row * size + row];
-    }
-    rhs.iter()
-        .all(|value| value.re.is_finite() && value.im.is_finite())
-}
-
-/// Solve `matrix · X = rhs` in place for `columns` right-hand sides
-/// (`rhs` row-major, `size × columns`) by partial-pivot LU.
-fn solve_complex_multi(
-    matrix: &mut [Complex],
-    rhs: &mut [Complex],
-    size: usize,
-    columns: usize,
-) -> bool {
-    for pivot_col in 0..size {
-        let mut pivot_row = pivot_col;
-        let mut pivot_abs = matrix[pivot_col * size + pivot_col].norm_sqr();
-        for row in pivot_col + 1..size {
-            let candidate = matrix[row * size + pivot_col].norm_sqr();
-            if candidate > pivot_abs {
-                pivot_abs = candidate;
-                pivot_row = row;
-            }
-        }
-        if pivot_abs < 1e-60 || !pivot_abs.is_finite() {
-            return false;
-        }
-        if pivot_row != pivot_col {
-            for col in 0..size {
-                matrix.swap(pivot_col * size + col, pivot_row * size + col);
-            }
-            for col in 0..columns {
-                rhs.swap(pivot_col * columns + col, pivot_row * columns + col);
-            }
-        }
-        let pivot = matrix[pivot_col * size + pivot_col];
-        for row in pivot_col + 1..size {
-            let factor = matrix[row * size + pivot_col] / pivot;
-            matrix[row * size + pivot_col] = Complex::default();
-            for col in pivot_col + 1..size {
-                let pivot_value = matrix[pivot_col * size + col];
-                matrix[row * size + col] -= factor * pivot_value;
-            }
-            for col in 0..columns {
-                let pivot_rhs = rhs[pivot_col * columns + col];
-                rhs[row * columns + col] -= factor * pivot_rhs;
-            }
-        }
-    }
-    for row in (0..size).rev() {
-        let diagonal = matrix[row * size + row];
-        for col in 0..columns {
-            let mut value = rhs[row * columns + col];
-            for k in row + 1..size {
-                value -= matrix[row * size + k] * rhs[k * columns + col];
-            }
-            rhs[row * columns + col] = value / diagonal;
-        }
-    }
-    rhs.iter()
-        .all(|value| value.re.is_finite() && value.im.is_finite())
-}
-
 impl System {
-    /// Matrix entry `(row, col)` of `G + jωC`, or of its transpose.
-    fn entry(&self, row: usize, col: usize, omega: f64, transpose: bool) -> Complex {
-        let source = if transpose {
-            col * self.size + row
-        } else {
-            row * self.size + col
-        };
-        Complex {
-            re: self.conductance[source],
-            im: omega * self.capacitance[source],
+    /// Re-derive the structural entries from the dense matrices and drop the
+    /// solve templates built from the old ones.
+    fn refresh_entries(&mut self) {
+        let size = self.size;
+        self.entries.clear();
+        for row in 0..size {
+            let base = row * size;
+            for col in 0..size {
+                let (g, c) = (self.conductance[base + col], self.capacitance[base + col]);
+                if g != 0.0 || c != 0.0 {
+                    self.entries.push((row, col, g, c));
+                }
+            }
         }
+        self.template = OnceLock::new();
     }
 
-    /// Unknowns the dense LU actually factors (outer unknowns when device
-    /// internals are eliminated).
-    fn solve_size(&self) -> usize {
-        self.elimination
-            .as_ref()
-            .map_or(self.size, |e| e.outer.len())
-    }
-
-    /// Solve `(G + jωC) x = rhs` (or its transpose): eliminating device-private
-    /// unknowns when the system has them, otherwise -- or if a private block is
-    /// singular at this frequency -- with one full dense LU.
-    fn solve_at(&self, omega: f64, transpose: bool, rhs: Vec<Complex>) -> Option<Vec<Complex>> {
-        if let Some(elimination) = &self.elimination
-            && let Some(x) = self.solve_eliminated(elimination, omega, transpose, &rhs)
-        {
-            return Some(x);
-        }
-        let mut matrix = self.matrix_at(omega, transpose);
-        let mut rhs = rhs;
-        solve_complex(&mut matrix, &mut rhs, self.size).then_some(rhs)
-    }
-
-    fn solve_eliminated(
-        &self,
-        e: &Elimination,
-        omega: f64,
-        transpose: bool,
-        rhs: &[Complex],
-    ) -> Option<Vec<Complex>> {
-        let m = e.outer.len();
-        let mut reduced = vec![Complex::default(); m * m];
-        for (r, &i) in e.outer.iter().enumerate() {
-            for (c, &j) in e.outer.iter().enumerate() {
-                reduced[r * m + c] = self.entry(i, j, omega, transpose);
-            }
-        }
-        let mut reduced_rhs: Vec<Complex> = e.outer.iter().map(|&i| rhs[i]).collect();
-
-        // Per group: X = Y_pp^-1 [Y_pq | b_p], then fold the Schur complement
-        // Y_qq -= Y_qp X_q, b_q -= Y_qp x_b onto the kept unknowns.
-        let mut solutions = Vec::with_capacity(e.groups.len());
-        for group in &e.groups {
-            let p = group.private.len();
-            let q = group.ports.len();
-            let columns = q + 1;
-            let mut block = vec![Complex::default(); p * p];
-            let mut x = vec![Complex::default(); p * columns];
-            for (r, &i) in group.private.iter().enumerate() {
-                for (c, &j) in group.private.iter().enumerate() {
-                    block[r * p + c] = self.entry(i, j, omega, transpose);
-                }
-                for (c, &j) in group.ports.iter().enumerate() {
-                    x[r * columns + c] = self.entry(i, j, omega, transpose);
-                }
-                x[r * columns + q] = rhs[i];
-            }
-            if !solve_complex_multi(&mut block, &mut x, p, columns) {
-                return None;
-            }
-            for &port_row in &group.ports {
-                let row = e.position[port_row];
-                let coupling: Vec<Complex> = group
-                    .private
-                    .iter()
-                    .map(|&k| self.entry(port_row, k, omega, transpose))
-                    .collect();
-                for (c, &port_col) in group.ports.iter().enumerate() {
-                    let mut sum = Complex::default();
-                    for (k, y) in coupling.iter().enumerate() {
-                        sum += *y * x[k * columns + c];
-                    }
-                    reduced[row * m + e.position[port_col]] -= sum;
-                }
-                let mut sum = Complex::default();
-                for (k, y) in coupling.iter().enumerate() {
-                    sum += *y * x[k * columns + q];
-                }
-                reduced_rhs[row] -= sum;
-            }
-            solutions.push(x);
-        }
-        if !solve_complex(&mut reduced, &mut reduced_rhs, m) {
+    /// This system with a grounded capacitance added at each unknown
+    /// (`extra[i]` farads on unknown `i`): what a parasitic what-if solves.
+    /// A capacitor to ground touches only its own diagonal, so the
+    /// device-private groups are unchanged.
+    pub fn with_grounded_capacitance(&self, extra: &[f64]) -> Option<System> {
+        if extra.len() != self.size || extra.iter().any(|value| !value.is_finite()) {
             return None;
         }
-
-        let mut full = vec![Complex::default(); self.size];
-        for (r, &i) in e.outer.iter().enumerate() {
-            full[i] = reduced_rhs[r];
+        let mut system = self.clone();
+        for (index, value) in extra.iter().enumerate() {
+            system.capacitance[index * self.size + index] += value;
         }
-        for (group, x) in e.groups.iter().zip(&solutions) {
-            let columns = group.ports.len() + 1;
-            for (k, &i) in group.private.iter().enumerate() {
-                let mut value = x[k * columns + group.ports.len()];
-                for (c, &port) in group.ports.iter().enumerate() {
-                    value -= x[k * columns + c] * full[port];
-                }
-                full[i] = value;
-            }
-        }
-        full.iter()
-            .all(|value| value.re.is_finite() && value.im.is_finite())
-            .then_some(full)
+        system.refresh_entries();
+        Some(system)
     }
 
-    fn matrix_at(&self, omega: f64, transpose: bool) -> Vec<Complex> {
-        let mut matrix = vec![Complex::default(); self.size * self.size];
-        for row in 0..self.size {
-            for col in 0..self.size {
-                let source = if transpose {
-                    col * self.size + row
-                } else {
-                    row * self.size + col
-                };
-                matrix[row * self.size + col] = Complex {
-                    re: self.conductance[source],
-                    im: omega * self.capacitance[source],
-                };
-            }
-        }
-        matrix
+    /// Whether frequency solves go through the sparse factorisation.
+    pub fn is_sparse(&self) -> bool {
+        self.size >= SPARSE_THRESHOLD
     }
 
-    fn solve_frequency(&self, frequency: f64) -> Option<Vec<Complex>> {
+    /// Unknowns the factorisation works on: all of them when sparse, the
+    /// ones left after condensing device internals when dense.
+    fn solve_size(&self) -> usize {
+        if self.is_sparse() {
+            return self.size;
+        }
+        let private: usize = self.private_groups.iter().map(|g| g.private.len()).sum();
+        self.size - private
+    }
+
+    /// The system every frequency starts from: storage picked by size, the
+    /// pattern declared (so a sparse system is ordered once, here), and the
+    /// device-private groups set for the dense condensation.
+    fn template(&self) -> &LinearSystem<Complex> {
+        self.template.get_or_init(|| {
+            let mut system = LinearSystem::new_auto(self.size);
+            let pattern: Vec<(usize, usize)> = self
+                .entries
+                .iter()
+                .map(|&(row, col, _, _)| (row, col))
+                .collect();
+            system.declare_pattern(&pattern);
+            system.set_private_groups(self.private_groups.clone());
+            system
+        })
+    }
+
+    /// Solve `(G + jωC) x = rhs`, or with `transpose` the adjoint system
+    /// `(G + jωC)^T x = rhs`, in `work` -- a copy of [`System::template`]
+    /// that a sweep reuses across its frequencies. Sparse for a large
+    /// system, dense with the device internals condensed out for a small
+    /// one; the adjoint is solved from the same matrix's factors. `rhs`
+    /// yields the right-hand side per unknown.
+    fn solve_at(
+        &self,
+        work: &mut LinearSystem<Complex>,
+        omega: f64,
+        transpose: bool,
+        rhs: impl Fn(usize) -> Complex,
+    ) -> Option<Vec<Complex>> {
+        work.clear();
+        for &(row, col, g, c) in &self.entries {
+            work.add_jacobian(row, col, Complex::new(g, omega * c));
+        }
+        // The system solves for `-residual`, the Newton convention.
+        for (index, target) in work.residual.iter_mut().enumerate() {
+            *target = -rhs(index);
+        }
+        let solve = |work: &mut LinearSystem<Complex>, tolerance: f64| {
+            if transpose {
+                work.solve_neg_rhs_transposed(tolerance)
+            } else {
+                work.solve_neg_rhs(tolerance)
+            }
+        };
+        // Diagonal-preferring pivoting first; strict partial pivoting if a
+        // sparse factorisation meets a zero pivot (a frequency where a
+        // preferred diagonal cancels). The dense path always pivots strictly.
+        let solved = solve(work, SPARSE_PIVOT_TOLERANCE) || (work.is_sparse() && solve(work, 1.0));
+        solved.then(|| work.residual.clone())
+    }
+
+    fn solve_frequency(
+        &self,
+        work: &mut LinearSystem<Complex>,
+        frequency: f64,
+    ) -> Option<Vec<Complex>> {
         let omega = std::f64::consts::TAU * frequency;
-        let rhs = self
-            .rhs_g
-            .iter()
-            .zip(&self.rhs_g_im)
-            .zip(&self.rhs_c)
-            .map(|((g, g_im), c)| Complex {
-                re: *g,
-                im: g_im + omega * c,
-            })
-            .collect::<Vec<_>>();
-        self.solve_at(omega, false, rhs)
+        self.solve_at(work, omega, false, |index| {
+            Complex::new(
+                self.rhs_g[index],
+                self.rhs_g_im[index] + omega * self.rhs_c[index],
+            )
+        })
     }
 
     pub fn solve_frequencies_serial(&self, frequencies: &[f64]) -> Option<Vec<Vec<Complex>>> {
+        let mut work = self.template().clone();
         frequencies
             .iter()
-            .map(|frequency| self.solve_frequency(*frequency))
+            .map(|frequency| self.solve_frequency(&mut work, *frequency))
             .collect()
     }
 
     pub fn solve_frequencies_parallel(&self, frequencies: &[f64]) -> Option<Vec<Vec<Complex>>> {
+        let template = self.template();
         frequencies
             .par_iter()
-            .map(|frequency| self.solve_frequency(*frequency))
+            .map_init(
+                || template.clone(),
+                |work, frequency| self.solve_frequency(work, *frequency),
+            )
             .collect()
     }
 
@@ -861,16 +651,14 @@ impl System {
             })
     }
 
-    fn solve_transpose_frequency(&self, frequency: f64, sense: &[f64]) -> Option<Vec<Complex>> {
+    fn solve_transpose_frequency(
+        &self,
+        work: &mut LinearSystem<Complex>,
+        frequency: f64,
+        sense: &[f64],
+    ) -> Option<Vec<Complex>> {
         let omega = std::f64::consts::TAU * frequency;
-        let rhs = sense
-            .iter()
-            .map(|value| Complex {
-                re: *value,
-                im: 0.0,
-            })
-            .collect::<Vec<_>>();
-        self.solve_at(omega, true, rhs)
+        self.solve_at(work, omega, true, |index| Complex::new(sense[index], 0.0))
     }
 
     pub fn solve_transpose_serial(
@@ -878,9 +666,13 @@ impl System {
         frequencies: &[f64],
         sense: &[f64],
     ) -> Option<Vec<Vec<Complex>>> {
+        if sense.len() != self.size {
+            return None;
+        }
+        let mut work = self.template().clone();
         frequencies
             .iter()
-            .map(|frequency| self.solve_transpose_frequency(*frequency, sense))
+            .map(|frequency| self.solve_transpose_frequency(&mut work, *frequency, sense))
             .collect()
     }
 
@@ -889,9 +681,16 @@ impl System {
         frequencies: &[f64],
         sense: &[f64],
     ) -> Option<Vec<Vec<Complex>>> {
+        if sense.len() != self.size {
+            return None;
+        }
+        let template = self.template();
         frequencies
             .par_iter()
-            .map(|frequency| self.solve_transpose_frequency(*frequency, sense))
+            .map_init(
+                || template.clone(),
+                |work, frequency| self.solve_transpose_frequency(work, *frequency, sense),
+            )
             .collect()
     }
 
@@ -1040,21 +839,25 @@ mod tests {
             ccvs: Vec::new(),
         };
         let system = problem.assemble().unwrap();
-        let e = system.elimination.as_ref().expect("internals detected");
-        // Node 2 is only the device and a grounded cap (diagonal): eliminable too.
-        assert_eq!(e.outer, vec![0, 1, 3]);
-        let mut full = system.clone();
-        full.elimination = None;
+        // Node 2 is only the device and a grounded cap (diagonal): private too.
+        let mut private: Vec<usize> = system
+            .private_groups
+            .iter()
+            .flat_map(|group| group.private.iter().copied())
+            .collect();
+        private.sort_unstable();
+        assert_eq!(private, vec![2, 4, 5, 6]);
+        assert_eq!(system.solve_size(), 3);
         let frequencies = [0.1, 10.0, 1e3, 1e5];
         let sense = [1.0, -0.5, 0.0, 0.25, 0.0, 0.0, 0.0];
         let pairs = [
             (
                 system.solve_frequencies_serial(&frequencies).unwrap(),
-                full.solve_frequencies_serial(&frequencies).unwrap(),
+                full_dense_solves(&system, &frequencies, None),
             ),
             (
                 system.solve_transpose_serial(&frequencies, &sense).unwrap(),
-                full.solve_transpose_serial(&frequencies, &sense).unwrap(),
+                full_dense_solves(&system, &frequencies, Some(&sense)),
             ),
         ];
         for (fast, reference) in pairs {
@@ -1068,6 +871,317 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An RC grid of `side x side` nodes with the things that make an MNA
+    /// matrix unsymmetric and indefinite: VCCS couplings, a voltage-source
+    /// branch row, and dense devices carrying two internal unknowns each.
+    fn grid_problem(side: usize) -> Problem {
+        let nodes = side * side;
+        let at = |row: usize, col: usize| node(row * side + col);
+        let mut resistors = Vec::new();
+        let mut capacitors = Vec::new();
+        let mut vccs = Vec::new();
+        for row in 0..side {
+            for col in 0..side {
+                let k = (row * side + col) as f64;
+                if col + 1 < side {
+                    resistors.push(Branch {
+                        a: at(row, col),
+                        b: at(row, col + 1),
+                        value: 1e-3 * (1.0 + 0.3 * (k * 0.7).sin()),
+                    });
+                }
+                if row + 1 < side {
+                    resistors.push(Branch {
+                        a: at(row, col),
+                        b: at(row + 1, col),
+                        value: 2e-3 * (1.0 + 0.3 * (k * 1.3).cos()),
+                    });
+                }
+                capacitors.push(Branch {
+                    a: at(row, col),
+                    b: known(0.0),
+                    value: 1e-9 * (1.0 + 0.5 * (k * 0.4).sin()),
+                });
+                if (row * side + col) % 5 == 2 && col + 2 < side {
+                    vccs.push(Vccs {
+                        p: at(row, col + 2),
+                        q: known(0.0),
+                        cp: at(row, col),
+                        cn: at(row, col + 1),
+                        gm: 4e-3,
+                    });
+                }
+            }
+        }
+        // Dense devices: two grid nodes plus two internal unknowns of their own.
+        let mut dense_devices = Vec::new();
+        let mut next = nodes;
+        for index in (0..nodes.saturating_sub(side)).step_by(7) {
+            let width = 4;
+            let mut g = vec![0.0; width * width];
+            let mut c = vec![0.0; width * width];
+            for r in 0..width {
+                for k in 0..width {
+                    let x = (index + r * 5 + k * 3) as f64;
+                    g[r * width + k] = 1e-4 * ((x * 0.37).sin() + if r == k { 3.0 } else { 0.0 });
+                    c[r * width + k] = 1e-10 * ((x * 0.11).cos() + if r == k { 2.0 } else { 0.0 });
+                }
+            }
+            dense_devices.push(DenseDevice {
+                terms: vec![node(index), node(index + side), node(next), node(next + 1)],
+                conductance: g,
+                capacitance: c,
+            });
+            next += 2;
+        }
+        let branch = next;
+        Problem {
+            size: branch + 1,
+            dense_devices,
+            mos_devices: Vec::new(),
+            capacitors,
+            resistors,
+            vccs,
+            voltage_sources: vec![VoltageSource {
+                p: node(0),
+                q: known(0.0),
+                branch,
+                emf_re: 1.0,
+                emf_im: 0.0,
+            }],
+            vcvs: Vec::new(),
+            cccs: Vec::new(),
+            ccvs: Vec::new(),
+        }
+    }
+
+    fn worst_relative_gap(a: &[Vec<Complex>], b: &[Vec<Complex>]) -> f64 {
+        let mut worst = 0.0f64;
+        for (a_row, b_row) in a.iter().zip(b) {
+            let scale = b_row
+                .iter()
+                .map(|value| value.norm_sqr().sqrt())
+                .fold(0.0f64, f64::max)
+                .max(1e-300);
+            for (x, y) in a_row.iter().zip(b_row) {
+                worst = worst.max((*x - *y).norm_sqr().sqrt() / scale);
+            }
+        }
+        worst
+    }
+
+    /// The same systems by a plain full dense LU -- no condensation, no
+    /// sparse storage: the forward solves, or with `sense` the transposed
+    /// ones.
+    fn full_dense_solves(
+        system: &System,
+        frequencies: &[f64],
+        sense: Option<&[f64]>,
+    ) -> Vec<Vec<Complex>> {
+        frequencies
+            .iter()
+            .map(|frequency| {
+                let omega = std::f64::consts::TAU * frequency;
+                let mut full = LinearSystem::<Complex>::new_dense(system.size);
+                for &(row, col, g, c) in &system.entries {
+                    let value = Complex::new(g, omega * c);
+                    if sense.is_some() {
+                        full.add_jacobian(col, row, value);
+                    } else {
+                        full.add_jacobian(row, col, value);
+                    }
+                }
+                for index in 0..system.size {
+                    full.residual[index] = -match sense {
+                        Some(sense) => Complex::new(sense[index], 0.0),
+                        None => Complex::new(
+                            system.rhs_g[index],
+                            system.rhs_g_im[index] + omega * system.rhs_c[index],
+                        ),
+                    };
+                }
+                assert!(full.solve_neg_rhs(1.0));
+                full.residual
+            })
+            .collect()
+    }
+
+    #[test]
+    fn small_systems_stay_dense() {
+        let system = grid_problem(6).assemble().unwrap();
+        assert!(system.size < SPARSE_THRESHOLD);
+        assert!(!system.is_sparse());
+        assert!(!system.template().is_sparse());
+        assert!(!system.private_groups.is_empty());
+        assert!(system.solve_size() < system.size);
+    }
+
+    #[test]
+    fn sparse_frequency_solve_matches_the_dense_solve() {
+        let system = grid_problem(20).assemble().unwrap();
+        assert!(system.size >= SPARSE_THRESHOLD);
+        assert!(system.is_sparse());
+        assert!(system.template().is_sparse());
+        let density = system.entries.len() as f64 / (system.size * system.size) as f64;
+        assert!(
+            density < 0.02,
+            "grid matrix should be sparse, got {density}"
+        );
+
+        let frequencies = [1e-2, 1.0, 1e3, 1e6, 1e9];
+        let sense: Vec<f64> = (0..system.size)
+            .map(|index| ((index as f64) * 0.61).sin())
+            .collect();
+
+        let forward = worst_relative_gap(
+            &system.solve_frequencies_serial(&frequencies).unwrap(),
+            &full_dense_solves(&system, &frequencies, None),
+        );
+        assert!(forward < 1e-9, "forward solve differs by {forward}");
+        // The adjoint (noise) solve uses the same factors, transposed.
+        let adjoint = worst_relative_gap(
+            &system.solve_transpose_serial(&frequencies, &sense).unwrap(),
+            &full_dense_solves(&system, &frequencies, Some(&sense)),
+        );
+        assert!(adjoint < 1e-9, "transposed solve differs by {adjoint}");
+        // Parallel and serial sweeps are the same arithmetic per frequency.
+        let serial = system.solve_frequencies_serial(&frequencies).unwrap();
+        let parallel = system.solve_frequencies_parallel(&frequencies).unwrap();
+        assert_eq!(worst_relative_gap(&serial, &parallel), 0.0);
+    }
+
+    #[test]
+    fn sparse_solve_reports_a_singular_system() {
+        // A grid node left floating at DC: no resistor, only its capacitor.
+        let mut problem = grid_problem(20);
+        let floating = problem.size;
+        problem.size += 1;
+        problem.capacitors.push(Branch {
+            a: node(floating),
+            b: known(0.0),
+            value: 1e-9,
+        });
+        let system = problem.assemble().unwrap();
+        assert!(system.is_sparse());
+        assert!(system.solve_frequencies_serial(&[0.0]).is_none());
+        assert!(system.solve_frequencies_serial(&[1.0]).is_some());
+    }
+
+    /// Timing, not a correctness test: `cargo test --release -- --ignored
+    /// --nocapture sparse_frequency_solve_timing`.
+    #[test]
+    #[ignore]
+    fn sparse_frequency_solve_timing() {
+        for side in [16, 32, 48] {
+            let problem = grid_problem(side);
+            let t0 = std::time::Instant::now();
+            let system = problem.assemble().unwrap();
+            let assemble = t0.elapsed();
+            let frequencies: Vec<f64> = (0..21).map(|i| 10f64.powf(i as f64 * 0.3)).collect();
+            let t0 = std::time::Instant::now();
+            let sparse = system.solve_frequencies_serial(&frequencies).unwrap();
+            let sparse_time = t0.elapsed() / frequencies.len() as u32;
+            let t0 = std::time::Instant::now();
+            let reference = full_dense_solves(&system, &frequencies[..3], None);
+            let dense_time = t0.elapsed() / 3;
+            println!(
+                "n={:5} nnz={:6} assemble={:?} sparse/freq={:?} dense/freq={:?} gap={:.1e}",
+                system.size,
+                system.entries.len(),
+                assemble,
+                sparse_time,
+                dense_time,
+                worst_relative_gap(&sparse[..3], &reference),
+            );
+        }
+    }
+
+    /// AFE-sized system: 10 circuit nodes, 10 devices of 3 terminals + 5
+    /// internal unknowns each. Timing only.
+    #[test]
+    #[ignore]
+    fn afe_sized_sweep_timing() {
+        let outer = 10usize;
+        let mut dense_devices = Vec::new();
+        let mut next = outer;
+        for d in 0..10usize {
+            let width = 8;
+            let mut g = vec![0.0; width * width];
+            let mut c = vec![0.0; width * width];
+            for r in 0..width {
+                for k in 0..width {
+                    let x = (d * 11 + r * 5 + k * 3) as f64;
+                    g[r * width + k] = 1e-4 * ((x * 0.37).sin() + if r == k { 3.0 } else { 0.0 });
+                    c[r * width + k] = 1e-10 * ((x * 0.11).cos() + if r == k { 2.0 } else { 0.0 });
+                }
+            }
+            let mut terms = vec![
+                node(d % outer),
+                node((d + 1) % outer),
+                node((d + 3) % outer),
+            ];
+            for i in 0..5 {
+                terms.push(node(next + i));
+            }
+            next += 5;
+            dense_devices.push(DenseDevice {
+                terms,
+                conductance: g,
+                capacitance: c,
+            });
+        }
+        let problem = Problem {
+            size: next,
+            dense_devices,
+            mos_devices: Vec::new(),
+            capacitors: (0..outer)
+                .map(|i| Branch {
+                    a: node(i),
+                    b: known(0.0),
+                    value: 1e-9,
+                })
+                .collect(),
+            resistors: (0..outer)
+                .map(|i| Branch {
+                    a: node(i),
+                    b: known(0.5),
+                    value: 1e-3,
+                })
+                .collect(),
+            vccs: Vec::new(),
+            voltage_sources: Vec::new(),
+            vcvs: Vec::new(),
+            cccs: Vec::new(),
+            ccvs: Vec::new(),
+        };
+        let system = problem.assemble().unwrap();
+        let frequencies: Vec<f64> = (0..121).map(|i| 10f64.powf(i as f64 / 20.0)).collect();
+        let sense: Vec<f64> = (0..system.size)
+            .map(|i| if i == 3 { 1.0 } else { 0.0 })
+            .collect();
+        let mut best = (f64::MAX, f64::MAX);
+        let iterations = std::env::var("TIMING_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200);
+        for _ in 0..iterations {
+            let t = std::time::Instant::now();
+            let a = system.solve_frequencies_serial(&frequencies).unwrap();
+            let fwd = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            let b = system.solve_transpose_serial(&frequencies, &sense).unwrap();
+            let adj = t.elapsed().as_secs_f64();
+            std::hint::black_box((a, b));
+            best = (best.0.min(fwd), best.1.min(adj));
+        }
+        println!(
+            "TIMING n={} forward121={:.1}us adjoint121={:.1}us",
+            system.size,
+            best.0 * 1e6,
+            best.1 * 1e6
+        );
     }
 
     #[test]

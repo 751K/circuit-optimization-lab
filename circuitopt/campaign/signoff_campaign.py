@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from ..run_contract import NUMERICAL_FAILURES
 from .._parallel import worker_device_eval
 from ..analysis.analysis_dispatch import run_analysis_suite
 from ..compact_models.bsim4 import isolated_native_device_cache
@@ -408,7 +409,7 @@ def _run_point_isolated(
                 "error": None,
                 "signoff": signoff,
             })
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             case_results.append(_case_invalid(case["name"], exc))
 
     if any(case["status"] == "invalid" for case in case_results):

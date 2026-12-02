@@ -1,6 +1,5 @@
 //! Periodic (PSS/PAC/PNoise) bindings: the discrete orbit operator (PAC,
-//! PNoise adjoint, source harmonics, shooting monodromy), HB blocks and PSD
-//! folding. The orbit linearization itself comes from the transient engine's
+//! PNoise adjoint, source harmonics, shooting monodromy) and PSD folding. The orbit linearization itself comes from the transient engine's
 //! record.
 
 use numpy::ndarray::{Array1, Array2, Array3};
@@ -16,64 +15,6 @@ use co_core::periodic_orbit::{self, DiscreteOrbitOperator, Drive, OrbitRecord};
 
 use crate::convert::core_error;
 use crate::ltv_noise::{StackArg, StackView, slice};
-
-/// Assemble dense harmonic-balance G+jwC and C conversion blocks.
-#[pyfunction]
-#[allow(clippy::type_complexity)]
-pub(crate) fn periodic_hb_blocks<'py>(
-    py: Python<'py>,
-    gf: PyReadonlyArray3<'py, Complex64>,
-    cf: PyReadonlyArray3<'py, Complex64>,
-    sidebands: usize,
-    fundamental: f64,
-    charge_caps: bool,
-) -> PyResult<(
-    Bound<'py, PyArray2<Complex64>>,
-    Bound<'py, PyArray2<Complex64>>,
-)> {
-    let gf_view = gf.as_array();
-    let cf_view = cf.as_array();
-    let shape = gf_view.dim();
-    if shape != cf_view.dim() || shape.0 == 0 || shape.1 == 0 || shape.1 != shape.2 {
-        return Err(PyValueError::new_err(
-            "gf and cf must have matching shape (samples, state, state)",
-        ));
-    }
-    if !gf_view.is_standard_layout() || !cf_view.is_standard_layout() {
-        return Err(PyValueError::new_err(
-            "gf and cf must be C-contiguous complex128 arrays",
-        ));
-    }
-    if !fundamental.is_finite() || fundamental < 0.0 {
-        return Err(PyValueError::new_err(
-            "fundamental must be a finite non-negative frequency",
-        ));
-    }
-    let gf = gf
-        .as_slice()
-        .map_err(|_| PyValueError::new_err("gf must be C-contiguous complex128"))?;
-    let cf = cf
-        .as_slice()
-        .map_err(|_| PyValueError::new_err("cf must be C-contiguous complex128"))?;
-    let result = py
-        .detach(move || {
-            periodic::hb_blocks(
-                gf,
-                cf,
-                shape.0,
-                shape.1,
-                sidebands,
-                fundamental,
-                charge_caps,
-            )
-        })
-        .ok_or_else(|| PyValueError::new_err("periodic HB dimensions overflow"))?;
-    let admittance = Array2::from_shape_vec((result.size, result.size), result.admittance)
-        .map_err(|error| PyRuntimeError::new_err(format!("invalid HB shape: {error}")))?;
-    let capacitance = Array2::from_shape_vec((result.size, result.size), result.capacitance)
-        .map_err(|error| PyRuntimeError::new_err(format!("invalid HB shape: {error}")))?;
-    Ok((admittance.into_pyarray(py), capacitance.into_pyarray(py)))
-}
 
 /// Fold scalar thermal and flicker sources through periodic adjoints.
 #[pyfunction]

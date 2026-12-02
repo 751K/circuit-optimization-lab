@@ -501,7 +501,7 @@ def _expand_pdk_passives(data, solved):
                 raise ValueError(
                     f"{where}: a PDK passive needs an explicit section; 'inherit' is "
                     "not routed to passives (set it to the corner you run)")
-            from ..pdk.gpdk045.passives import load_gpdk045_passives
+            from ..pdk.gpdk045 import expand_passive
 
             name = str(item["name"])
             terminals = {"p": str(item["a"]), "n": str(item["b"])}
@@ -527,7 +527,7 @@ def _expand_pdk_passives(data, solved):
             try:
                 for k in range(series):
                     part_terminals = {**terminals, "p": ends[k], "n": ends[k + 1]}
-                    parts.append(load_gpdk045_passives().expand(
+                    parts.append(expand_passive(
                         item["model"], name if series == 1 else f"{name}.s{k + 1}",
                         part_terminals,
                         width_um=_as_number(item["w"], f"{where}.w"),

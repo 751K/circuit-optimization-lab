@@ -245,30 +245,19 @@
 > 测量日期 2026-07-01（单源化收尾后）。数值全部 PASS（byte-gate 5/5）。
 > 上表是**加速前**基线；下一节的两项优化把 chopper 又压掉一半。
 
-## TSMC BSIM4 模型持久化缓存
+## TSMC BSIM4 模型持久化缓存（已移除）
 
-TSMC28/TSMC65 的 native BSIM4 适配现在会持久化 SPICE AST 解析结果。首次使用某个
-模型文件时仍会完成完整解析，随后新 Python 进程可以直接恢复已验证的 AST，跳过这段开销。
-缓存键包含模型文件内容摘要、解析器版本和 Python 版本；模型文件或解析器变化会自动失效，
-不会复用旧模型数据，也不会改变 BSIM4 数值计算。
-
-默认目录为 macOS 的 `~/Library/Caches/CircuitOpt/spice`，Linux 为
-`~/.cache/circuitopt/spice`。在用户缓存目录不可写时，源码 checkout 会回退到项目内的
-`.circuitopt-cache/spice`。也可用以下变量指定位置：
-
-```bash
-export CIRCUITOPT_SPICE_CACHE_DIR=/path/to/circuitopt-cache
-```
-
-需要排查缓存影响时可关闭：
-
-```bash
-export CIRCUITOPT_SPICE_CACHE=0
-```
-
-缓存写入失败不会阻止仿真，solver 会自动退回普通解析路径。
+> 历史记录：这里曾描述 Python 解析器把 TSMC28/TSMC65 的 SPICE AST 持久化到磁盘
+> （`CIRCUITOPT_SPICE_CACHE` / `CIRCUITOPT_SPICE_CACHE_DIR`）。SPICE/Spectre 解析与建卡
+> 现已全部在 Rust core（`co-spice` / `co-pdk`）中完成，该磁盘缓存连同这两个环境变量
+> 一起删除。解析后的模型库与展开结果只缓存在进程内存中（按文件路径 + mtime/大小失效），
+> 不落盘。
 
 ## Chopper 求解加速（2026-07-01）
+
+> 历史记录：下面第 2 项的时域 Floquet 伴随（`_time_domain_pnoise_adjoint`）和 HB 折叠
+> 后来都已删除。PAC/PNoise 现在只在轨道自身的步上求解（`analysis/periodic_discrete.py`），
+> 当前耗时见 `docs/module_overview_zh.md` 的性能小节。
 
 两项针对 chopper 热点的优化，都保持 `calibration --all` 5/5 PASS、pnoise IRN 数值一致：
 

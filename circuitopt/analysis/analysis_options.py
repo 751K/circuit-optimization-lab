@@ -32,10 +32,6 @@ def _tuple(value):
     return tuple(value)
 
 
-def _int_or_none(value):
-    return None if value is None else int(value)
-
-
 @dataclass(frozen=True)
 class AnalysisOption:
     name: str
@@ -73,7 +69,6 @@ BAND = {"$ref": "#/$defs/band"}
 COMPLEX_MAP = {"$ref": "#/$defs/complexMap"}
 PSS_ANALYSIS = {"$ref": "#/$defs/pssAnalysis"}
 INTEGRATION_METHOD = {"type": "string", "enum": ["gear2", "be"]}
-HB_SOLVER = {"enum": ["auto", "dense", "sparse", "iterative"]}
 
 
 ADAPTIVE_OPTION_NAMES = frozenset({
@@ -173,23 +168,9 @@ PAC_OPTIONS = (
     _opt("input_drive", forward=False, schema=COMPLEX_MAP),
     _opt("pss", forward=False, schema=PSS_ANALYSIS),
     _opt("corner", forward=False, schema=CORNER),
-    _opt("fd_state_step", default=1e-4, cast=_float, schema=POSITIVE_NUMBER),
-    _opt("fd_input_step", default=1e-4, cast=_float, schema=POSITIVE_NUMBER),
-    _opt("transient_kwargs", default={}, cast=_dict, schema={"type": "object", "additionalProperties": True}),
     _opt("pacmag", default=1.0, cast=_float, schema={"type": "number"}),
     _opt("cache_linearization", default=True, cast=_bool, schema={"type": "boolean"}),
-    _opt("cache_forcing", default=True, cast=_bool, schema={"type": "boolean"}),
-    _opt("compute_condition", default=None, schema={"type": ["boolean", "null"]}),
     _opt("lti_fast_path", default=True, cast=_bool, schema={"type": "boolean"}),
-    _opt("analytic", default=True, cast=_bool, schema={"type": "boolean"}),
-    _opt("n_period_samples", default=384, cast=_int, schema={"type": "integer", "minimum": 2}),
-    _opt("max_sideband", default=10, cast=_int, schema={"type": "integer", "minimum": 0}),
-    _opt("time_domain", default=False, cast=_bool, schema={"type": "boolean"}),
-    _opt("td_integration", default="gear2", schema=INTEGRATION_METHOD),
-    _opt("td_n_period_samples", default=768, cast=_int, schema={"type": "integer", "minimum": 2}),
-    _opt("discrete", default=True, cast=_bool, schema={"type": "boolean"}),
-    _opt("profile", default=False, cast=_bool, schema={"type": "boolean"}),
-    _opt("debug", default=False, cast=_bool, schema={"type": "boolean"}),
 )
 
 PNOISE_OPTIONS = (
@@ -199,22 +180,32 @@ PNOISE_OPTIONS = (
     _opt("pss", forward=False, schema=PSS_ANALYSIS),
     _opt("corner", forward=False, schema=CORNER),
     _opt("max_sideband", default=10, cast=_int, schema={"type": "integer", "minimum": 0}),
-    _opt("n_period_samples", default=384, cast=_int, schema={"type": "integer", "minimum": 2}),
-    _opt("time_domain", default=False, cast=_bool, schema={"type": "boolean"}),
-    _opt("discrete", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("noise_devices", default=None, schema={"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}}),
     _opt("gds_noise_devices", default=None, schema={"type": ["array", "null"], "items": {"$ref": "#/$defs/name"}}),
     _opt("switch_noise_conductance_gated", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("cache_linearization", default=True, cast=_bool, schema={"type": "boolean"}),
     _opt("lti_fast_path", default=True, cast=_bool, schema={"type": "boolean"}),
-    _opt("hb_solver", default="auto", schema=HB_SOLVER),
-    _opt("hb_sparse_min_size", default=384, cast=_int, schema={"type": "integer", "minimum": 1}),
-    _opt("hb_sparse_max_density", default=0.12, cast=_float, schema={"type": "number", "minimum": 0.0, "maximum": 1.0}),
-    _opt("hb_sparse_drop_tol", default=0.0, cast=_float, schema={"type": "number", "minimum": 0.0}),
-    _opt("iterative_tol", default=1e-10, cast=_float, schema={"type": "number", "exclusiveMinimum": 0.0}),
-    _opt("iterative_maxiter", default=10, cast=_int_or_none, schema={"type": ["integer", "null"], "minimum": 1}),
-    _opt("profile", default=False, cast=_bool, schema={"type": "boolean"}),
 )
+
+# Options of the resampled PAC/PNoise methods (harmonic balance, the uniform-
+# grid Floquet adjoint, finite-difference shooting) that were removed: the
+# periodic analyses solve on the engine's own discretization of the orbit and
+# have no method to select. Named here so a stale config gets told why instead
+# of a bare "unknown option".
+_RESAMPLED_METHOD_REMOVED = (
+    "the resampled PAC/PNoise methods were removed; the analysis always solves "
+    "on the orbit's own steps, so delete this option")
+REMOVED_OPTIONS = {
+    "pac": {name: _RESAMPLED_METHOD_REMOVED for name in (
+        "discrete", "time_domain", "analytic", "n_period_samples",
+        "max_sideband", "td_integration", "td_n_period_samples",
+        "fd_state_step", "fd_input_step", "transient_kwargs", "cache_forcing",
+        "compute_condition", "profile", "debug")},
+    "pnoise": {name: _RESAMPLED_METHOD_REMOVED for name in (
+        "discrete", "time_domain", "n_period_samples", "hb_solver",
+        "hb_sparse_min_size", "hb_sparse_max_density", "hb_sparse_drop_tol",
+        "iterative_tol", "iterative_maxiter", "profile")},
+}
 
 ANALYSIS_OPTIONS = {
     "pss": PSS_OPTIONS,
@@ -278,6 +269,13 @@ def validate_analysis_cfg(analysis, cfg):
     analysis = str(analysis)
     known = known_keys(analysis)
     extra = sorted(k for k in (cfg or {}) if k not in known)
+    removed = REMOVED_OPTIONS.get(analysis, {})
+    gone = [k for k in extra if k in removed]
+    if gone:
+        raise ValueError(
+            f"Removed option(s) for analysis {analysis!r}: {gone} -- "
+            f"{removed[gone[0]]}. Valid keys are: {sorted(known)}"
+        )
     if extra:
         raise ValueError(
             f"Unknown option(s) for analysis {analysis!r}: {extra}. "

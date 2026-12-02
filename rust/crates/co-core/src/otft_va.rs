@@ -36,7 +36,7 @@
 //! potentials, leaves it out. Nothing else reads its magnitude: the dense
 //! solve pivots on an equilibrated matrix and accepts a condensed solve by a
 //! componentwise backward error, both invariant to how a row or column is
-//! scaled (`mna::DenseSystem`). Results therefore do not depend on the value
+//! scaled (`linalg::LinearSystem`). Results therefore do not depend on the value
 //! (`results_do_not_depend_on_the_ddt_unit` runs it from 1 down to 1e-18).
 //!
 //! Row convention (the engine's): each row's `currents` + `d/dt charges` is the

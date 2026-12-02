@@ -134,7 +134,7 @@ def apply_engine_env(argv: list[str] | None = None) -> str:
     # but any solver call will fail. Warning here surfaces the cause sooner.
     try:
         import circuitopt_core  # noqa: F401
-    except Exception:
+    except ImportError:
         warnings.warn(
             "circuitopt_core (the compiled rust core) is not importable; rust is "
             "the only engine, so solver calls will fail until it is installed "
@@ -166,6 +166,6 @@ def engine_info() -> dict:
         import circuitopt_core
 
         info["core"] = circuitopt_core.engine_info()
-    except Exception:
+    except ImportError:
         info["core"] = None
     return info

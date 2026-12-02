@@ -279,8 +279,8 @@ describe("metric extraction", () => {
   it("ignores solver telemetry that is not a measurement", () => {
     const metrics = extractMetrics("pnoise", {
       irn_uV_band: 5,
-      pnoise_hb_sparse_nnz: 4096,
-      pnoise_hb_solve_count: 12,
+      pnoise_discrete_steps: 4096,
+      pnoise_state_size: 12,
     });
 
     expect(metrics.map((metric) => metric.key)).toEqual(["irn_uV_band"]);
@@ -290,10 +290,10 @@ describe("metric extraction", () => {
     const flags = extractHealth({
       converged: false,      // error
       diverged: false,       // fine
-      pnoise_degraded: true, // warn
+      adaptive_grid_frozen: true, // warn
     });
 
-    expect(flags.map((flag) => flag.key)).toEqual(["converged", "pnoise_degraded"]);
+    expect(flags.map((flag) => flag.key)).toEqual(["converged", "adaptive_grid_frozen"]);
     expect(at(flags, 0).severity).toBe("error");
   });
 

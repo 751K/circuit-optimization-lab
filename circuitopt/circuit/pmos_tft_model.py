@@ -2,6 +2,7 @@ import math
 import numpy as np
 from scipy.optimize import fsolve
 
+from ..run_contract import NUMERICAL_FAILURES
 from .device_model import TransistorModel, OtftParams, register_pdk
 from .. import diagnostics
 
@@ -404,7 +405,7 @@ class PMOS_TFT(TransistorModel):
                     "Cgd": Cgdd,
                     "Ich": Ich,
                 }
-            except Exception as exc:
+            except NUMERICAL_FAILURES as exc:
                 diagnostics.note("model.ss_params_rust_fallback", exc)
 
         # Finite-difference fallback (pure Python)
@@ -416,7 +417,7 @@ class PMOS_TFT(TransistorModel):
             s1, d1 = self.get_op(Vs, Vd, Vg)
             Ich = self._eval_channel(Vs, Vd, Vg, s1, d1)["Ich"]
             return {"gm": gm, "gds": gds, "Cgs": Cgss, "Cgd": Cgdd, "Ich": Ich}
-        except Exception as exc:
+        except NUMERICAL_FAILURES as exc:
             diagnostics.note(
                 "model.ss_params_failed", exc,
                 detail="no fabricated small-signal parameters; candidate is invalid")

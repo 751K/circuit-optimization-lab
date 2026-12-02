@@ -7,10 +7,10 @@ from circuitopt.spice.spectre_import import (
     SpectreImportError,
     infer_rails,
     net_path,
+    parse_spectre_netlist,
     select_block,
     spectre_to_circuit,
 )
-from circuitopt.spice.spectre_netlist import parse_spectre_netlist
 
 
 def _netlist(text: str):

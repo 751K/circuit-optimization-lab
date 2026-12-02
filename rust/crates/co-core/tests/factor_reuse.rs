@@ -4,8 +4,10 @@
 //! with the same matrix, for the truncation-error estimate. Dense and sparse
 //! must agree on both solves or the estimate silently diverges and every step
 //! is rejected.
-use co_core::mna::{DenseSystem, factor_dense_neg_rhs_in_place, solve_dense_lu_neg_rhs_in_place};
-use co_core::sparse::SparseJacobian;
+use co_core::linalg::sparse::SparseJacobian;
+use co_core::linalg::{
+    LinearSystem, factor_dense_neg_rhs_in_place, solve_dense_lu_neg_rhs_in_place,
+};
 
 fn entries(n: usize) -> Vec<(usize, usize, f64)> {
     let mut out = Vec::new();
@@ -84,7 +86,7 @@ fn reuse_without_a_prior_factorisation_is_refused() {
 
 #[test]
 fn dense_system_dispatches_factor_and_reuse_identically() {
-    // Same matrix through DenseSystem in both storage modes.
+    // Same matrix through LinearSystem in both storage modes.
     let n = 40;
     let cells = entries(n);
     let rhs2: Vec<f64> = (0..n).map(|i| 0.5 * ((i % 5) as f64) - 1.0).collect();
@@ -92,9 +94,9 @@ fn dense_system_dispatches_factor_and_reuse_identically() {
     for sparse_mode in [false, true] {
         let mut system = if sparse_mode {
             // Force the sparse backing regardless of the size threshold.
-            DenseSystem::new_auto(n.max(co_core::mna::SPARSE_THRESHOLD))
+            LinearSystem::new_auto(n.max(co_core::linalg::SPARSE_THRESHOLD))
         } else {
-            DenseSystem::new(n)
+            LinearSystem::new_dense(n)
         };
         if system.size() != n {
             continue; // sparse threshold forced a bigger system; skip pairing

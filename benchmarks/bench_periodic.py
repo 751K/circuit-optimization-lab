@@ -52,16 +52,10 @@ PSS_KWARGS = dict(
     corner=CORNER,
 )
 PAC_KWARGS = dict(
-    time_domain=True,
-    td_integration="gear2",
-    td_n_period_samples=768,
     cache_linearization=True,
-    cache_forcing=True,
 )
 PNOISE_KWARGS = dict(
-    time_domain=True,
     max_sideband=32,
-    n_period_samples=384,
     band=BAND,
     cache_linearization=True,
 )
@@ -99,11 +93,9 @@ def bench_case(label, fn, summarize, warm_runs):
 
 def _cache_counts(pss):
     return {
-        "pac_td_cache_entries": len(pss.get("_pac_td_cache", {})),
-        "pac_hb_cache_entries": len(pss.get("_pac_analytic_cache", {})),
-        "pac_fd_cache_entries": len(pss.get("_pac_cache", {})),
-        "pnoise_cache_entries": len(pss.get("_pnoise_cache", {})),
-        "pnoise_adjoint_cache_entries": len(pss.get("_pnoise_adjoint_cache", {})),
+        "orbit_record_cache_entries": len(pss.get("_discrete_record_cache", {})),
+        "orbit_operator_cache_entries": len(pss.get("_discrete_operator_cache", {})),
+        "pnoise_source_cache_entries": len(pss.get("_pnoise_cache", {})),
     }
 
 
@@ -118,13 +110,7 @@ def run_pac(pss):
         **PAC_KWARGS,
     )
     after = _cache_counts(pss)
-    cache_hit = bool(
-        pac.get("pac_state_cache_hit", False) or
-        int(pac.get("pac_input_cache_hits", 0)) > 0 or
-        before["pac_td_cache_entries"] > 0 or
-        before["pac_hb_cache_entries"] > 0 or
-        before["pac_fd_cache_entries"] > 0
-    )
+    cache_hit = before["orbit_operator_cache_entries"] > 0
     pac["_bench_cache_hit"] = cache_hit
     pac["_bench_cache_before"] = before
     pac["_bench_cache_after"] = after
@@ -140,10 +126,7 @@ def run_pnoise(pss, pac):
     after = _cache_counts(pss)
     cache_hit = bool(
         pn.get("pnoise_linearization_cache_hit", False) or
-        pn.get("pnoise_hb_cache_hit", False) or
-        int(pn.get("pnoise_adjoint_cache_hits", 0)) > 0 or
-        before["pnoise_cache_entries"] > 0 or
-        before["pnoise_adjoint_cache_entries"] > 0
+        before["pnoise_source_cache_entries"] > 0
     )
     pn["_bench_cache_hit"] = cache_hit
     pn["_bench_cache_before"] = before
@@ -175,43 +158,27 @@ def summarize_pac(pac):
         "pac_cache_hit": bool(pac.get("_bench_cache_hit", False)),
         "pac_cache_before": pac.get("_bench_cache_before", {}),
         "pac_cache_after": pac.get("_bench_cache_after", {}),
-        "pac_period_runs": int(pac.get("pac_period_runs", 0)),
+        "pac_discrete_steps": int(pac.get("pac_discrete_steps", 0)),
         "pac_state_size": int(pac.get("pac_state_size", 0)),
         "pac_device_internal_states": int(pac.get("pac_device_internal_states", 0)),
-        "pac_td_integration": str(pac.get("pac_td_integration", "")),
-        "pac_td_samples": int(pac.get("pac_td_samples", 0)),
-        "pac_td_boundary_mode": str(pac.get("pac_td_boundary_mode", "")),
-        "pac_td_setup_time_s": float(pac.get("pac_td_setup_time_s", 0.0)),
-        "pac_td_boundary_solve_time_s": float(
-            pac.get("pac_td_boundary_solve_time_s", 0.0)),
+        "pac_discrete_setup_time_s": float(
+            pac.get("pac_discrete_setup_time_s", 0.0)),
         "gain0": float(pac["gains"][0]),
         "bw_Hz": float(pac.get("bw_Hz", np.nan)),
     }
 
 
 def summarize_pnoise(pn):
-    td_used = bool(pn.get("pnoise_time_domain_used", False))
     return {
         "pnoise_method": str(pn.get("method", "")),
-        "pnoise_conversion": str(
-            pn.get("pnoise_conversion", "time_domain" if td_used else "harmonic_balance")),
-        "pnoise_time_domain_used": td_used,
         "pnoise_cache_enabled": bool(pn.get("pnoise_cache_enabled", False)),
         "pnoise_cache_hit": bool(pn.get("_bench_cache_hit", False)),
         "pnoise_cache_before": pn.get("_bench_cache_before", {}),
         "pnoise_cache_after": pn.get("_bench_cache_after", {}),
         "pnoise_linearization_cache_hit": bool(
             pn.get("pnoise_linearization_cache_hit", False)),
-        "pnoise_hb_cache_hit": bool(pn.get("pnoise_hb_cache_hit", False)),
-        "pnoise_adjoint_cache_hits": int(pn.get("pnoise_adjoint_cache_hits", 0)),
-        "pnoise_hb_solver": str(pn.get("pnoise_hb_solver", "")),
-        "pnoise_hb_size": int(pn.get("pnoise_hb_size", 0)),
-        "pnoise_hb_solve_count": int(pn.get("pnoise_hb_solve_count", 0)),
-        "pnoise_hb_dense_fallbacks": int(pn.get("pnoise_hb_dense_fallbacks", 0)),
-        "pnoise_hb_iterative_fallbacks": int(
-            pn.get("pnoise_hb_iterative_fallbacks", 0)),
-        "pnoise_rust_hb_used": bool(pn.get("pnoise_rust_hb_used", False)),
         "pnoise_rust_fold_used": bool(pn.get("pnoise_rust_fold_used", False)),
+        "pnoise_discrete_steps": int(pn.get("pnoise_discrete_steps", 0)),
         "pnoise_state_size": int(pn.get("pnoise_state_size", 0)),
         "pnoise_device_internal_states": int(
             pn.get("pnoise_device_internal_states", 0)),
@@ -219,8 +186,7 @@ def summarize_pnoise(pn):
         "out_uV_band": float(pn.get("out_uV_band", np.nan)),
         "pnoise_linearization_time_s": float(
             pn.get("pnoise_linearization_time_s", 0.0)),
-        "pnoise_hb_assembly_time_s": float(pn.get("pnoise_hb_assembly_time_s", 0.0)),
-        "pnoise_hb_solve_time_s": float(pn.get("pnoise_hb_solve_time_s", 0.0)),
+        "pnoise_adjoint_time_s": float(pn.get("pnoise_adjoint_time_s", 0.0)),
         "pnoise_fold_time_s": float(pn.get("pnoise_fold_time_s", 0.0)),
     }
 
