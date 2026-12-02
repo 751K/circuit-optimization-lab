@@ -48,10 +48,10 @@ Repository = "https://github.com/751K/circuit-optimization-lab"
 
 [project.optional-dependencies]
 # Optional feature groups. Each maps to a real lazy import in circuitopt/ (or demo/):
-#   ml       circuitopt/surrogate.py   (GBT surrogate + optimize loop; joblib for persist)
-#   torch    circuitopt/surrogate_torch.py  (differentiable surrogate; heavier)
+#   ml       circuitopt/campaign/surrogate.py   (GBT surrogate + optimize loop; joblib for persist)
+#   torch    circuitopt/campaign/surrogate_torch.py  (differentiable surrogate; heavier)
 #   plot     circuitopt/__main__.py plot subcommand + examples/plot_*.py
-#   parquet  circuitopt/dataset.py     (optional .parquet dataset export)
+#   parquet  circuitopt/campaign/dataset.py     (optional .parquet dataset export)
 #   demo     demo/server.py      (Flask AFE Tuner web app)
 #   serve    circuitopt/service/ (FastAPI local service layer + `circuitopt serve` CLI)
 #   mcp      circuitopt/mcp/     (Model Context Protocol stdio/HTTP server)
@@ -116,15 +116,22 @@ circuit-opt-mcp = "circuitopt.mcp.__main__:main"
 [tool.setuptools]
 # Top-level import name. Renamed from the generic `core` in 0.2.0 — this was the
 # blocker for public PyPI publishing (name collisions in shared environments).
-# ``circuitopt.service`` is listed explicitly: with an explicit ``packages`` list
-# setuptools does NOT auto-discover subpackages, so it must be named here.
+# Every subpackage (``circuitopt.service``, ``circuitopt.analysis``, ...) is listed
+# explicitly: with an explicit ``packages`` list setuptools does NOT auto-discover
+# subpackages, so each one must be named here.
 packages = [
     "circuitopt",
+    "circuitopt.adc",
+    "circuitopt.analysis",
+    "circuitopt.campaign",
+    "circuitopt.circuit",
     "circuitopt.service",
     "circuitopt.mcp",
+    "circuitopt.oracle",
     "circuitopt.spice",
     "circuitopt.pdk",
     "circuitopt.pdk.freepdk45",
+    "circuitopt.pdk.gpdk045",
     "circuitopt.pdk.sky130",
     "circuitopt.pdk.tsmc28",
     "circuitopt.pdk.tsmc65",

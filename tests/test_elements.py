@@ -7,11 +7,11 @@ plus a JSON round-trip that exercises all four analyses, and loader validation.
 import numpy as np
 import pytest
 
-from circuitopt.ac_solver import ac_solve
-from circuitopt.circuit_loader import circuit_from_dict, load_circuit_json
-from circuitopt.noise_solver import _KB, _TEMP, noise_analysis
-from circuitopt.topology import Topology
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.circuit.circuit_loader import circuit_from_dict, load_circuit_json
+from circuitopt.analysis.noise_solver import _KB, _TEMP, noise_analysis
+from circuitopt.circuit.topology import Topology
+from circuitopt.analysis.transient_solver import transient
 
 
 def test_resistor_divider_dc():

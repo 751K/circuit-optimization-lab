@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 
 import circuitopt  # noqa: F401 - register built-in PDKs
-import circuitopt.explore as explore_module
-from circuitopt.ac_solver import ac_solve
-from circuitopt.circuit_loader import circuit_from_dict, load_circuit_json
-from circuitopt.explore import explore, parse_explore
+import circuitopt.campaign.explore as explore_module
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.circuit.circuit_loader import circuit_from_dict, load_circuit_json
+from circuitopt.campaign.explore import explore, parse_explore
 from circuitopt.run_contract import (
     ModelBindingError,
     SignoffConfigurationError,
@@ -17,7 +17,7 @@ from circuitopt.run_contract import (
     evaluate_signoff,
     summarize_design_metrics,
 )
-from circuitopt.topology import Topology
+from circuitopt.circuit.topology import Topology
 
 
 def _one_mos(models=None):
@@ -318,7 +318,7 @@ def test_transient_saturation_recomputes_regions_at_declared_checkpoints(
             }
         }
 
-    monkeypatch.setattr("circuitopt.dc_measurements.operating_regions", regions)
+    monkeypatch.setattr("circuitopt.analysis.dc_measurements.operating_regions", regions)
     topology = SimpleNamespace(
         vsource_index={},
         ac_drives={},

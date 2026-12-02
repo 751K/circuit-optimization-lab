@@ -404,8 +404,8 @@ def _model_available():
 @pytest.mark.skipif(not _model_available(), reason="TSMC28 model deck not configured")
 @pytest.mark.parametrize("adaptive", [False, True])
 def test_native_inverter_charge_transient_without_ngspice(monkeypatch, adaptive):
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.transient_solver import transient
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.transient_solver import transient
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/an/executable")
     spec = circuit_from_dict({
@@ -461,10 +461,10 @@ def test_native_inverter_charge_transient_without_ngspice(monkeypatch, adaptive)
 _CLEAR_AB_SCRIPT = """
 import hashlib, json, sys
 import numpy as np
-from circuitopt.circuit_loader import circuit_from_dict
-from circuitopt.transient_solver import transient
-from circuitopt.ac_solver import ac_solve
-from circuitopt.noise_solver import noise_analysis
+from circuitopt.circuit.circuit_loader import circuit_from_dict
+from circuitopt.analysis.transient_solver import transient
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.noise_solver import noise_analysis
 
 spec = circuit_from_dict(json.loads(sys.argv[1]))
 digest = hashlib.sha256()

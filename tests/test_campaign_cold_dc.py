@@ -46,11 +46,11 @@ if current_engine() != "rust":
     pytest.skip("cold-DC behaviour gate requires the rust device engine",
                 allow_module_level=True)
 
-from circuitopt._rust_campaign import AfeOtftCampaign, SiliconCampaign
-from circuitopt.ac_solver import ac_solve
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.compiled_topology import CompiledTopology
-from circuitopt.topology import AFE_TOPO
+from circuitopt.campaign._rust_campaign import AfeOtftCampaign, SiliconCampaign
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.circuit.compiled_topology import CompiledTopology
+from circuitopt.circuit.topology import AFE_TOPO
 
 # ── AFE locked design (examples/afe_explore.json) ────────────────────────────
 _AFE_SIZES = {

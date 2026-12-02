@@ -119,7 +119,7 @@ def measurement(case_result, name):
 
 # ── run: scoreboard ─────────────────────────────────────────────────────────────
 def cmd_run(args, generator, manifest_path, applied):
-    from circuitopt.signoff_campaign import run_signoff_campaign
+    from circuitopt.campaign.signoff_campaign import run_signoff_campaign
 
     staging, staged = staged_manifest(generator, manifest_path)
     try:
@@ -176,7 +176,7 @@ def cmd_run(args, generator, manifest_path, applied):
 
 # ── map: distribution + root-cause grouping + trim ──────────────────────────────
 def cmd_map(args, generator, manifest_path, applied):
-    from circuitopt.signoff_campaign import run_signoff_campaign
+    from circuitopt.campaign.signoff_campaign import run_signoff_campaign
 
     staging, staged = staged_manifest(generator, manifest_path)
     try:
@@ -246,10 +246,10 @@ def cmd_map(args, generator, manifest_path, applied):
 # ── trace: single-point trajectory anatomy ──────────────────────────────────────
 def cmd_trace(args, generator, manifest_path, applied):
     import numpy as np
-    from circuitopt.analysis_dispatch import run_analysis_suite
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     from circuitopt.compact_models.bsim4 import isolated_native_device_cache
-    from circuitopt.signoff_campaign import (
+    from circuitopt.campaign.signoff_campaign import (
         _load_case_bases, load_campaign_json, prepare_case_dict,
     )
 

@@ -24,7 +24,7 @@ _CFG = os.path.join(_ROOT, "examples", "freepdk45_5t_ota.json")
 
 
 def _spec(*, driven=False, analyses=False):
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     with open(_CFG, encoding="utf-8") as fh:
         cfg = json.load(fh)
     if driven:
@@ -40,7 +40,7 @@ def _spec(*, driven=False, analyses=False):
 
 @pytest.mark.ngspice_oracle
 def test_render_contains_full_bsim4_devices_and_charge_capable_options(tmp_path):
-    from circuitopt.ngspice_transient import render_freepdk45_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_freepdk45_transient_netlist
     spec = _spec(driven=True)
     tgrid = np.linspace(0.0, 10e-9, 11)
     rendered = render_freepdk45_transient_netlist(
@@ -61,7 +61,7 @@ def test_render_contains_full_bsim4_devices_and_charge_capable_options(tmp_path)
 
 @pytest.mark.ngspice_oracle
 def test_render_accepts_explicit_ngspice_oracle_aliases(tmp_path):
-    from circuitopt.ngspice_transient import render_freepdk45_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_freepdk45_transient_netlist
 
     spec = _spec()
     model_types = {
@@ -83,7 +83,7 @@ def test_render_accepts_explicit_ngspice_oracle_aliases(tmp_path):
 
 
 def test_ota_dc_hold_routes_to_native_bsim4():
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
     spec = _spec()
     tgrid = np.linspace(0.0, 20e-9, 21)
     result = transient(spec.sizes, spec.bias, tgrid, binding=spec.binding())
@@ -96,7 +96,7 @@ def test_ota_dc_hold_routes_to_native_bsim4():
 
 
 def test_ota_differential_step_and_supply_current():
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
     spec = _spec(driven=True)
     tgrid = np.linspace(0.0, 100e-9, 201)
     vip = np.where(tgrid < 20e-9, 0.55, 0.56)
@@ -113,8 +113,8 @@ def test_ota_differential_step_and_supply_current():
 
 
 def test_nmos_rc_step_has_finite_charge_settling():
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.transient_solver import transient
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.transient_solver import transient
     spec = circuit_from_dict({
         "name": "fp45_nmos_rc",
         "solved": ["OUT"],
@@ -145,7 +145,7 @@ def test_nmos_rc_step_has_finite_charge_settling():
 
 
 def test_json_transient_dispatch_uses_native_bsim4_backend():
-    from circuitopt.analysis_dispatch import run_analysis_suite
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
     spec = _spec(driven=True, analyses=True)
     result = run_analysis_suite(spec, selected=["transient"])["transient"]
     assert result["backend"] == "bsim4_native"
@@ -154,8 +154,8 @@ def test_json_transient_dispatch_uses_native_bsim4_backend():
 
 
 def test_native_backend_supports_all_controlled_sources():
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.transient_solver import transient
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.transient_solver import transient
     spec = circuit_from_dict({
         "name": "fp45_controlled_sources",
         "solved": ["VIN", "V2", "V3", "V4", "V5", "DUMMY"],
@@ -201,8 +201,8 @@ def test_dc_start_pins_waveform_vsources_at_u0():
     common-mode drift on the floating virtual ground when both CDAC bottom
     plates stepped 0 -> VCM at t0+).  The driven node must sit at u(t0) at
     sample zero and a cap-coupled floating net must see no start-up kick."""
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.transient_solver import transient
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.transient_solver import transient
 
     spec = circuit_from_dict({
         "name": "dc_start_u0",

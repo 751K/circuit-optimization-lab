@@ -99,7 +99,7 @@ def _device_case_arrays(dev, vg_pts, vd_pts, vs) -> dict[str, np.ndarray]:
 
 
 def _freeze_devices(log: list[str]) -> dict[str, np.ndarray]:
-    from circuitopt.device_model import create_device
+    from circuitopt.circuit.device_model import create_device
 
     arrays: dict[str, np.ndarray] = {}
 
@@ -369,7 +369,7 @@ def _canonical(obj):
     """Mask serialization artifacts that legitimately differ between runs.
 
     The CLI serializer currently leaks ``repr()`` of internal objects (e.g.
-    ``pss.topology`` -> ``<circuitopt.topology.Topology object at 0x...>``)
+    ``pss.topology`` -> ``<circuitopt.circuit.topology.Topology object at 0x...>``)
     whose memory addresses change per process. Every numeric field is
     bit-reproducible (measured 2026-07-17); only these repr strings are
     masked so goldens stay a strict bit-exact gate for actual data.

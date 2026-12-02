@@ -289,7 +289,7 @@ def test_real_flavours_and_skewed_corners_order():
 
 
 def _cs_amp(vin=0.5):
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     def bind(model, **kw):
         # Bias points were set for the deck's own geometry (no LOD stress).
@@ -322,7 +322,7 @@ def test_real_cs_amp_matches_ngspice_with_the_same_flat_cards(tmp_path):
     elaborates. Pins the instance geometry, capacitances, and binning, not the
     Spectre expression evaluation (the Idsat-target test covers that)."""
     _real_model_path()
-    from circuitopt.analysis_dispatch import run_analysis_suite
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
     from circuitopt.pdk.gpdk045.library import load_gpdk045_library
     from circuitopt.toolchain import ngspice_binary
 
@@ -362,7 +362,7 @@ def test_real_cs_amp_matches_ngspice_with_the_same_flat_cards(tmp_path):
 
 def test_real_cs_amp_native_transient_runs():
     _real_model_path()
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     spec = _cs_amp(vin="vin")
     t = np.linspace(0.0, 2e-6, 2001)
@@ -533,8 +533,8 @@ def test_real_poly_resistor_and_mim_match_deck_formulas():
 
 def test_real_pdk_passives_through_the_loader():
     _real_model_path()
-    from circuitopt.analysis_dispatch import run_analysis_suite
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     def bind(model, **kw):
         # Bias points were set for the deck's own geometry (no LOD stress).
@@ -578,8 +578,8 @@ def test_real_segmented_resistors_follow_the_virtuoso_pcell():
     in parallel. The 4x100 / 7x100 divider of the Virtuoso schematic sits at
     7/11 of 1.1 V; the 400 / 715 um pair the local design used sat at 0.7053 V."""
     _real_model_path()
-    from circuitopt.analysis_dispatch import run_analysis_suite
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     from circuitopt.pdk.gpdk045.passives import load_gpdk045_passives
 
     def poly(name, a, b, l, **kw):
@@ -637,8 +637,8 @@ def test_real_instance_overrides_win_over_the_virtuoso_layout():
 
 def test_real_instance_overrides_through_the_json_binding():
     _real_model_path()
-    from circuitopt.analysis_dispatch import run_analysis_suite
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     def spec(**kw):
         return circuit_from_dict({

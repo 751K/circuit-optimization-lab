@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import ngspice_binary
+from circuitopt.oracle.ngspice_char import ngspice_binary
 from circuitopt.toolchain import tsmc28_model_dir
 
 
@@ -56,7 +56,7 @@ def test_native_5t_ota_runs_without_ngspice(monkeypatch):
 @needs_model
 def test_native_5t_ota_periodic_noise_uses_terminal_matrix_path():
     from circuitopt import ac_solve, load_circuit_json, noise_analysis
-    from circuitopt.pnoise_solver import pnoise_solve
+    from circuitopt.analysis.pnoise_solver import pnoise_solve
 
     spec = load_circuit_json(CONFIG)
     freqs = np.array([1e3, 1e5, 1e7])
@@ -117,15 +117,15 @@ def test_native_5t_ota_periodic_noise_uses_terminal_matrix_path():
 @needs_oracle
 def test_native_5t_ota_matches_ngspice_ac_and_noise():
     from circuitopt import ac_solve, load_circuit_json, noise_analysis
-    from circuitopt.engine_crosscheck import ensure_oracle_registered
-    from circuitopt.ngspice_ac import ac_ngspice, ac_response, noise_ngspice
+    from circuitopt.oracle.engine_crosscheck import ensure_oracle_registered
+    from circuitopt.oracle.ngspice_ac import ac_ngspice, ac_response, noise_ngspice
 
     spec = load_circuit_json(CONFIG)
     # The oracle deck instantiates the macros with w/l/nf only (the deck's own
     # defaults), so the native side is pinned to the same macro layout.
     for kwargs in spec.device_kwargs.values():
         kwargs["layout"] = "macro"
-    # The tsmc28hpcp_ngspice classes register on import of circuitopt.tsmc28_model
+    # The tsmc28hpcp_ngspice classes register on import of circuitopt.oracle.tsmc28_model
     # and nothing in the import graph pulls it in; renaming the models without
     # this leaves them unregistered and the deck falls through to the FreePDK45
     # renderer.
@@ -166,7 +166,7 @@ def test_native_5t_ota_matches_ngspice_ac_and_noise():
 
 
 def _single_device(polarity, nf, layout=None, instance=None):
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     model = {"pdk": "tsmc28hpcp", "model": polarity, "section": "inherit", "bin": "auto"}
     if layout:
@@ -201,9 +201,9 @@ def _single_device(polarity, nf, layout=None, instance=None):
 def test_ngspice_oracle_dc_matches_native_layout(polarity, nf, layout, instance):
     """The oracle deck carries the same layout/instance parameters as the native
     card (default Virtuoso LDE), so the two engines agree on the DC point."""
-    from circuitopt.ac_solver import ac_solve
-    from circuitopt.engine_crosscheck import ensure_oracle_registered
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.ac_solver import ac_solve
+    from circuitopt.oracle.engine_crosscheck import ensure_oracle_registered
+    from circuitopt.analysis.transient_solver import transient
 
     ensure_oracle_registered("tsmc28hpcp")
     spec = _single_device(polarity, nf, layout, instance)
@@ -234,7 +234,7 @@ def test_macro_parameters_follow_layout():
 
 
 def test_oracle_preamble_redefines_pwr_with_hspice_sign():
-    from circuitopt.tsmc28_model import _HSPICE_PWR, _param_text
+    from circuitopt.oracle.tsmc28_model import _HSPICE_PWR, _param_text
 
     assert _HSPICE_PWR.startswith(".func pwr(x,y)")
     assert _param_text({"sb": 1e-7, "sa": 2e-7}) == " sa=1.9999999999999999e-07 sb=9.9999999999999995e-08"

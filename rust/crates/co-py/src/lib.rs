@@ -53,7 +53,9 @@ use devices::{
 };
 use lti::{LtiProblem, dense_neg_solve, mna_term_values};
 use pdk::PyCompiledPdk;
-use periodic::{periodic_fold_psd, periodic_hb_blocks};
+use periodic::{
+    PyDiscreteOrbitOperator, periodic_fold_psd, periodic_hb_blocks, periodic_shooting_monodromy,
+};
 use spice::{
     ParameterCycleError, SpiceElaborationError, SpiceExpressionError, SpiceScope, SpiceSyntaxError,
     UnknownSymbolError, spice_elaborate, spice_elaborate_instance, spice_eval, spice_logical_lines,
@@ -110,6 +112,8 @@ fn circuitopt_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dense_neg_solve, m)?)?;
     m.add_function(wrap_pyfunction!(periodic_hb_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(periodic_fold_psd, m)?)?;
+    m.add_function(wrap_pyfunction!(periodic_shooting_monodromy, m)?)?;
+    m.add_class::<PyDiscreteOrbitOperator>()?;
     m.add_class::<OtftModel>()?;
     m.add_class::<Bsim4Device>()?;
     m.add_class::<CircuitProblem>()?;

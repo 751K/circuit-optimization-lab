@@ -13,9 +13,9 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from ...adaptive_config import resolve_adaptive_config
-from ...compiled_topology import CompiledTopology, TERM_INPUT, TERM_SOLVED
-from ...device_factory import build_devices
+from ...analysis.adaptive_config import resolve_adaptive_config
+from ...circuit.compiled_topology import CompiledTopology, TERM_INPUT, TERM_SOLVED
+from ...circuit.device_factory import build_devices
 
 
 _STEP_RATIO_RTOL = 1e-12
@@ -420,10 +420,10 @@ def assemble_native_result(
 def _linearization_payload(plan, times, linearization, request, coefficients):
     """``result["linearization"]``: the integrator's own small-signal record.
 
-    ``G``/``C`` and the input couplings are :class:`~circuitopt.ltv_noise.PackedMatrices`
+    ``G``/``C`` and the input couplings are :class:`~circuitopt.analysis.ltv_noise.PackedMatrices`
     (values at the topology's structural nonzeros only).
     """
-    from ...ltv_noise import PackedMatrices
+    from ...analysis.ltv_noise import PackedMatrices
 
     def packed(key):
         values, index, rows, cols = linearization[key]
@@ -632,7 +632,7 @@ def transient_native(
             if not topo.in_voltage_box(topo.node_vals(V0), bias):
                 V0 = None
         if V0 is None:
-            from ...ac_solver import ac_solve
+            from ...analysis.ac_solver import ac_solve
 
             ac = ac_solve(
                 sizes,

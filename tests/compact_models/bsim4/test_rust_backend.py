@@ -82,7 +82,7 @@ _UNAVAILABLE = ("not found", "not configured", "unavailable", "missing", "no suc
 
 
 def _create_or_skip(model_name, **kwargs):
-    from circuitopt.device_model import create_device
+    from circuitopt.circuit.device_model import create_device
 
     try:
         return create_device(model_name, **kwargs)

@@ -47,7 +47,7 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
 - 适合本地优化和方法研究，不是官方 SKY130 模型的逐位替代品。
 - 接受的工艺角：`tt`、`ss`、`ff`、`sf`、`fs`。
 - 仓库已包含示例所需解析卡。新几何或新 corner 没有对应卡时，可在本地安装
-  SKY130/ngspice 后显式调用 `circuitopt.sky130_model.extract_sky130_card()`，
+  SKY130/ngspice 后显式调用 `circuitopt.oracle.sky130_model.extract_sky130_card()`，
   并通过 `SKY130_CARD_DIR` 指向生成目录。
 
 ### FreePDK45
@@ -64,7 +64,7 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
   同一份编译 ABI，供 transient 循环之外的单点 op/AC/noise 求值使用。v2.0.0 起
   `rust` 是唯一引擎，不存在运行时编译步骤，也没有 Python 数值兜底路径。
 - `freepdk45_ngspice.*` 与完整电路 ngspice helper 继续作为独立 oracle 保留，
-  需要这些模型键时再导入 `circuitopt.freepdk45_model`；正常仿真不需要安装
+  需要这些模型键时再导入 `circuitopt.oracle.freepdk45_model`；正常仿真不需要安装
   ngspice。
 - 工艺角：`nom`、`tt`、`ss`、`ff`、`sf`、`fs`。
 - `tt` 等价于 `nom`；`sf` 为 NMOS slow + PMOS fast，`fs` 相反。
@@ -81,7 +81,7 @@ wheel 既不需要 Rust 工具链也不需要 C 编译器。
 - 当前不声称支持完整 iPDK 中的 IO、RF、SRAM、eFuse、可靠性、统计模型、版图提取或
   sign-off 检查。
 - 仅在需要 `tsmc28hpcp_ngspice.*` oracle 模型键时导入
-  `circuitopt.tsmc28_model`。
+  `circuitopt.oracle.tsmc28_model`。
 - 详见 [TSMC28HPC+ 原生适配](tsmc28hpcp_zh.md)。
 
 ### TSMC65N

@@ -36,9 +36,9 @@ from pathlib import Path
 import numpy as np
 
 from . import psf
-from .ac_solver import ac_solve
-from .adaptive_config import resolve_adaptive_config
-from .noise_solver import band_rms, noise_analysis
+from .analysis.ac_solver import ac_solve
+from .analysis.adaptive_config import resolve_adaptive_config
+from .analysis.noise_solver import band_rms, noise_analysis
 
 # Integrated input-referred-noise band (Hz), matching the AFE spec / Cadence ViVA.
 _IRN_BAND = (0.05, 100.0)
@@ -149,7 +149,7 @@ def _run_local_chopper(sizes, bias, nf, corner, metadata, want):
     properly-built gear2 PSS orbit (switch sizing, edge time, output RC filter, settling
     — all from ``metadata``), so the local result reproduces the validated solver call
     rather than the bare-default one. The orbit + PAC are shared across both analyses."""
-    from .chopper import pmos_chopper_pac, pmos_chopper_pnoise, pmos_chopper_pss
+    from .analysis.chopper import pmos_chopper_pac, pmos_chopper_pnoise, pmos_chopper_pss
     c = metadata["circuit"]
     s = metadata.get("solver", {})
     f_chop = float(c.get("f_chop", 225.0))
@@ -191,7 +191,7 @@ def _run_local_chopper(sizes, bias, nf, corner, metadata, want):
 def _sc_lpf_topology(c):
     """Build the SC-LPF Topology from the self-describing ``circuit`` block (so the
     engine stays independent of examples/). vsource clocks make it an n_aug circuit."""
-    from .topology import Topology
+    from .circuit.topology import Topology
     return Topology(
         devices=[tuple(d) for d in c["devices"]],
         vsources=[tuple(v) for v in c["vsources"]],
@@ -259,9 +259,9 @@ def _run_local_sc_lpf(metadata, want):
     """Switched-capacitor LPF PSS/PAC/PNoise (single-ended LPTV). PSS converges on the
     signed-current device model + LM/best-physical shooting; PAC gives the baseband
     transfer (DC gain + -3 dB BW), PNoise the integrated output noise."""
-    from .pac_solver import pac_solve
-    from .pnoise_solver import pnoise_solve
-    from .pss_solver import pss_solve
+    from .analysis.pac_solver import pac_solve
+    from .analysis.pnoise_solver import pnoise_solve
+    from .analysis.pss_solver import pss_solve
     c = metadata["circuit"]
     s = metadata.get("solver", {})
     sizes = _sizes(metadata)

@@ -23,14 +23,14 @@ NPTS = 401
 
 @pytest.fixture(scope="module")
 def spec():
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     with open(_CFG_PATH) as fh:
         return circuit_from_dict(json.load(fh))
 
 
 @pytest.fixture(scope="module")
 def suite(spec):
-    from circuitopt.analysis_dispatch import run_analysis_suite
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
     return run_analysis_suite(spec, selected=["transient", "pss", "pac", "pnoise"])
 
 
@@ -93,7 +93,7 @@ def test_dataset_chopper_labels(tmp_path, suite):
     ranges), so the pss/pac/pnoise labels must reproduce the suite fixture's
     numbers — same solvers, same validated ``analyses`` settings, threaded
     through ``build_dataset``'s suite runner."""
-    import circuitopt.dataset as ds
+    import circuitopt.campaign.dataset as ds
     with open(_CFG_PATH) as fh:
         cfg = json.load(fh)
     for var in cfg["explore"]["variables"].values():
@@ -122,10 +122,10 @@ def test_frozen_clock_lti_oracles(spec):
     stationary AC / noise analyses — validates the silicon linearization, HB
     conversion, adjoint, and noise fold end to end."""
     import copy
-    from circuitopt.analysis_dispatch import run_analysis_suite
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.pac_solver import pac_solve
-    from circuitopt.pnoise_solver import pnoise_solve
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.pac_solver import pac_solve
+    from circuitopt.analysis.pnoise_solver import pnoise_solve
     with open(_CFG_PATH) as fh:
         cfg = copy.deepcopy(json.load(fh))
     cfg["periodic"]["inputs"]["clk"] = {"type": "constant", "value": 1.8}

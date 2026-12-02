@@ -22,15 +22,15 @@ sys.path.insert(0, str(ROOT / "experiments"))
 
 import freepdk45_mdac_ngspice_oracle_campaign as campaign  # noqa: E402
 import tsmc28_mdac_ota_gen as _G_raw  # noqa: E402
-import circuitopt.tsmc28_model  # noqa: E402,F401  registers tsmc28hpcp_ngspice
-from circuitopt.circuit_loader import circuit_from_dict  # noqa: E402
-from circuitopt.ngspice_ac import (  # noqa: E402
+import circuitopt.oracle.tsmc28_model  # noqa: E402,F401  registers tsmc28hpcp_ngspice
+from circuitopt.circuit.circuit_loader import circuit_from_dict  # noqa: E402
+from circuitopt.oracle.ngspice_ac import (  # noqa: E402
     ac_ngspice as _ac_ngspice,
     loop_gain_ngspice as _loop_gain_ngspice,
     noise_ngspice as _noise_ngspice,
     op_ngspice as _op_ngspice,
 )
-from circuitopt.ngspice_transient import (  # noqa: E402
+from circuitopt.oracle.ngspice_transient import (  # noqa: E402
     transient_ngspice as _transient_ngspice,
     transient_ngspice_chain as _transient_ngspice_chain,
 )
@@ -118,7 +118,7 @@ campaign.ac_ngspice = _with_timeout(_ac_ngspice, 900.0)
 # single-injection one.  Applies to the DM and both CMFB loops, which all route
 # through campaign.loop_gain_ngspice.
 try:
-    from circuitopt.ngspice_ac import loop_gain_tian_ngspice as _loop_gain_impl
+    from circuitopt.oracle.ngspice_ac import loop_gain_tian_ngspice as _loop_gain_impl
 except ImportError:
     _loop_gain_impl = _loop_gain_ngspice
 campaign.loop_gain_ngspice = _with_timeout(_loop_gain_impl, 900.0)

@@ -6,9 +6,9 @@ Usage:
 """
 import numpy as np
 import matplotlib.pyplot as plt
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.device_model import create_device
-from circuitopt.compiled_topology import CompiledTopology
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.circuit.device_model import create_device
+from circuitopt.circuit.compiled_topology import CompiledTopology
 from scipy.optimize import fsolve
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from circuitopt.signoff_campaign import (
+from circuitopt.campaign.signoff_campaign import (
     CampaignConfigurationError,
     _scale_passives,
     format_margin_table,

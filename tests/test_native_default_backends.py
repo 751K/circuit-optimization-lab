@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from circuitopt.device_model import get_model_class
+from circuitopt.circuit.device_model import get_model_class
 from circuitopt.pdk.sky130 import sky130_card_path
 
 
@@ -82,8 +82,8 @@ def test_unregistered_model_class_is_not_reported_as_a_mixed_pdk_deck():
     """
     import pytest
 
-    from circuitopt.engine_crosscheck import ensure_oracle_registered
-    from circuitopt.ngspice_render import resolve_freepdk45_cards
+    from circuitopt.oracle.engine_crosscheck import ensure_oracle_registered
+    from circuitopt.oracle.ngspice_render import resolve_freepdk45_cards
 
     # Unregistered: no class exists under this name.
     with pytest.raises(NotImplementedError, match="unregistered ngspice model classes"):
@@ -97,7 +97,7 @@ def test_unregistered_model_class_is_not_reported_as_a_mixed_pdk_deck():
             {"MN": "at4000tg.pmos"}, {"MN": {"corner": "tt"}}, {"MN"})
 
     # And the one sanctioned entry point really does register them, so callers
-    # need not hand-roll a bare `import circuitopt.tsmc28_model`.
+    # need not hand-roll a bare `import circuitopt.oracle.tsmc28_model`.
     ensure_oracle_registered("tsmc28hpcp")
     assert get_model_class("tsmc28hpcp_ngspice.nmos") is not None
 
@@ -113,8 +113,17 @@ def test_ngspice_experiments_are_explicit_oracles_or_comparisons():
     violations = []
     for path in sorted((ROOT / "experiments").glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if "circuitopt.ngspice_" not in source:
+        # The ngspice oracle lives in circuitopt.oracle (the old flat path is
+        # a deprecation shim); match either spelling.
+        if "circuitopt.oracle.ngspice_" not in source and "circuitopt.ngspice_" not in source:
             continue
         if not any(token in path.stem for token in ("oracle", "compare")):
             violations.append(path.name)
     assert not violations, "implicit ngspice experiments: " + ", ".join(violations)
+
+
+def test_ngspice_oracle_guard_still_sees_the_oracle_experiments():
+    # Guard against the check above passing vacuously after a module move.
+    hits = [path.name for path in (ROOT / "experiments").glob("*.py")
+            if "circuitopt.oracle.ngspice_" in path.read_text(encoding="utf-8")]
+    assert hits

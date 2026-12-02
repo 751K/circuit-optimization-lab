@@ -11,7 +11,7 @@ from dataclasses import astuple
 import numpy as np
 import pytest
 
-from circuitopt.pmos_tft_model import PMOS_TFT
+from circuitopt.circuit.pmos_tft_model import PMOS_TFT
 
 try:
     import circuitopt_core

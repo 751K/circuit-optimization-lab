@@ -128,8 +128,8 @@ def _find(*cands):
 
 
 def _local():
-    from circuitopt.ac_solver import get_ss_params
-    from circuitopt.device_model import create_device
+    from circuitopt.analysis.ac_solver import get_ss_params
+    from circuitopt.circuit.device_model import create_device
     inst = create_device("pmos_tft", W=SW_W, L=SW_L, NF=SW_NF)
     return get_ss_params, inst
 

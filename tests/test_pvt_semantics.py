@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import ngspice_binary
+from circuitopt.oracle.ngspice_char import ngspice_binary
 from circuitopt.toolchain import pdk_root
 
 
@@ -29,7 +29,7 @@ pytestmark = [
 def test_grid_corner_names_are_case_insensitive_or_rejected():
     """'SF' must behave as 'sf' (or raise) — silently falling back to nom would
     poison a 45-point campaign with wrong-corner data."""
-    from circuitopt.device_model import create_device
+    from circuitopt.circuit.device_model import create_device
     lo = create_device("freepdk45.nmos", W=1.0, L=0.05, corner="sf").get_Idc(0.0, 0.6, 0.6)
     nom = create_device("freepdk45.nmos", W=1.0, L=0.05, corner="nom").get_Idc(0.0, 0.6, 0.6)
     assert lo != nom                        # sanity: sf really differs from nom
@@ -43,16 +43,16 @@ def test_grid_corner_names_are_case_insensitive_or_rejected():
 def test_grid_unknown_corner_rejected_not_nommed():
     """A typo like 'sx' must raise on the FreePDK45 grid path, matching the
     ngspice renderer's hard error — not silently produce nominal data."""
-    from circuitopt.device_model import create_device
+    from circuitopt.circuit.device_model import create_device
     with pytest.raises(ValueError):
         create_device("freepdk45.nmos", W=1.0, L=0.05, corner="sx")
 
 
 def test_tt_alias_deck_matches_nom():
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import _sar_config, sar_input_waveforms, sar_time_grid
-    from circuitopt.device_factory import resolve_binding
-    from circuitopt.ngspice_transient import render_freepdk45_transient_netlist
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import _sar_config, sar_input_waveforms, sar_time_grid
+    from circuitopt.circuit.device_factory import resolve_binding
+    from circuitopt.oracle.ngspice_transient import render_freepdk45_transient_netlist
     spec = load_circuit_json(ROOT / "examples" / "freepdk45_sar3.json")
     cfg = _sar_config(spec)
     tgrid = sar_time_grid(spec, cfg)
@@ -67,7 +67,7 @@ def test_tt_alias_deck_matches_nom():
 
 # ── op_ngspice: PMOS polarity + margin knob ───────────────────────────────────
 def _pmos_op_spec():
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     return circuit_from_dict({
         "name": "pmos_regions", "solved": ["D", "DT"],
         "rails": {"VDD": "VDD", "GND": 0.0, "VG": "VG", "VDHIGH": "VDHIGH"},
@@ -85,7 +85,7 @@ def _pmos_op_spec():
 
 def test_op_ngspice_pmos_polarity():
     """PMOS vds/vdsat are negative — sign handling must not flip the verdict."""
-    from circuitopt.ngspice_ac import op_ngspice
+    from circuitopt.oracle.ngspice_ac import op_ngspice
     spec = _pmos_op_spec()
     op = op_ngspice(spec.sizes, spec.bias, topo=spec.topology,
                     model_types=spec.model_types, device_kwargs=spec.device_kwargs)
@@ -97,7 +97,7 @@ def test_op_ngspice_pmos_polarity():
 def test_op_ngspice_margin_flips_marginal_device():
     """margin is the saturation guard band: a saturated device must fail
     region_ok once margin exceeds its |vds|-|vdsat| headroom."""
-    from circuitopt.ngspice_ac import op_ngspice
+    from circuitopt.oracle.ngspice_ac import op_ngspice
     spec = _pmos_op_spec()
     base = op_ngspice(spec.sizes, spec.bias, topo=spec.topology,
                       model_types=spec.model_types, device_kwargs=spec.device_kwargs)
@@ -113,8 +113,8 @@ def test_op_ngspice_margin_flips_marginal_device():
 def test_noise_inoise_matches_transfer_referral():
     """Resistive divider (R1=R2): onoise = 4kT(R1||R2), |H|=1/2, so the
     input-referred PSD must be 4x the output PSD."""
-    from circuitopt.topology import Topology
-    from circuitopt.ngspice_ac import noise_ngspice
+    from circuitopt.circuit.topology import Topology
+    from circuitopt.oracle.ngspice_ac import noise_ngspice
     R = 10e3
     topo = Topology(solved=["IN", "OUT"], devices=[], rails={"GND": 0.0}, outputs=("OUT",),
                     vsources=[("VIN", "IN", "GND", 0.0)],
@@ -136,8 +136,8 @@ def test_noise_inoise_matches_transfer_referral():
 def test_loop_gain_two_pole_pm_matches_analytic():
     """Two well-separated poles: PM ~ 45-60 deg region; catches unwrap and
     interpolation errors that a single-pole ~90 deg loop cannot see."""
-    from circuitopt.topology import Topology
-    from circuitopt.ngspice_ac import loop_gain_ngspice
+    from circuitopt.circuit.topology import Topology
+    from circuitopt.oracle.ngspice_ac import loop_gain_ngspice
     gm, R1, C1 = 1e-3, 1e5, 1e-12          # pole1 = 1.59 MHz, A0 = 100
     R2, C2 = 1e3, 1e-12                    # pole2 = 159 MHz (buffered by E-source)
     topo = Topology(solved=["N1", "N1B", "OUT", "CTRLA", "CTRLB"], devices=[],
@@ -165,8 +165,8 @@ def test_loop_gain_two_pole_pm_matches_analytic():
 def test_ac_ngspice_gain_tracks_supply():
     """FD-OTA gain at VDD=0.85 V must differ from 1.0 V (headroom compression);
     guards against the oracle ignoring the bias dict."""
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.ngspice_ac import ac_ngspice, ac_response, peak_gain_db
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.oracle.ngspice_ac import ac_ngspice, ac_response, peak_gain_db
     spec = load_circuit_json(ROOT / "examples" / "freepdk45_fd_ota.json")
     seed = spec.topology.dc_guesses[0]
     b = spec.binding()

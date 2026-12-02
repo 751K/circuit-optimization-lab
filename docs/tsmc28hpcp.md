@@ -155,7 +155,7 @@ flicker exponent instead of assuming every device follows exactly `1/f`.
 
 ngspice remains available only as an independent oracle. Bind every MOS to
 `tsmc28hpcp_ngspice.nmos` / `tsmc28hpcp_ngspice.pmos`, or use the helpers in
-`circuitopt.ngspice_ac`, when an explicit comparison against ngspice is wanted.
+`circuitopt.oracle.ngspice_ac`, when an explicit comparison against ngspice is wanted.
 Set `NGSPICE_BIN` only for that oracle path.
 
 The oracle deck defines `.func pwr(x,y)` as HSPICE does, `sign(x)*|x|^y`.

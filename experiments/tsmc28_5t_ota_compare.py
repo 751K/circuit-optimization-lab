@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from circuitopt import ac_solve, load_circuit_json, noise_analysis, transient  # noqa: E402
-from circuitopt.device_factory import build_devices  # noqa: E402
-from circuitopt.ngspice_ac import (  # noqa: E402
+from circuitopt.circuit.device_factory import build_devices  # noqa: E402
+from circuitopt.oracle.ngspice_ac import (  # noqa: E402
     ac_ngspice,
     ac_response,
     noise_ngspice,
@@ -98,7 +98,7 @@ def compare() -> dict:
         model_types=spec.model_types,
         device_kwargs=spec.device_kwargs,
     )
-    from circuitopt.compiled_topology import CompiledTopology
+    from circuitopt.circuit.compiled_topology import CompiledTopology
 
     plan = CompiledTopology(spec.topology, spec.bias)
     bias_points = plan.bias_points(report["dc_native_v"])

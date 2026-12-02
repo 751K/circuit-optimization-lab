@@ -11,12 +11,12 @@ import time
 
 import numpy as np
 
-from ..._rust_transient import (
+from ...analysis._rust_transient import (
     _optional_index,
     _term_record,
     passive_problem_spec,
 )
-from ...compiled_topology import TERM_RAIL
+from ...circuit.compiled_topology import TERM_RAIL
 from .native import Bsim4NativeError
 
 

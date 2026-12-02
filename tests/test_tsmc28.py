@@ -7,10 +7,10 @@ import pytest
 
 
 def _inverter_spec(*, oracle=False):
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     if oracle:
-        import circuitopt.tsmc28_model  # noqa: F401 - registers oracle adapter
+        import circuitopt.oracle.tsmc28_model  # noqa: F401 - registers oracle adapter
     prefix = "tsmc28hpcp_ngspice" if oracle else "tsmc28hpcp"
     # The oracle render tests run against a one-line fake deck, which cannot
     # elaborate the Virtuoso layout values; "macro" layout needs no deck.
@@ -69,7 +69,7 @@ def test_model_root_resolution_handles_outer_delivery(tmp_path, monkeypatch):
 @pytest.mark.ngspice_oracle
 def test_adapter_renders_library_closure_and_macro_instances(tmp_path, monkeypatch):
     _fake_model_dir(tmp_path, monkeypatch)
-    from circuitopt.ngspice_transient import render_ngspice_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_ngspice_transient_netlist
 
     spec = _inverter_spec(oracle=True)
     rendered = render_ngspice_transient_netlist(
@@ -101,8 +101,8 @@ def test_device_multiplicity_renders_m_parameter(tmp_path, monkeypatch):
     Topology.device_mult -> render_devices), and M=1/absent must stay
     byte-identical to a deck that never heard of multiplicity."""
     _fake_model_dir(tmp_path, monkeypatch)
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.ngspice_transient import render_ngspice_transient_netlist
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.oracle.ngspice_transient import render_ngspice_transient_netlist
 
     def render(with_m):
         raw = {
@@ -140,7 +140,7 @@ def test_device_multiplicity_renders_m_parameter(tmp_path, monkeypatch):
 @pytest.mark.ngspice_oracle
 def test_transient_rejects_unknown_operating_point_device(tmp_path, monkeypatch):
     _fake_model_dir(tmp_path, monkeypatch)
-    from circuitopt.ngspice_transient import render_ngspice_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_ngspice_transient_netlist
 
     spec = _inverter_spec(oracle=True)
     with pytest.raises(ValueError, match="op_devices references unknown devices: MISSING"):
@@ -155,7 +155,7 @@ def test_transient_rejects_unknown_operating_point_device(tmp_path, monkeypatch)
 @pytest.mark.ngspice_oracle
 def test_transient_uic_renders_initial_conditions(tmp_path, monkeypatch):
     _fake_model_dir(tmp_path, monkeypatch)
-    from circuitopt.ngspice_transient import render_ngspice_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_ngspice_transient_netlist
 
     spec = _inverter_spec(oracle=True)
     rendered = render_ngspice_transient_netlist(
@@ -172,7 +172,7 @@ def test_transient_uic_renders_initial_conditions(tmp_path, monkeypatch):
 @pytest.mark.ngspice_oracle
 def test_adapter_rejects_mixed_process_deck(tmp_path, monkeypatch):
     _fake_model_dir(tmp_path, monkeypatch)
-    from circuitopt.ngspice_transient import render_ngspice_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_ngspice_transient_netlist
 
     spec = _inverter_spec(oracle=True)
     models = dict(spec.model_types)
@@ -186,7 +186,7 @@ def test_adapter_rejects_mixed_process_deck(tmp_path, monkeypatch):
 
 @pytest.mark.ngspice_oracle
 def test_tsmc_capacitance_signs_are_normalized():
-    from circuitopt.tsmc28_model import TSMC28HPCP_ADAPTER
+    from circuitopt.oracle.tsmc28_model import TSMC28HPCP_ADAPTER
 
     raw = np.array([-2e-16, 3e-17])
     np.testing.assert_array_equal(
@@ -201,7 +201,7 @@ def test_real_tsmc28_inverter_transient_when_pdk_is_configured(monkeypatch):
     if not os.path.isfile(model):
         pytest.skip("set TSMC28_MODEL_DIR for licensed-PDK integration")
 
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/an/executable")
     spec = _inverter_spec()

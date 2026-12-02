@@ -187,6 +187,38 @@ release checklist.
 
 ### Changed / 变更
 
+- **Discrete PAC/PNoise and the PSS monodromy run in the Rust core / 离散 PAC/PNoise 与 PSS monodromy 移入 Rust core**
+
+  **English:** The default (`discrete=True`) periodic small-signal operator now
+  lives in `co_core::periodic_orbit` (bound as
+  `circuitopt_core.DiscreteOrbitOperator` and
+  `circuitopt_core.periodic_shooting_monodromy`): per-step factorisation
+  through the engine's own condensed `mna::DenseSystem` (private groups found
+  from the record's pattern, per-column componentwise backward-error check,
+  equilibrated full-LU fallback), parallel across steps; the charge-row
+  recurrences, monodromy, per-frequency boundary solve (frequencies in
+  parallel), the transposed PNoise adjoint and the per-step source harmonics.
+  `analysis/periodic_discrete.py` (552 -> 236 lines) and the analytic shooting
+  Jacobian in `analysis/pss_solver.py` are orchestration only. Results agree
+  with the previous numpy implementation to <=5.5e-10 on PAC gains and <=4e-9 on
+  PNoise PSDs (the numpy path itself moves by up to 1.9e-8 between its condensed
+  and full-LU solves); calibration is unchanged at displayed precision. Chopper
+  bench: PAC 500 -> 180 ms cold, 29.5 -> 3.0 ms warm; PNoise 88 -> 11 ms cold,
+  43 -> 7.4 ms warm; shooting monodromy 211 -> 42 ms; `calibration --all`
+  4.95 -> 3.5 s.
+
+  **中文：** 默认（`discrete=True`）的周期小信号算子移入 `co_core::periodic_orbit`
+  （绑定为 `circuitopt_core.DiscreteOrbitOperator` 和
+  `circuitopt_core.periodic_shooting_monodromy`）：逐步分解走引擎自己的凝聚
+  `mna::DenseSystem`（私有分组由记录的模式求出，逐列分量后向误差校验，平衡后完整 LU
+  回退），各步并行；带电荷行递推、monodromy、逐频点边界求解（各频点并行）、PNoise
+  转置伴随和逐步噪声源谐波都在 Rust 里。`analysis/periodic_discrete.py`（552 -> 236 行）
+  和 `analysis/pss_solver.py` 的解析 shooting Jacobian 只做编排。结果与原 numpy 实现的
+  差异：PAC 增益 <=5.5e-10，PNoise PSD <=4e-9（numpy 路径自身在凝聚与完整 LU 之间就相差
+  1.9e-8）；calibration 在显示精度下不变。斩波器 bench：PAC 冷 500 -> 180 ms、热
+  29.5 -> 3.0 ms；PNoise 冷 88 -> 11 ms、热 43 -> 7.4 ms；shooting monodromy 211 -> 42 ms；
+  `calibration --all` 4.95 -> 3.5 s。
+
 - **TSMC28HPC+ instances default to the Virtuoso geometry / TSMC28HPC+ 实例默认采用 Virtuoso 几何**
 
   **English:** TSMC28 devices now default to `layout="virtuoso"`: the
@@ -206,7 +238,79 @@ release checklist.
   `layout="macro"` 恢复原来的器件卡；`instance` 可透传网表参数。Rust 建卡和 campaign 接受同样的
   `layout`/覆盖参数，并在每个候选尺寸上重新生成。`nrd`/`nrs` 仍沿用 macro 默认值（窄单 finger 管影响 ≤ 1.2 %）。
 
+- **ngspice reference layer moved to `circuitopt.oracle` / ngspice 参考层迁入 `circuitopt.oracle`**
+
+  **English:** The ngspice reference and cross-check modules (`ngspice_char`,
+  `ngspice_device`, `ngspice_process`, `ngspice_render`, `ngspice_ac`,
+  `ngspice_transient`, `freepdk45_model`, `tsmc28_model`, `sky130_model`,
+  `engine_crosscheck`) now live in `circuitopt.oracle`, apart from the production
+  analysis path. The old `circuitopt.<name>` imports still work for one version
+  and emit a `DeprecationWarning`. The characterization cache under
+  `data/pdk/<namespace>/` is unchanged and stays valid. The service no longer
+  imports the FreePDK45 oracle for its corner list, so `/capabilities` lists
+  `freepdk45_ngspice.*` only once an oracle module has been imported.
+
+  **中文：** ngspice 参考与交叉比对模块（`ngspice_char`、`ngspice_device`、`ngspice_process`、
+  `ngspice_render`、`ngspice_ac`、`ngspice_transient`、`freepdk45_model`、`tsmc28_model`、
+  `sky130_model`、`engine_crosscheck`）迁入 `circuitopt.oracle`，与生产分析路径分离。旧的
+  `circuitopt.<name>` 导入在一个版本内仍可用，并发出 `DeprecationWarning`。`data/pdk/<namespace>/`
+  下的表征缓存不变、继续有效。服务层不再为取 corner 列表而导入 FreePDK45 oracle，因此
+  `/capabilities` 只有在 oracle 模块被导入后才列出 `freepdk45_ngspice.*`。
+
+- **Flat modules grouped into subpackages / 平铺模块按子包归组**
+
+  **English:** The flat `circuitopt/*.py` modules now live in four subpackages:
+  `circuitopt.analysis` (DC/AC/noise/transient/PSS/PAC/PNoise solvers, chopper,
+  pole-zero, startup, analysis dispatch), `circuitopt.circuit` (topology, circuit
+  loader, device model/registry, device factory/batch, the AT4000TG OTFT model,
+  passive BOM), `circuitopt.campaign` (corners, signoff, explore/search,
+  dataset/surrogate/optimize) and `circuitopt.adc` (ADC metrics, now
+  `circuitopt.adc.metrics`, plus the SAR modules). `circuitopt.adc` still exposes
+  the same metric functions. Infrastructure (`run_contract`, `diagnostics`,
+  `toolchain`, `_engine`, `_parallel`) and the Cadence calibration layer
+  (`calibration`, `psf`, `cadence_netlist`) stay top-level, so
+  `python -m circuitopt.calibration` is unchanged. The public `circuitopt` API is
+  unchanged. Old imports such as `circuitopt.ac_solver` still work for one version
+  and emit a `DeprecationWarning`, and old `python -m circuitopt.surrogate` style
+  entry points still run. `registered_models()` now reports
+  `circuitopt.circuit.pmos_tft_model.PMOS_TFT` for the OTFT model.
+
+  **中文：** 平铺的 `circuitopt/*.py` 模块迁入四个子包：`circuitopt.analysis`（DC/AC/噪声/
+  瞬态/PSS/PAC/PNoise 求解器、chopper、零极点、上电检查、分析 dispatch）、`circuitopt.circuit`
+  （拓扑、电路加载器、器件模型/注册表、器件工厂/批量求值、AT4000TG OTFT 模型、无源 BOM）、
+  `circuitopt.campaign`（工艺角、signoff、explore/search、dataset/surrogate/optimize）和
+  `circuitopt.adc`（ADC 指标，现为 `circuitopt.adc.metrics`，以及 SAR 模块）。`circuitopt.adc`
+  仍提供同样的指标函数。基础设施（`run_contract`、`diagnostics`、`toolchain`、`_engine`、
+  `_parallel`）和 Cadence 校准层（`calibration`、`psf`、`cadence_netlist`）留在顶层，
+  `python -m circuitopt.calibration` 不变。`circuitopt` 公共 API 不变。`circuitopt.ac_solver`
+  等旧导入在一个版本内仍可用，并发出 `DeprecationWarning`；`python -m circuitopt.surrogate`
+  这类旧入口仍可运行。`registered_models()` 对 OTFT 模型现报告
+  `circuitopt.circuit.pmos_tft_model.PMOS_TFT`。
+
 ### Fixed / 修复
+
+- **Retained dense LU applied row interchanges out of order / 保留的稠密 LU 行交换顺序错误**
+
+  **English:** `mna::solve_dense_lu_neg_rhs_in_place` interleaved each row
+  interchange with the elimination of its column, but the factorisation swaps
+  whole rows (multipliers included), so any pivot after the first column paired
+  a row's right-hand side with another row's multipliers. It served a private
+  block's coupling columns, the condensed outer system and the adaptive LTE
+  estimate. The condensed solves' backward-error check caught the wrong answers
+  and fell back to the full LU (correct, but without the condensation); the
+  adaptive step's LTE estimate on the full-LU path had no such check and could
+  be wrong whenever a later column pivoted. It now applies every interchange
+  first (LAPACK `getrs`). The
+  `afe_explore` ac-noise golden moves by <=8.5e-12 relative (device PSDs at the
+  1e-31 roundoff floor excepted).
+
+  **中文：** `mna::solve_dense_lu_neg_rhs_in_place` 把每次行交换和该列的消元交错进行，
+  但分解交换的是整行（连同乘子），所以第一列之后的任何选主元都会把某行的右端项与另一行的
+  乘子配在一起。它服务于私有块的耦合列、凝聚后的外部系统和自适应 LTE 估计。凝聚求解的
+  后向误差校验拦下了错误结果并回退到完整 LU（结果正确，但失去了凝聚）；完整 LU 路径上的
+  自适应步 LTE 估计没有这种校验，只要后续列选了主元就可能出错。现在先施加全部行交换
+  （LAPACK `getrs`）。`afe_explore` ac-noise golden 相对变化 <=8.5e-12（处于 1e-31
+  舍入底的器件 PSD 除外）。
 
 - **BSIM4 bypass zeroed a fresh handle / BSIM4 bypass 在新建 handle 上返回零值**
 

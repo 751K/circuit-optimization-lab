@@ -23,8 +23,8 @@ import time
 
 import numpy as np
 
-from circuitopt.chopper import pmos_chopper_pac, pmos_chopper_pnoise, pmos_chopper_pss
-from circuitopt.circuit_loader import load_circuit_json
+from circuitopt.analysis.chopper import pmos_chopper_pac, pmos_chopper_pnoise, pmos_chopper_pss
+from circuitopt.circuit.circuit_loader import load_circuit_json
 
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import fit_drain_noise
+from circuitopt.oracle.ngspice_char import fit_drain_noise
 
 
 def _spectrum(A, B, ef):
@@ -33,8 +33,8 @@ def test_terminal_noise_matches_two_number_psd_on_cached_grid():
     """Cached FreePDK45 grids (incl. the old 1/f-fit ones) load with ef=1, and
     the terminal-noise view the solvers use is drain-source noise of that PSD.
     The grids are local ngspice caches (not in git), so this skips without them."""
-    from circuitopt.engine_crosscheck import ensure_oracle_registered
-    from circuitopt.device_model import create_device
+    from circuitopt.oracle.engine_crosscheck import ensure_oracle_registered
+    from circuitopt.circuit.device_model import create_device
 
     ensure_oracle_registered("freepdk45")
     try:

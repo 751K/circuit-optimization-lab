@@ -77,7 +77,7 @@ def _draw_bode(freqs, H, title, color, path):
 # ── plain AC: AFE amplifier frequency response ────────────────────────────────
 def plot_ac(case: str = "amp_design3_typical", fmin: float = 1e-2, fmax: float = 1e4,
             npts: int = 241, out_dir: Path | str = RESULTS) -> Path:
-    from circuitopt.ac_solver import ac_solve
+    from circuitopt.analysis.ac_solver import ac_solve
     from circuitopt.calibration import _sizes, load_reference
 
     md = load_reference(RESULTS.parent / "calibration" / case)["metadata"]
@@ -100,7 +100,7 @@ def plot_pac(case: str = "chopper_design3_typical", f_chop: float | None = None,
              fmin: float = 1e-1, fmax: float = 2000.0, npts: int = 61,
              out_dir: Path | str = RESULTS) -> Path:
     from circuitopt.calibration import _sizes, load_reference, resolve_adaptive_config
-    from circuitopt.chopper import pmos_chopper_pac, pmos_chopper_pss
+    from circuitopt.analysis.chopper import pmos_chopper_pac, pmos_chopper_pss
 
     md = load_reference(RESULTS.parent / "calibration" / case)["metadata"]
     c = md["circuit"]; s = md.get("solver", {})

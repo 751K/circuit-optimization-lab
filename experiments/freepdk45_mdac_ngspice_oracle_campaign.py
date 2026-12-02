@@ -65,8 +65,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
 
 import mdac_ota_gen as G  # noqa: E402
-from circuitopt.circuit_loader import circuit_from_dict  # noqa: E402
-from circuitopt.ngspice_ac import (  # noqa: E402
+from circuitopt.circuit.circuit_loader import circuit_from_dict  # noqa: E402
+from circuitopt.oracle.ngspice_ac import (  # noqa: E402
     _network_deck,
     _resolve_source_name,
     _run_ngspice_capture,
@@ -78,9 +78,9 @@ from circuitopt.ngspice_ac import (  # noqa: E402
     phase_margin,
     unity_gain_freq,
 )
-from circuitopt.ngspice_char import ngspice_chain_enabled  # noqa: E402
-from circuitopt.ngspice_render import _element  # noqa: E402
-from circuitopt.ngspice_transient import (  # noqa: E402
+from circuitopt.oracle.ngspice_char import ngspice_chain_enabled  # noqa: E402
+from circuitopt.oracle.ngspice_render import _element  # noqa: E402
+from circuitopt.oracle.ngspice_transient import (  # noqa: E402
     transient_ngspice,
     transient_ngspice_chain,
 )
@@ -234,15 +234,15 @@ def _ac_power_static_merged(spec, dk, corner, seed, *, acmag, fstart, fstop, poi
     does not perturb the operating point) and the control block chains ``op``
     (power + static-saturation ``print``\\ s, exactly as :func:`_supply_current`
     emits them) with the ``ac dec`` sweep + ``wrdata`` exactly as
-    :func:`~circuitopt.ngspice_ac.ac_ngspice` emits them.  stdout carries the op
+    :func:`~circuitopt.oracle.ngspice_ac.ac_ngspice` emits them.  stdout carries the op
     prints; the wrdata file carries the sweep.  On a foundry process this halves
     the macro-expansion cost of the point's build_ac work.
 
     Returns ``(ac_result, isupply_A, static_regions)`` where ``ac_result`` has
-    :func:`~circuitopt.ngspice_ac.ac_ngspice`'s exact shape and ``isupply_A`` /
+    :func:`~circuitopt.oracle.ngspice_ac.ac_ngspice`'s exact shape and ``isupply_A`` /
     ``static_regions`` follow :func:`_supply_current` (``static_regions`` is
     ``None`` off the adapter path, and the caller falls back to
-    :func:`~circuitopt.ngspice_ac.op_ngspice`)."""
+    :func:`~circuitopt.oracle.ngspice_ac.op_ngspice`)."""
     topo = spec.topology
     b = spec.binding()
     acmag = {k: (float(v[0]), float(v[1])) for k, v in dict(acmag or {}).items()}
@@ -329,7 +329,7 @@ def _ac_power_static(spec, dk, corner, seed, *, acmag, fstart, fstop, points,
                      out_nodes, core_devs):
     """run_point sections (a) + (h/f-static): dispatch on the chaining toggle.
 
-    Chained (:func:`~circuitopt.ngspice_char.ngspice_chain_enabled`, read at call
+    Chained (:func:`~circuitopt.oracle.ngspice_char.ngspice_chain_enabled`, read at call
     time): one merged process via :func:`_ac_power_static_merged`.  Unchained:
     exactly today's two separate calls, through the module-global
     ``ac_ngspice`` / ``_supply_current`` names so campaign specialisations that
@@ -364,7 +364,7 @@ def transient_batch(spec_args, cases, **shared_kwargs):
     shared.  With chaining off this loops the module-global
     ``transient_ngspice`` per case (byte-for-byte today's behaviour, wrappers
     included); with chaining on it runs ONE ngspice process via
-    :func:`~circuitopt.ngspice_transient.transient_ngspice_chain`.  A campaign
+    :func:`~circuitopt.oracle.ngspice_transient.transient_ngspice_chain`.  A campaign
     specialisation overrides this hook the same way it overrides
     ``transient_ngspice``."""
     if not ngspice_chain_enabled():

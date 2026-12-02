@@ -4,9 +4,8 @@
 //! [`Evaluator`]. The linear elements it stamps are described in
 //! [`crate::transient`].
 
-use crate::integrator::{
-    self, ADAPTIVE_ACCEPT_WRMS, ADAPTIVE_ERR_FLOOR, ADAPTIVE_SCALE_FLOOR, charge_defect_weights,
-};
+use crate::integrator;
+use crate::step_control::{Predictor, StepController};
 use crate::stimulus;
 use crate::transient::{
     HistoryTerms, Problem as CircuitProblem, Waveforms, fill_history_terms, history_for,
@@ -1029,149 +1028,6 @@ pub fn fixed_grid_integration_coefficients(times: &[f64], gear2: bool) -> Option
     Some(coefficients)
 }
 
-/// Whether Newton gets an extrapolated seed for variable-step solves.
-///
-/// The seed is a quadratic extrapolation of accepted state; it has nothing to
-/// do with which BDF row the corrector uses, and a bad seed costs iterations
-/// rather than accuracy. The environment variable keeps its historical
-/// spelling because it is documented and user-facing.
-fn newton_seed_predictor_enabled() -> bool {
-    std::env::var("CIRCUITOPT_BSIM_GEAR2_PREDICTOR")
-        .map(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "off"
-            )
-        })
-        .unwrap_or(true)
-}
-
-/// Seed Newton for one variable-step solve by extrapolating accepted state.
-///
-/// This is a *predictor* only: it chooses where Newton starts, never how the
-/// step is discretized. The integration row comes from the integrator module.
-///
-/// A visible input-slope discontinuity disables prediction for the edge and the
-/// following sample. This avoids carrying a pre-edge state slope across clock
-/// or DAC-code transitions while retaining the predictor on smooth waveforms.
-#[allow(clippy::too_many_arguments)]
-fn predict_newton_seed(
-    state: &mut [f64],
-    previous: &[f64],
-    previous2: &[f64],
-    input_now: &[f64],
-    input_previous: &[f64],
-    input_previous2: &[f64],
-    h: f64,
-    h_previous: f64,
-) -> bool {
-    if state.len() != previous.len()
-        || state.len() != previous2.len()
-        || input_now.len() != input_previous.len()
-        || input_now.len() != input_previous2.len()
-        || !h.is_finite()
-        || !h_previous.is_finite()
-        || h <= 0.0
-        || h_previous <= 0.0
-    {
-        return false;
-    }
-    let ratio = h / h_previous;
-    if !ratio.is_finite() || ratio > integrator::PREDICTOR_MAX_STEP_RATIO {
-        return false;
-    }
-    for ((&now, &previous_input), &previous2_input) in
-        input_now.iter().zip(input_previous).zip(input_previous2)
-    {
-        let actual_delta = now - previous_input;
-        let predicted_delta = ratio * (previous_input - previous2_input);
-        let curvature = (actual_delta - predicted_delta).abs();
-        let activity = actual_delta.abs() + predicted_delta.abs();
-        if !curvature.is_finite()
-            || curvature > integrator::PREDICTOR_INPUT_CURVATURE * activity.max(1e-12)
-        {
-            return false;
-        }
-    }
-    for ((output, &previous_value), &previous2_value) in
-        state.iter_mut().zip(previous).zip(previous2)
-    {
-        *output = previous_value + ratio * (previous_value - previous2_value);
-        if !output.is_finite() {
-            state.copy_from_slice(previous);
-            return false;
-        }
-    }
-    true
-}
-
-/// Upgrade the linear predictor to a variable-step quadratic extrapolation
-/// when three accepted states are available.
-///
-/// The linear predictor performs all dimension, step-ratio, and input-edge
-/// guards first. Missing or ill-conditioned older history simply keeps that
-/// already-valid linear seed.
-#[allow(clippy::too_many_arguments)]
-fn predict_adaptive_newton_seed(
-    state: &mut [f64],
-    previous: &[f64],
-    previous2: &[f64],
-    previous3: &[f64],
-    input_now: &[f64],
-    input_previous: &[f64],
-    input_previous2: &[f64],
-    h: f64,
-    h_previous: f64,
-    h_previous2: f64,
-) -> bool {
-    if !predict_newton_seed(
-        state,
-        previous,
-        previous2,
-        input_now,
-        input_previous,
-        input_previous2,
-        h,
-        h_previous,
-    ) {
-        return false;
-    }
-    if previous3.len() != previous.len()
-        || !h_previous2.is_finite()
-        || h_previous2 <= 0.0
-        || h_previous / h_previous2 > integrator::PREDICTOR_MAX_STEP_RATIO
-    {
-        return true;
-    }
-
-    let span = h_previous + h_previous2;
-    let c0 = (h + h_previous) * (h + span) / (h_previous * span);
-    let c1 = -h * (h + span) / (h_previous * h_previous2);
-    let c2 = h * (h + h_previous) / (h_previous2 * span);
-    if !c0.is_finite() || !c1.is_finite() || !c2.is_finite() {
-        return true;
-    }
-    for (((output, &value0), &value1), &value2) in
-        state.iter_mut().zip(previous).zip(previous2).zip(previous3)
-    {
-        let predicted = c0 * value0 + c1 * value1 + c2 * value2;
-        if !predicted.is_finite() {
-            return predict_newton_seed(
-                state,
-                previous,
-                previous2,
-                input_now,
-                input_previous,
-                input_previous2,
-                h,
-                h_previous,
-            );
-        }
-        *output = predicted;
-    }
-    true
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct AdaptiveOptions {
     pub newton: Options,
@@ -1215,40 +1071,6 @@ pub struct AdaptiveResult {
     pub rejected_steps: usize,
     pub trial_solves: usize,
     pub profile: Profile,
-}
-
-/// Weighted RMS of the projected correction over the node unknowns, skipping
-/// the sorted `excluded` ones (see `Problem::lte_excluded`).
-fn projected_lte_wrms(
-    correction: &[f64],
-    state: &[f64],
-    previous: &[f64],
-    node_count: usize,
-    excluded: &[usize],
-    reltol: f64,
-    voltage_abstol: f64,
-) -> f64 {
-    let node_count = node_count
-        .min(correction.len())
-        .min(state.len())
-        .min(previous.len());
-    let mut skip = excluded.iter().copied().peekable();
-    let mut sum = 0.0;
-    let mut controlled_count = 0usize;
-    for index in 0..node_count {
-        if skip.next_if_eq(&index).is_some() {
-            continue;
-        }
-        let scale = (reltol * state[index].abs().max(previous[index].abs()) + voltage_abstol)
-            .max(ADAPTIVE_SCALE_FLOOR);
-        let normalized = correction[index] / scale;
-        sum += normalized * normalized;
-        controlled_count += 1;
-    }
-    if controlled_count == 0 {
-        return f64::INFINITY;
-    }
-    (sum / controlled_count as f64).sqrt()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1315,12 +1137,14 @@ fn stamp_adaptive_candidate_system<const N: usize>(
     )
 }
 
+/// Solve for the projected BDF3-minus-BDF2 charge-defect correction of the
+/// converged candidate, leaving it in `system.residual`. `false` when the
+/// defect is not finite or the solve fails; the [`StepController`] normalizes
+/// the correction into the step's error.
 #[allow(clippy::too_many_arguments)]
-fn charge_defect_lte<const N: usize>(
+fn charge_defect_correction<const N: usize>(
     circuit: &CircuitProblem,
     devices: &[Device<N>],
-    state: &[f64],
-    previous_state: &[f64],
     evaluations: &[Evaluation<N>],
     charges1: &[[f64; N]],
     charges2: &[[f64; N]],
@@ -1330,16 +1154,15 @@ fn charge_defect_lte<const N: usize>(
     history2: &HistoryTerms,
     history3: &HistoryTerms,
     defect_weights: [f64; 4],
-    options: AdaptiveOptions,
     system: &mut DenseSystem,
     pivots: &[usize],
-) -> Option<f64> {
+) -> bool {
     // `solve_adaptive_candidate` leaves the converged candidate Jacobian in
     // pivoted-LU form. LTE changes only the right-hand side, so reuse that
     // factorization instead of stamping and decomposing the same matrix again.
     system.residual.fill(0.0);
     if devices.len() != charges3.len() {
-        return None;
+        return false;
     }
     for (position, (device, evaluation)) in devices
         .iter()
@@ -1371,26 +1194,14 @@ fn charge_defect_lte<const N: usize>(
         }
     }
     if !system.residual.iter().all(|value| value.is_finite()) {
-        return None;
+        return false;
     }
     // Reuse the factors the Newton correction already produced: same matrix,
     // second right-hand side.
     let mut estimate = std::mem::take(&mut system.residual);
     let solved = system.solve_with_factors(pivots, &mut estimate);
     system.residual = estimate;
-    if !solved {
-        return None;
-    }
-    let error = projected_lte_wrms(
-        &system.residual,
-        state,
-        previous_state,
-        circuit.node_count,
-        &circuit.lte_excluded,
-        options.reltol,
-        options.voltage_abstol,
-    );
-    error.is_finite().then_some(error)
+    solved
 }
 
 /// Per-node Newton convergence budget derived from the step-error weights.
@@ -1862,7 +1673,7 @@ pub fn advance_fixed_grid<const N: usize, E: Evaluator<N>>(
         failures,
         first_failure,
     } = carry;
-    let predictor_enabled = options.gear2 && newton_seed_predictor_enabled();
+    let predictor = Predictor::new(options.gear2);
     let flow = unknown_is_flow(circuit, devices, evaluator);
 
     for sample in samples {
@@ -1905,10 +1716,11 @@ pub fn advance_fixed_grid<const N: usize, E: Evaluator<N>>(
             return false;
         };
         state.clone_from(&states[sample - 1]);
-        if predictor_enabled
-            && sample >= 2
+        // The grid's own states array is the predictor's history, so a SAR
+        // stop/rewrite/resume sees exactly what a single pass would.
+        if sample >= 2
             && *converged_streak >= 2
-            && predict_newton_seed(
+            && predictor.seed_linear(
                 state,
                 &states[sample - 1],
                 &states[sample - 2],
@@ -2193,24 +2005,20 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
         };
     }
 
-    let planner = integrator::StepPlanner::new(
+    let mut control = StepController::new(
+        integrator::StepPlanner::new(
+            source_times,
+            stimulus::critical_times(source_times, source_inputs),
+            options.max_step,
+        ),
         source_times,
-        stimulus::critical_times(source_times, source_inputs),
-        options.max_step,
+        options.initial_step,
+        options.reltol,
+        options.voltage_abstol,
+        options.max_steps,
     );
-    let start = planner.start();
-    let min_step = planner.min_step();
-    let mut step = if options.initial_step > 0.0 {
-        options.initial_step
-    } else {
-        planner.startup_step(source_times, integrator::ADAPTIVE_STARTUP_FRACTION)
-    };
-    if step <= 0.0 || !step.is_finite() {
-        step = planner.span() / 100.0;
-    }
-    step = step.min(planner.max_step());
-    let restart_step = step;
-    let predictor_enabled = newton_seed_predictor_enabled();
+    let start = control.planner().start();
+    let mut predictor = Predictor::new(true);
 
     let capacity = source_times.len().max(16);
     let mut times = Vec::with_capacity(capacity);
@@ -2218,17 +2026,9 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
     let mut input_history = Vec::with_capacity(capacity);
     let mut coefficients_history = Vec::with_capacity(capacity);
     let mut current = initial.to_vec();
-    let mut previous2 = initial.to_vec();
-    let mut previous3 = initial.to_vec();
     let mut input_current = stimulus::inputs_at_time(source_times, source_inputs, start);
-    let mut input_previous2 = input_current.clone();
+    predictor.restart(&current, &input_current);
     let mut current_time = start;
-    let mut previous_step = -1.0;
-    let mut previous2_step = -1.0;
-    let mut previous_accepted_error = None;
-    let mut follows_rejection = false;
-    let mut accepted_steps = 0usize;
-    let mut rejected_steps = 0usize;
     let mut trial_solves = 0usize;
     let mut profile = Profile::default();
     let evaluator_indices: Vec<usize> = devices
@@ -2263,8 +2063,8 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
             states,
             inputs: input_history,
             coefficients: coefficients_history,
-            accepted_steps,
-            rejected_steps,
+            accepted_steps: control.accepted_steps(),
+            rejected_steps: control.rejected_steps(),
             trial_solves,
             profile,
         };
@@ -2282,8 +2082,8 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
             states,
             inputs: input_history,
             coefficients: coefficients_history,
-            accepted_steps,
-            rejected_steps,
+            accepted_steps: control.accepted_steps(),
+            rejected_steps: control.rejected_steps(),
             trial_solves,
             profile,
         };
@@ -2316,17 +2116,12 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
         );
     }
 
-    while accepted_steps + rejected_steps < options.max_steps && !planner.is_done(current_time) {
-        let Some(planned) = planner.propose(current_time, step, previous_step) else {
-            break;
-        };
-        step = planned;
-
-        if previous_step <= 0.0 {
+    while let Some(step) = control.next_trial(current_time) {
+        if !control.has_history() {
             // Startup or post-restart: no BDF history exists, so the
             // charge-defect estimator is undefined and this trial used to be
-            // accepted blind at whatever size `restart_step` happened to be --
-            // right after a clock edge, the stiffest moment of the window.
+            // accepted blind at whatever size the restart step happened to be
+            // -- right after a clock edge, the stiffest moment of the window.
             // Solve the step once whole and once as two halves and use the
             // Richardson difference as the error estimate. Accepting commits
             // BOTH half solutions as samples, so the very next trial already
@@ -2433,12 +2228,7 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
                 );
             }
             if !end_converged {
-                rejected_steps += 1;
-                follows_rejection = true;
-                if options.newton.profile {
-                    profile.newton_rejections += 1;
-                }
-                step = integrator::rejected_step(step, f64::INFINITY, true).max(min_step);
+                control.reject_newton(&mut profile, options.newton.profile);
                 continue;
             }
             let Some(end_history) = history_for(circuit, &candidate, &input_now) else {
@@ -2457,39 +2247,29 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
             if options.newton.profile {
                 profile.lte_estimates += 1;
             }
-            let error = projected_lte_wrms(
+            let error = control.error_norm(
                 &correction,
                 &candidate,
                 &current,
                 circuit.node_count,
                 &circuit.lte_excluded,
-                options.reltol,
-                options.voltage_abstol,
             );
-            if error > ADAPTIVE_ACCEPT_WRMS {
-                rejected_steps += 1;
-                follows_rejection = true;
-                if options.newton.profile {
-                    profile.lte_rejections += 1;
-                }
-                step = integrator::rejected_step(step, error, false).max(min_step);
+            if !StepController::within_tolerance(error) {
+                control.reject_error(error, &mut profile, options.newton.profile);
                 continue;
             }
 
             // Commit the midpoint sample.
             previous3_charges.clone_from(&previous2_charges);
-            previous3.clone_from(&previous2);
-            previous2.clone_from(&current);
+            predictor.advance(&current, &input_current);
             previous2_charges.clone_from(&current_charges);
             current.clone_from(&mid_state);
             current_charges.clone_from(&mid_charges);
             history3.clone_from(&history2);
             history2.clone_from(&history_current);
             history_current = mid_history;
-            input_previous2.clone_from(&input_current);
             input_current = input_mid;
             current_time = midpoint;
-            accepted_steps += 1;
             times.push(current_time);
             states.push(current.clone());
             input_history.push(input_current.clone());
@@ -2514,8 +2294,7 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
 
             // Commit the endpoint sample.
             previous3_charges.clone_from(&previous2_charges);
-            previous3.clone_from(&previous2);
-            previous2.clone_from(&current);
+            predictor.advance(&current, &input_current);
             previous2_charges.clone_from(&current_charges);
             std::mem::swap(&mut current, &mut candidate);
             for (charges, evaluation) in current_charges.iter_mut().zip(&evaluation_batch) {
@@ -2524,10 +2303,8 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
             history3.clone_from(&history2);
             history2.clone_from(&history_current);
             history_current = end_history;
-            input_previous2.clone_from(&input_current);
             input_current = input_now;
             current_time = endpoint;
-            accepted_steps += 1;
             times.push(current_time);
             states.push(current.clone());
             input_history.push(input_current.clone());
@@ -2550,54 +2327,29 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
                 );
             }
 
-            let hit_critical = planner.hit_critical(current_time);
-            if hit_critical {
-                previous2.clone_from(&current);
-                previous3.clone_from(&current);
+            if control.accept_startup_pair(current_time, half, error) {
+                predictor.restart(&current, &input_current);
                 previous2_charges.clone_from(&current_charges);
                 previous3_charges.clone_from(&current_charges);
                 history2.clone_from(&history_current);
                 history3.clone_from(&history_current);
-                input_previous2.clone_from(&input_current);
-                previous_step = -1.0;
-                previous2_step = -1.0;
-                previous_accepted_error = None;
-                step = restart_step.min(planner.max_step());
-            } else {
-                previous2_step = half;
-                previous_step = half;
-                let next = integrator::pi_accepted_step(
-                    half,
-                    error,
-                    previous_accepted_error,
-                    follows_rejection,
-                );
-                previous_accepted_error = Some(error.max(ADAPTIVE_ERR_FLOOR));
-                step = next;
             }
-            follows_rejection = false;
             continue;
         }
 
         let endpoint = current_time + step;
         let input_now = stimulus::inputs_at_time(source_times, source_inputs, endpoint);
-        let coefficients = integrator::gear2_or_be_scaled(step, previous_step);
+        let coefficients = control.coefficients();
         candidate.clone_from(&current);
-        if predictor_enabled
-            && previous_step > 0.0
-            && predict_adaptive_newton_seed(
-                &mut candidate,
-                &current,
-                &previous2,
-                &previous3,
-                &input_now,
-                &input_current,
-                &input_previous2,
-                step,
-                previous_step,
-                previous2_step,
-            )
-            && options.newton.profile
+        if predictor.seed(
+            &mut candidate,
+            &current,
+            &input_now,
+            &input_current,
+            step,
+            control.previous_step(),
+            control.previous2_step(),
+        ) && options.newton.profile
         {
             profile.gear2_predictor_steps += 1;
         }
@@ -2624,28 +2376,21 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
             &mut profile,
         );
         if !converged {
-            rejected_steps += 1;
-            follows_rejection = true;
-            if options.newton.profile {
-                profile.newton_rejections += 1;
-            }
-            step = integrator::rejected_step(step, f64::INFINITY, true).max(min_step);
+            control.reject_newton(&mut profile, options.newton.profile);
             continue;
         }
         let Some(candidate_history) = history_for(circuit, &candidate, &input_now) else {
             break;
         };
-        let defect_weights =
-            charge_defect_weights(step, previous_step, previous2_step, coefficients);
-        let error = if let Some(weights) = defect_weights {
+        // `None` when the history is too short for an estimate: such a trial
+        // is accepted and keeps its step.
+        let error = control.defect_weights(coefficients).map(|weights| {
             if options.newton.profile {
                 profile.lte_estimates += 1;
             }
-            let estimate = charge_defect_lte(
+            let estimate = charge_defect_correction(
                 circuit,
                 devices,
-                &candidate,
-                &current,
                 &evaluation_batch,
                 &current_charges,
                 &previous2_charges,
@@ -2655,104 +2400,82 @@ fn solve_adaptive_gear2_impl<const N: usize, E: Evaluator<N>>(
                 &history2,
                 &history3,
                 weights,
-                options,
                 &mut system,
                 &pivots,
-            );
+            )
+            .then(|| {
+                control.error_norm(
+                    &system.residual,
+                    &candidate,
+                    &current,
+                    circuit.node_count,
+                    &circuit.lte_excluded,
+                )
+            })
+            .filter(|error| error.is_finite());
             if estimate.is_some() && options.newton.profile {
                 profile.lte_linear_solves += 1;
             }
             estimate.unwrap_or(f64::INFINITY)
-        } else {
-            0.0
-        };
-        if defect_weights.is_none() || error <= ADAPTIVE_ACCEPT_WRMS {
-            current_time = endpoint;
-            accepted_steps += 1;
-            previous3_charges.clone_from(&previous2_charges);
-            previous3.clone_from(&previous2);
-            previous2.clone_from(&current);
-            previous2_charges.clone_from(&current_charges);
-            std::mem::swap(&mut current, &mut candidate);
-            for (charges, evaluation) in current_charges.iter_mut().zip(&evaluation_batch) {
-                *charges = evaluation.charges;
+        });
+        match error {
+            Some(error) if !StepController::within_tolerance(error) => {
+                control.reject_error(error, &mut profile, options.newton.profile);
             }
-            history3.clone_from(&history2);
-            history2.clone_from(&history_current);
-            history_current = candidate_history;
-            input_previous2.clone_from(&input_current);
-            input_current = input_now;
-            times.push(current_time);
-            states.push(current.clone());
-            input_history.push(input_current.clone());
-            coefficients_history.push(coefficients);
-            if !recording.is_empty() {
-                recording.record(
-                    &env,
-                    evaluator,
-                    &Sample {
-                        index: times.len() - 1,
-                        time: current_time,
-                        state: &current,
-                        inputs: &input_current,
-                        coefficients,
-                        terminals: &terminal_batch,
-                        evaluations: &evaluation_batch,
-                        charge1: &previous2_charges,
-                        charge2: &previous3_charges,
-                    },
-                );
-            }
-
-            let hit_critical = planner.hit_critical(current_time);
-            if hit_critical {
-                previous2.clone_from(&current);
-                previous3.clone_from(&current);
+            _ => {
+                current_time = endpoint;
+                previous3_charges.clone_from(&previous2_charges);
+                predictor.advance(&current, &input_current);
                 previous2_charges.clone_from(&current_charges);
-                previous3_charges.clone_from(&current_charges);
+                std::mem::swap(&mut current, &mut candidate);
+                for (charges, evaluation) in current_charges.iter_mut().zip(&evaluation_batch) {
+                    *charges = evaluation.charges;
+                }
+                history3.clone_from(&history2);
                 history2.clone_from(&history_current);
-                history3.clone_from(&history_current);
-                input_previous2.clone_from(&input_current);
-                previous_step = -1.0;
-                previous2_step = -1.0;
-                previous_accepted_error = None;
-            } else {
-                previous2_step = previous_step;
-                previous_step = step;
+                history_current = candidate_history;
+                input_current = input_now;
+                times.push(current_time);
+                states.push(current.clone());
+                input_history.push(input_current.clone());
+                coefficients_history.push(coefficients);
+                if !recording.is_empty() {
+                    recording.record(
+                        &env,
+                        evaluator,
+                        &Sample {
+                            index: times.len() - 1,
+                            time: current_time,
+                            state: &current,
+                            inputs: &input_current,
+                            coefficients,
+                            terminals: &terminal_batch,
+                            evaluations: &evaluation_batch,
+                            charge1: &previous2_charges,
+                            charge2: &previous3_charges,
+                        },
+                    );
+                }
+
+                if control.accept(current_time, error) {
+                    predictor.restart(&current, &input_current);
+                    previous2_charges.clone_from(&current_charges);
+                    previous3_charges.clone_from(&current_charges);
+                    history2.clone_from(&history_current);
+                    history3.clone_from(&history_current);
+                }
             }
-            step = if hit_critical {
-                restart_step.min(planner.max_step())
-            } else if defect_weights.is_some() {
-                let next = integrator::pi_accepted_step(
-                    step,
-                    error,
-                    previous_accepted_error,
-                    follows_rejection,
-                );
-                previous_accepted_error = Some(error.max(ADAPTIVE_ERR_FLOOR));
-                next
-            } else {
-                step
-            };
-            follows_rejection = false;
-        } else {
-            rejected_steps += 1;
-            follows_rejection = true;
-            if options.newton.profile {
-                profile.lte_rejections += 1;
-            }
-            step = integrator::rejected_step(step, error, false).max(min_step);
         }
     }
 
     AdaptiveResult {
-        completed: planner.is_done(current_time),
+        completed: control.is_done(current_time),
         times,
         states,
         inputs: input_history,
         coefficients: coefficients_history,
-        accepted_steps,
-        rejected_steps,
+        accepted_steps: control.accepted_steps(),
+        rejected_steps: control.rejected_steps(),
         trial_solves,
         profile,
     }
@@ -3556,53 +3279,6 @@ mod tests {
     }
 
     #[test]
-    fn gear2_predictor_extrapolates_variable_step_state() {
-        let mut state = [0.0, 0.0];
-        assert!(predict_newton_seed(
-            &mut state,
-            &[2.0, -1.0],
-            &[1.0, -0.5],
-            &[0.6],
-            &[0.4],
-            &[0.3],
-            2.0,
-            1.0,
-        ));
-        assert_eq!(state, [4.0, -2.0]);
-    }
-
-    #[test]
-    fn gear2_predictor_rejects_input_edges_and_extreme_step_growth() {
-        let previous = [2.0];
-        let previous2 = [1.0];
-        let mut edge_state = previous;
-        assert!(!predict_newton_seed(
-            &mut edge_state,
-            &previous,
-            &previous2,
-            &[1.0],
-            &[0.0],
-            &[0.0],
-            1.0,
-            1.0,
-        ));
-        assert_eq!(edge_state, previous);
-
-        let mut growth_state = previous;
-        assert!(!predict_newton_seed(
-            &mut growth_state,
-            &previous,
-            &previous2,
-            &[],
-            &[],
-            &[],
-            5.0,
-            1.0,
-        ));
-        assert_eq!(growth_state, previous);
-    }
-
-    #[test]
     fn newton_budget_scales_each_node_by_its_own_step_tolerance() {
         // reltol 1e-5, vabstol 1e-7: a rail node's budget is 9.1e-6 while a
         // node at zero keeps 1e-7, so the same absolute update is negligible on
@@ -3680,41 +3356,6 @@ mod tests {
         assert!(options.newton_budget(&previous).is_none());
         options.newton_error_fraction = 0.1;
         assert!(options.newton_budget(&previous).is_some());
-    }
-
-    #[test]
-    fn adaptive_predictor_uses_quadratic_history_and_linear_fallback() {
-        // Samples of x=t^2 at t=2,1,0 extrapolate exactly to x(3)=9.
-        let mut quadratic = [0.0];
-        assert!(predict_adaptive_newton_seed(
-            &mut quadratic,
-            &[4.0],
-            &[1.0],
-            &[0.0],
-            &[],
-            &[],
-            &[],
-            1.0,
-            1.0,
-            1.0,
-        ));
-        assert_eq!(quadratic, [9.0]);
-
-        // A restart has no third step yet, so retain the valid linear seed.
-        let mut fallback = [0.0];
-        assert!(predict_adaptive_newton_seed(
-            &mut fallback,
-            &[4.0],
-            &[1.0],
-            &[0.0],
-            &[],
-            &[],
-            &[],
-            1.0,
-            1.0,
-            -1.0,
-        ));
-        assert_eq!(fallback, [7.0]);
     }
 
     #[test]
@@ -3873,22 +3514,17 @@ mod tests {
 
     #[test]
     fn charge_defect_weights_match_uniform_bdf3_minus_bdf2() {
-        let weights =
-            charge_defect_weights(2.0, 2.0, 2.0, integrator::gear2_or_be_scaled(2.0, 2.0)).unwrap();
+        let weights = integrator::charge_defect_weights(
+            2.0,
+            2.0,
+            2.0,
+            integrator::gear2_or_be_scaled(2.0, 2.0),
+        )
+        .unwrap();
         let expected = [1.0 / 6.0, -0.5, 0.5, -1.0 / 6.0];
         for (actual, expected) in weights.into_iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-14);
         }
         assert!(weights.into_iter().sum::<f64>().abs() < 1e-14);
-    }
-
-    #[test]
-    fn projected_lte_excludes_algebraic_branch_currents() {
-        let correction = [1e-7, 1.0e-3];
-        let state = [0.5, 1.0e-3];
-        let previous = [0.5, -1.0e-3];
-        let error = projected_lte_wrms(&correction, &state, &previous, 1, &[], 1e-4, 1e-6);
-
-        assert!(error < ADAPTIVE_ACCEPT_WRMS);
     }
 }

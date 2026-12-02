@@ -1,34 +1,22 @@
-"""Narrow NumPy boundary for periodic kernels owned by the Rust core."""
-from __future__ import annotations
+"""Deprecated alias of :mod:`circuitopt.analysis._rust_periodic` (moved after 2.7.0).
 
-import numpy as np
+Import from ``circuitopt.analysis._rust_periodic`` instead; this shim is kept for one
+version and binds this name to the moved module itself, so attribute access,
+private helpers and monkeypatching behave exactly as before. Run as
+``python -m circuitopt._rust_periodic`` it forwards to the moved module's CLI.
+"""
+import sys
+import warnings
 
+_MSG = "circuitopt._rust_periodic is deprecated; import circuitopt.analysis._rust_periodic instead"
 
-def _core():
-    import circuitopt_core
+if __name__ == "__main__":
+    import runpy
 
-    return circuitopt_core
+    warnings.warn(_MSG, DeprecationWarning, stacklevel=1)
+    runpy.run_module("circuitopt.analysis._rust_periodic", run_name="__main__", alter_sys=True)
+else:
+    from .analysis import _rust_periodic as _moved
 
-
-def hb_blocks(Gf, Cf, K, fundamental, charge_caps):
-    return _core().periodic_hb_blocks(
-        np.ascontiguousarray(Gf, dtype=np.complex128),
-        np.ascontiguousarray(Cf, dtype=np.complex128),
-        int(K),
-        float(fundamental),
-        bool(charge_caps),
-    )
-
-
-def fold_psd(adjs, freqs, K, fundamental, p_indices, q_indices,
-             thermal_grids, flicker_grids):
-    return _core().periodic_fold_psd(
-        np.ascontiguousarray(adjs, dtype=np.complex128),
-        np.ascontiguousarray(freqs, dtype=np.float64),
-        int(K),
-        float(fundamental),
-        np.ascontiguousarray(p_indices, dtype=np.int64),
-        np.ascontiguousarray(q_indices, dtype=np.int64),
-        np.ascontiguousarray(thermal_grids, dtype=np.complex128),
-        np.ascontiguousarray(flicker_grids, dtype=np.complex128),
-    )
+    warnings.warn(_MSG, DeprecationWarning, stacklevel=2)
+    sys.modules[__name__] = _moved

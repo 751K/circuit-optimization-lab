@@ -45,7 +45,7 @@ circuit-opt signoff campaign.json --margins
 
 每行给出该约束最差的归一化余量与产生它的 PVT 点、观测到的最小值与最大值及其单位、
 参与统计的点数，以及全部不合格的点。行按余量从紧到松排序。同样的数据可通过
-`circuitopt.signoff_campaign.summarize_margins(result)` 以程序方式获取。
+`circuitopt.campaign.signoff_campaign.summarize_margins(result)` 以程序方式获取。
 
 ## 无源元件容差扫描
 

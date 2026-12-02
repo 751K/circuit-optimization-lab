@@ -223,7 +223,7 @@
     },
     "explore": {
       "$ref": "#/$defs/explore",
-      "description": "Optional design-space exploration spec (see circuitopt/explore.py)."
+      "description": "Optional design-space exploration spec (see circuitopt/campaign/explore.py)."
     },
     "models": {
       "$ref": "#/$defs/models",

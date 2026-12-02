@@ -103,7 +103,7 @@ curl http://127.0.0.1:8341/api/v1/capabilities
 {
   "version": "<package-version>",
   "api": "v1",
-  "models": {"pmos_tft": "circuitopt.pmos_tft_model.PMOS_TFT", "sky130.nmos": "...", "...": "..."},
+  "models": {"pmos_tft": "circuitopt.circuit.pmos_tft_model.PMOS_TFT", "sky130.nmos": "...", "...": "..."},
   "analyses": {
     "ac": ["band", "corner", "freqs", "..."],
     "noise": ["...", "..."],
@@ -126,7 +126,7 @@ curl http://127.0.0.1:8341/api/v1/capabilities
 - `analyses` — one entry per analysis in `ANALYSIS_ORDER` (`ac`, `noise`,
   `transient`, `pss`, `pac`, `pnoise`); the value is the sorted list of legal
   option keys for that analysis's `analyses.<name>` JSON block
-  (`known_keys(name)` from `analysis_options.py`), so a client can validate or
+  (`known_keys(name)` from `analysis/analysis_options.py`), so a client can validate or
   render a form without duplicating the option registry.
 - `corners` — the three process-corner families: `otft` (continuous OTFT PVT
   shift names), `sky130` and `freepdk45` (discrete silicon corners).
@@ -555,7 +555,7 @@ each command.
 | `POST /api/v1/jobs/mc` | `circuit-opt mc` | `mismatch_mc_from_dict` |
 | `POST /api/v1/jobs/pvt` | `circuit-opt corners` | `corner_table_from_dict` |
 | `POST /api/v1/validate` | (no direct CLI equivalent) | `circuit_from_dict` + `validate_analysis_cfg` |
-| `GET /api/v1/capabilities` | (no direct CLI equivalent) | `registered_models`, `analysis_options.known_keys`, `device_factory.CORNERS`/`SKY130_CORNERS`, `freepdk45_model.FREEPDK45_CORNERS` |
+| `GET /api/v1/capabilities` | (no direct CLI equivalent) | `registered_models`, `analysis_options.known_keys`, `device_factory.CORNERS`/`SKY130_CORNERS`, `pdk.freepdk45.FREEPDK45_CORNERS` |
 
 Because both surfaces call the same underlying functions, a circuit that runs
 correctly through `circuit-opt run/explore/mc` on the shell produces identical

@@ -12,9 +12,9 @@ import numpy as np
 from scipy.optimize import fsolve
 import matplotlib.pyplot as plt
 
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.compiled_topology import CompiledTopology
-from circuitopt.device_model import create_device
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.circuit.compiled_topology import CompiledTopology
+from circuitopt.circuit.device_model import create_device
 
 
 def dc_solve_one(topo, bias, sizes, nf_map, gmin=1e-12):

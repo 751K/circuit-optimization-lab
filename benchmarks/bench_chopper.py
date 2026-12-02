@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from circuitopt.chopper import (
+from circuitopt.analysis.chopper import (
     chopper_analysis,
     finite_edge_chopper_harmonics,
     pmos_chopper_analysis,

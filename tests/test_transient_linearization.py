@@ -2,11 +2,11 @@
 import numpy as np
 import pytest
 
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.transient_solver import transient
 
 
 def _spec():
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     model = {"pdk": "tsmc65n", "model": "nmos", "section": "inherit", "bin": "auto",
              "voltage": "2.5V"}
@@ -53,7 +53,7 @@ def test_record_matches_batch_linearization_and_keeps_trajectory():
     G, C = lin["G"], lin["C"]
     assert G.shape == C.shape == (len(lin["t"]), 2, 2)
     # Reference: passives + each device's batched four-terminal G/C at the same points.
-    from circuitopt.device_factory import build_devices
+    from circuitopt.circuit.device_factory import build_devices
 
     devs = build_devices(spec.sizes, topo=spec.binding().topo,
                          model_types=spec.binding().model_types,
@@ -104,7 +104,7 @@ def test_input_coupling_predicts_a_small_input_step():
 
 
 def test_from_transient_builds_channel_and_resistor_sources():
-    from circuitopt.ltv_noise import LtvNoise
+    from circuitopt.analysis.ltv_noise import LtvNoise
 
     res, spec = _run(linearize={"noise_frequency": 1e3})
     topo = spec.binding().topo
@@ -131,7 +131,7 @@ def test_linearize_request_validation():
 def test_linear_response_equals_a_rerun_transient_to_first_order(method, offset):
     """A step at 5 ns, alone or on top of a t0 offset: the re-run transient
     solves its start point at the perturbed u(t0), which ``dc_start`` mirrors."""
-    from circuitopt.ltv_noise import linear_response
+    from circuitopt.analysis.ltv_noise import linear_response
 
     base, _ = _run(linearize={"inputs": ["w_in"]}, integration_method=method)
     lin = base["linearization"]
@@ -162,7 +162,7 @@ def test_native_start_point_follows_node_input_waveforms():
 
 
 def test_linear_response_batch_and_validation():
-    from circuitopt.ltv_noise import linear_response
+    from circuitopt.analysis.ltv_noise import linear_response
 
     base, _ = _run(linearize={"inputs": ["w_in"]})
     n = len(base["linearization"]["t"])
@@ -180,7 +180,7 @@ def test_linear_response_batch_and_validation():
 def test_packed_record_equals_dense_through_every_kernel():
     """The record is packed at its structural nonzeros; expanding it to dense
     stacks changes no kernel's answer (bit for bit)."""
-    from circuitopt.ltv_noise import LtvNoise, PackedMatrices, linear_response
+    from circuitopt.analysis.ltv_noise import LtvNoise, PackedMatrices, linear_response
 
     res, spec = _run(linearize={"noise_frequency": 1e3, "inputs": ["w_in"]})
     lin = res["linearization"]

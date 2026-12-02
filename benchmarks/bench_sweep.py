@@ -24,11 +24,11 @@ import time
 
 import numpy as np
 
-from circuitopt._campaign_sweep import make_sweep_campaign
+from circuitopt.campaign._campaign_sweep import make_sweep_campaign
 from circuitopt._engine import current_engine
-from circuitopt.ac_solver import ac_solve
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.noise_solver import noise_analysis
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.analysis.noise_solver import noise_analysis
 
 # ── fixed AFE design (locked, loaded from the canonical JSON) ─────────
 _ROOT = Path(__file__).resolve().parents[1]

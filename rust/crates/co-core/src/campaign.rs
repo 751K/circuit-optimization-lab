@@ -28,7 +28,7 @@ use rayon::prelude::*;
 
 /// -3 dB bandwidth from a gain-vs-frequency curve.
 ///
-/// Bit-for-bit port of `circuitopt.ac_solver.bw_from_gain`: the peak is the
+/// Bit-for-bit port of `circuitopt.analysis.ac_solver.bw_from_gain`: the peak is the
 /// array maximum, the first grid point past the peak that drops to `peak/sqrt2`
 /// brackets the crossing, and the crossing is interpolated in log-frequency
 /// (falling back to linear when a bracket touches DC). Returns the last
@@ -71,7 +71,7 @@ pub fn bw_from_gain(freqs: &[f64], gains: &[f64]) -> f64 {
 
 /// First descending unity-gain crossing above the response peak.
 ///
-/// Port of `circuitopt.frequency_metrics.unity_gain_freq`; sorting is retained
+/// Port of `circuitopt.analysis.frequency_metrics.unity_gain_freq`; sorting is retained
 /// so low-level callers are not required to submit an ordered frequency grid.
 pub fn unity_gain_freq(freqs: &[f64], gains: &[f64]) -> f64 {
     if freqs.len() != gains.len() || freqs.is_empty() {
@@ -107,7 +107,7 @@ pub fn unity_gain_freq(freqs: &[f64], gains: &[f64]) -> f64 {
 
 /// Band-limited RMS of a PSD via trapezoid integration over `[f_lo, f_hi]`.
 ///
-/// Port of `circuitopt.noise_solver.band_rms`: keep the grid points with
+/// Port of `circuitopt.analysis.noise_solver.band_rms`: keep the grid points with
 /// `f_lo <= f <= f_hi`, trapezoid-integrate `psd` against `freqs`, and take the
 /// square root. The sum is a straight sequential accumulation; NumPy's
 /// `trapezoid` reduces through `np.sum` (8-way unrolled + pairwise), so the two

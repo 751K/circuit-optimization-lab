@@ -20,8 +20,8 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from circuitopt.circuit_loader import load_circuit_json  # noqa: E402
-from circuitopt.corners import mismatch_mc  # noqa: E402
+from circuitopt.circuit.circuit_loader import load_circuit_json  # noqa: E402
+from circuitopt.campaign.corners import mismatch_mc  # noqa: E402
 from circuitopt.service.app import create_app  # noqa: E402
 
 _EXAMPLES = Path(__file__).resolve().parent.parent / "examples"

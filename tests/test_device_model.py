@@ -12,8 +12,8 @@ import warnings
 
 import pytest
 
-import circuitopt.device_model as dm
-from circuitopt.device_model import (
+import circuitopt.circuit.device_model as dm
+from circuitopt.circuit.device_model import (
     TransistorModel,
     create_device,
     create_transistor,
@@ -25,7 +25,7 @@ from circuitopt.device_model import (
     register_pdk,
     transistor_type,
 )
-from circuitopt.pmos_tft_model import PMOS_TFT
+from circuitopt.circuit.pmos_tft_model import PMOS_TFT
 
 
 def test_at4000tg_is_default_pdk_with_pmos():

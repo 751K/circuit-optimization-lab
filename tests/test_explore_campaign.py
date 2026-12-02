@@ -17,9 +17,9 @@ DC_RTOL = 1e-6
 
 pytest.importorskip("circuitopt_core")
 
-import circuitopt._campaign_sweep as campaign_sweep
-import circuitopt.explore as explore_module
-from circuitopt.explore import explore_from_dict
+import circuitopt.campaign._campaign_sweep as campaign_sweep
+import circuitopt.campaign.explore as explore_module
+from circuitopt.campaign.explore import explore_from_dict
 
 
 def _sky130():
@@ -68,7 +68,7 @@ def test_sky130_explore_campaign_matches_scalar_with_candidate_bias(monkeypatch)
 
 
 def test_sky130_explore_campaign_preserves_lazy_noise(monkeypatch):
-    from circuitopt._rust_campaign import BsimCampaign
+    from circuitopt.campaign._rust_campaign import BsimCampaign
 
     prepared_calls = {"count": 0}
     original_prepare = BsimCampaign.prepare_batch

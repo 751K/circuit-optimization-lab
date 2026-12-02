@@ -7,13 +7,13 @@ once), so the comparison is exact.
 import numpy as np
 import pytest
 
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.transient_solver import transient
 
 T = np.linspace(0.0, 20e-9, 401)
 
 
 def _spec():
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     def model(kind, **kw):
         return {"pdk": "tsmc65n", "model": kind, "section": "inherit", "bin": "auto",
@@ -100,7 +100,7 @@ def test_solver_sums_match_history_reconstruction(kw, monkeypatch):
 def test_adaptive_and_fixed_grid_take_the_same_record_request():
     """linearize is a recorder like any other: the adaptive driver returns it
     too, one row per accepted sample."""
-    from circuitopt.ltv_noise import PackedMatrices
+    from circuitopt.analysis.ltv_noise import PackedMatrices
 
     res = _run(integration_method="gear2", adaptive=True,
                linearize={"noise_frequency": 1e3, "inputs": ["w_in"]})

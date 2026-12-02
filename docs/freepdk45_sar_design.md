@@ -222,9 +222,9 @@ Python API(失配 MC 与本报告各表同源):
 
 ```python
 import numpy as np
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.sar import run_sar_sweep, run_sar_signal
-from circuitopt.sar_mc import sar_mismatch_mc
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.adc.sar import run_sar_sweep, run_sar_signal
+from circuitopt.adc.sar_mc import sar_mismatch_mc
 
 spec = load_circuit_json("examples/freepdk45_sar6.json")
 vin = (np.arange(64) + 0.5) / 64.0

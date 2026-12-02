@@ -174,7 +174,7 @@ constraints, and objectives.
 circuit-opt corners CIRCUIT.json [options]
 ```
 
-The current implementation calls `circuitopt.corners.corner_table`, a fixed
+The current implementation calls `circuitopt.campaign.corners.corner_table`, a fixed
 sweep over AT4000TG's `typical/slow/fast`. It is not a general-purpose
 silicon PVT campaign driver. For silicon PDKs, use `signoff` for a
 multi-testbench PVT grid, or `run --corner` for one circuit and corner.
@@ -419,13 +419,13 @@ These are standalone module entry points, not subcommands of the main CLI:
 ```bash
 uv pip install -e ".[ml]"
 
-python -m circuitopt.surrogate train \
+python -m circuitopt.campaign.surrogate train \
   results/datasets/single.npz --out results/models/single.pkl
 
-python -m circuitopt.surrogate predict \
+python -m circuitopt.campaign.surrogate predict \
   results/models/single.pkl --x 2000,1500,25
 
-python -m circuitopt.optimize \
+python -m circuitopt.campaign.optimize \
   examples/single_stage.json results/models/single.pkl \
   --n-screen 100000 --top-k 20
 ```
@@ -434,7 +434,7 @@ PyTorch variant:
 
 ```bash
 uv pip install -e ".[torch]"
-python -m circuitopt.surrogate_torch --help
+python -m circuitopt.campaign.surrogate_torch --help
 ```
 
 The surrogate is only for screening or gradient-based search; final

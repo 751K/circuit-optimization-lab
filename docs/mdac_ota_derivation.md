@@ -6,7 +6,7 @@
 
 14-bit / 100 MS/s 流水线 ADC 第一级 MDAC(4-bit sub-ADC,残差增益 8,保持相 ≈5 ns)
 的全差分两级 OTA。器件评估全部使用 ngspice C-BSIM4(FreePDK45 oracle)全电路仿真
-(`circuitopt.ngspice_ac` / `ngspice_transient`)。测试台 JSON 由单一事实来源
+(`circuitopt.oracle.ngspice_ac` / `ngspice_transient`)。测试台 JSON 由单一事实来源
 [examples/mdac_ota_gen.py](https://github.com/751K/circuit-optimization-lab/blob/main/examples/mdac_ota_gen.py)
 生成,DUT 块在所有测试台中逐字节一致。
 

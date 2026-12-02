@@ -236,7 +236,7 @@ co-core     Term{kind:0, reference:7} / Term{kind:2, value:0.0}</code></pre>
 
 <p><code>device_model.py</code> 维护一张扁平注册表，键为 <code>"&lt;pdk&gt;.&lt;polarity&gt;"</code>，例如 <code>"tsmc28hpcp.nmos"</code>。新增一个 PDK 需要写一个 <code>TransistorModel</code> 子类并调用一次 <code>register_pdk()</code>，不需要修改求解器代码。求解器通过类属性（如 <code>HAS_TERMINAL_LINEARIZATION</code>、<code>TRANSIENT_BACKEND</code>）按能力分派，而不是按具体后端类型判断。</p>
 
-<p>同一个工艺可能注册两组类：<code>tsmc28hpcp</code> 对应原生引擎，<code>tsmc28hpcp_ngspice</code> 对应厂商 deck 适配器，且后者只在 <code>circuitopt.tsmc28_model</code> 被导入后才注册。网表绑错名字时的表现是 ngspice 路径报「mixed FreePDK45/other-model ngspice analysis is not supported」。</p>
+<p>同一个工艺可能注册两组类：<code>tsmc28hpcp</code> 对应原生引擎，<code>tsmc28hpcp_ngspice</code> 对应厂商 deck 适配器，且后者只在 <code>circuitopt.oracle.tsmc28_model</code> 被导入后才注册。网表绑错名字时的表现是 ngspice 路径报「mixed FreePDK45/other-model ngspice analysis is not supported」。</p>
 
 <h3>器件构造</h3>
 
@@ -412,7 +412,7 @@ adc.py                            由码流计算 INL / DNL / SNDR / ENOB</code>
 <table>
 <tr><th></th><th>原生引擎</th><th>ngspice</th></tr>
 <tr><td>执行方式</td><td>进程内调用 <code>circuitopt_core</code></td><td>渲染 SPICE 网表，启动子进程，解析输出</td></tr>
-<tr><td>实现</td><td><code>ac_solver.py</code> 等</td><td><code>ngspice_render / process / ac / transient / char / device</code></td></tr>
+<tr><td>实现</td><td><code>ac_solver.py</code> 等</td><td><code>oracle/ngspice_render / process / ac / transient / char / device</code></td></tr>
 <tr><td>模型绑定名</td><td><code>&lt;pdk&gt;</code></td><td><code>&lt;pdk&gt;_ngspice</code></td></tr>
 <tr><td>耗时（MDAC 案例，45 点 × 11 用例 = 495 次求解）</td><td>约 11 秒</td><td>约 3 至 4 小时</td></tr>
 </table>
@@ -421,7 +421,7 @@ adc.py                            由码流计算 INL / DNL / SNDR / ENOB</code>
 
 <pre><code>circuit-opt verify-engine campaign.json --case residue_max --point ss/125/0.85</code></pre>
 
-<p><code>engine_crosscheck.py</code> 做三件事。</p>
+<p><code>oracle/engine_crosscheck.py</code> 做三件事。</p>
 
 <p><b>在内存中改写模型绑定</b>（<code>oracle_deck()</code>）。提交的网表保持引擎中立，运行前才把 <code>pdk</code> 改写为 <code>*_ngspice</code>。若改由维护两份网表实现，两份迟早会不一致。</p>
 
@@ -559,7 +559,7 @@ circuit-opt verify-engine campaign.json --case residue_max --point ss/125/0.85</
 <tr><td><code>_campaign_sweep.py</code>、<code>_parallel.py</code></td><td>批量派发策略与嵌套并行策略</td></tr>
 <tr><td><code>explore.py</code>、<code>corners.py</code>、<code>sar*.py</code>、<code>adc.py</code></td><td>四类批量工作流</td></tr>
 <tr><td><code>ngspice_*.py</code></td><td>ngspice 对照引擎</td></tr>
-<tr><td><code>engine_crosscheck.py</code>、<code>passive_bom.py</code></td><td>双引擎比对与无源元件清单</td></tr>
+<tr><td><code>oracle/engine_crosscheck.py</code>、<code>passive_bom.py</code></td><td>双引擎比对与无源元件清单</td></tr>
 <tr><td><code>service/</code>、<code>mcp/</code></td><td>HTTP 服务与 MCP 服务</td></tr>
 </table>
 

@@ -29,10 +29,10 @@ Run directly for an AC + noise + transient summary:
 """
 import numpy as np
 
-from circuitopt.ac_solver import ac_solve
-from circuitopt.noise_solver import band_rms, noise_analysis
-from circuitopt.topology import AFE_TOPO, Topology
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.noise_solver import band_rms, noise_analysis
+from circuitopt.circuit.topology import AFE_TOPO, Topology
+from circuitopt.analysis.transient_solver import transient
 
 
 # "Final locked" AFE design (matches docs/core_overview calibration).

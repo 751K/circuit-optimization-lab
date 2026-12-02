@@ -18,11 +18,11 @@ import time
 import numpy as np
 
 
-from circuitopt.ac_solver import ac_solve
+from circuitopt.analysis.ac_solver import ac_solve
 from circuitopt._engine import current_engine
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.noise_solver import band_rms, noise_analysis
-from circuitopt.transient_solver import transient
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.analysis.noise_solver import band_rms, noise_analysis
+from circuitopt.analysis.transient_solver import transient
 
 
 _ROOT = Path(__file__).resolve().parents[1]

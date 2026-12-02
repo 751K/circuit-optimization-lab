@@ -55,7 +55,7 @@ an appropriate reference.
 - Corners accepted by the circuit flow: `tt`, `ss`, `ff`, `sf`, `fs`.
 - The repository includes the resolved cards used by its examples. For a new
   geometry/corner that has no card, explicitly run
-  `circuitopt.sky130_model.extract_sky130_card()` with a local SKY130/ngspice
+  `circuitopt.oracle.sky130_model.extract_sky130_card()` with a local SKY130/ngspice
   installation and point `SKY130_CARD_DIR` at the generated card directory.
 
 ### FreePDK45
@@ -75,7 +75,7 @@ an appropriate reference.
   op-point/AC/noise calls outside the transient loop. As of v2.0.0 `rust` is the
   sole engine; there is no runtime compiler step and no Python numeric fallback.
 - `freepdk45_ngspice.*` and the full-circuit ngspice helpers remain available as
-  independent regression oracles. Import `circuitopt.freepdk45_model` to
+  independent regression oracles. Import `circuitopt.oracle.freepdk45_model` to
   register the oracle-only model keys. They are optional for normal simulation.
 - Corners: `nom`, `tt`, `ss`, `ff`, `sf`, `fs`.
 - `tt` aliases `nom`; `sf` selects NMOS slow plus PMOS fast, and `fs` the
@@ -96,7 +96,7 @@ an appropriate reference.
 - The current adapter does not claim support for IO devices, RF devices, SRAM,
   eFuse, reliability models, statistical sections, layout extraction, or
   sign-off checks from the full iPDK.
-- Import `circuitopt.tsmc28_model` only when the
+- Import `circuitopt.oracle.tsmc28_model` only when the
   `tsmc28hpcp_ngspice.*` oracle model keys are required.
 - See the [TSMC28HPC+ Native Adapter](tsmc28hpcp.md).
 

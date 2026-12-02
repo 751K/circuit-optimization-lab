@@ -1,6 +1,6 @@
 //! Closed-loop SAR conversion driver (rewrite step R8).
 //!
-//! Ports the per-bit conversion loop of `circuitopt.sar.run_sar_conversion` into
+//! Ports the per-bit conversion loop of `circuitopt.adc.sar.run_sar_conversion` into
 //! the compiled core so a whole N-bit conversion — and, via
 //! `co-py::sar_campaign`, a whole mismatch Monte-Carlo — runs under one
 //! `py.detach` with no per-bit Python callback.
@@ -139,7 +139,7 @@ fn np_interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
     res
 }
 
-/// `circuitopt.sar._wave`: sort events by `(t, v)`, compact equal times keeping
+/// `circuitopt.adc.sar._wave`: sort events by `(t, v)`, compact equal times keeping
 /// the last, and `np.interp` onto `tgrid`.
 fn wave(tgrid: &[f64], mut events: Vec<(f64, f64)>) -> Vec<f64> {
     events.sort_by(|a, b| a.partial_cmp(b).expect("SAR waveform events are finite"));

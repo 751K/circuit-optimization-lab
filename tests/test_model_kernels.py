@@ -6,8 +6,8 @@ finite differences of the public model API.
 import numpy as np
 import pytest
 
-import circuitopt.ac_solver as ac_solver
-from circuitopt.pmos_tft_model import PMOS_TFT
+import circuitopt.analysis.ac_solver as ac_solver
+from circuitopt.circuit.pmos_tft_model import PMOS_TFT
 
 try:
     import circuitopt_core

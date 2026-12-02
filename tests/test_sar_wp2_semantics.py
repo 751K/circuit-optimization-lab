@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(not _HAVE, reason="FreePDK45 cards not present")
 
 
 def _spec():
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.circuit.circuit_loader import load_circuit_json
     return load_circuit_json(EXAMPLE)
 
 
@@ -35,7 +35,7 @@ def test_sweep_parallel_matches_serial_even_with_excess_workers():
     Three points on a 3-bit converter are a subsampled sweep, so the parity
     probe is the code-error metric family (transition DNL/INL do not exist on
     a sparse ramp since the subsampling rework)."""
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.adc.sar import run_sar_sweep
     vin = np.array([0.1875, 0.4375, 0.6875])
     serial = run_sar_sweep(_spec(), vin)
     threaded = run_sar_sweep(_spec(), vin, workers=8)
@@ -50,7 +50,7 @@ def test_sweep_parallel_matches_serial_even_with_excess_workers():
 def test_mc_parallel_matches_serial_per_trial():
     """Same seed -> identical per-trial codes/draws for any worker count: the RNG
     stream must not depend on completion order."""
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     cfg = {"sigma_vth0": 0.02, "sigma_cu": 0.05}
     serial = sar_mismatch_mc(_spec(), n=2, seed=5, config=cfg)
     threaded = sar_mismatch_mc(_spec(), n=2, seed=5, config=cfg, workers=2)
@@ -63,15 +63,15 @@ def test_mc_parallel_matches_serial_per_trial():
 
 def test_worker_exception_propagates_not_hangs():
     """A failure inside a pooled conversion must surface as the original error."""
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.adc.sar import run_sar_sweep
     with pytest.raises(ValueError, match="NOPE"):
         run_sar_sweep(_spec(), np.array([0.3, 0.6]), mismatch={"NOPE": 0.1}, workers=2)
 
 
 def test_invalid_workers_rejected_everywhere():
-    from circuitopt.sar import run_sar_signal, run_sar_sweep
-    from circuitopt.sar_mc import sar_mismatch_mc
-    from circuitopt.sar_explore import load_sar_explore_json, sar_explore
+    from circuitopt.adc.sar import run_sar_signal, run_sar_sweep
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_explore import load_sar_explore_json, sar_explore
     vin = np.array([0.3, 0.6])
     for bad in (0, -1):
         with pytest.raises(ValueError):
@@ -86,7 +86,7 @@ def test_invalid_workers_rejected_everywhere():
 
 
 def test_mc_progress_is_monotonic_under_parallelism():
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     seen = []
     sar_mismatch_mc(_spec(), n=3, seed=2, workers=2,
                     config={"sigma_vth0": 0.01},
@@ -99,8 +99,8 @@ def test_mc_progress_is_monotonic_under_parallelism():
 # ── explorer semantics ────────────────────────────────────────────────────────
 def test_apply_sar_variables_edits_copy_only():
     """C:/W:/bias targets land on the candidate; the loaded spec stays untouched."""
-    from circuitopt.explore import Variable
-    from circuitopt.sar_explore import apply_sar_variables
+    from circuitopt.campaign.explore import Variable
+    from circuitopt.adc.sar_explore import apply_sar_variables
     spec = _spec()
     caps_before = [tuple(c) for c in spec.topology.capacitors]
     w_before = spec.sizes["M1"]
@@ -123,15 +123,15 @@ def test_apply_sar_variables_edits_copy_only():
 
 
 def test_unknown_cap_target_rejected():
-    from circuitopt.explore import Variable
-    from circuitopt.sar_explore import apply_sar_variables
+    from circuitopt.campaign.explore import Variable
+    from circuitopt.adc.sar_explore import apply_sar_variables
     with pytest.raises(ValueError, match="CBOGUS"):
         apply_sar_variables([Variable("x", 1e-15, 2e-15, targets=["C:CBOGUS"])],
                             {"x": 1.5e-15}, _spec())
 
 
 def test_config_validation_rejects_bad_metrics_and_shapes():
-    from circuitopt.sar_explore import parse_sar_explore
+    from circuitopt.adc.sar_explore import parse_sar_explore
     base = {"variables": {"w": {"min": 1.0, "max": 2.0, "targets": ["W:M1"]}},
             "objectives": {"max_abs_dnl": "min"}}
     parse_sar_explore(dict(base))                     # sanity: the base is valid
@@ -150,7 +150,7 @@ def test_config_validation_rejects_bad_metrics_and_shapes():
 
 
 def test_circuit_path_resolution_and_conflict():
-    from circuitopt.sar_explore import load_sar_explore_json, sar_explore_from_dict
+    from circuitopt.adc.sar_explore import load_sar_explore_json, sar_explore_from_dict
     # 'circuit' resolves relative to the config file, not the CWD.
     spec, _cfg = load_sar_explore_json(EXPLORE_CFG)
     assert spec.adc is not None and spec.adc["n_bits"] == 3
@@ -165,7 +165,7 @@ def test_circuit_path_resolution_and_conflict():
 
 
 def test_explore_end_to_end_deterministic_and_writable(tmp_path):
-    from circuitopt.sar_explore import (METRICS, load_sar_explore_json, sar_explore,
+    from circuitopt.adc.sar_explore import (METRICS, load_sar_explore_json, sar_explore,
                                         sar_write_csv, sar_write_jsonl)
     spec, cfg = load_sar_explore_json(EXPLORE_CFG)
     # Keep the config's full 8-code ramp. This used to trim to 4 "still
@@ -196,7 +196,7 @@ def test_explore_end_to_end_deterministic_and_writable(tmp_path):
 
 
 def test_impossible_constraint_yields_no_feasible_candidates():
-    from circuitopt.sar_explore import load_sar_explore_json, sar_explore
+    from circuitopt.adc.sar_explore import load_sar_explore_json, sar_explore
     spec, cfg = load_sar_explore_json(EXPLORE_CFG)
     # Full ramp on purpose: at sweep_points=2 the max_abs_dnl objective is NaN
     # and every candidate is dropped for that instead, so feasible==0 would
@@ -302,7 +302,7 @@ def test_cli_sweep_output_alone_skips_trajectory_recording(tmp_path, monkeypatch
     """Pin the compute rule, not just the file shape: a bare ``-o`` (and a bare
     ``--plot``) must run the codes-only path; only ``--waveforms`` records."""
     import circuitopt.__main__ as cli
-    import circuitopt.sar as sar_mod
+    import circuitopt.adc.sar as sar_mod
 
     seen = []
     real = sar_mod.run_sar_sweep
@@ -326,8 +326,8 @@ def test_explore_workers_reach_the_candidate_sweep_kernel(monkeypatch):
     inner parallelism reaches the sweep's own scaling. Pin the wiring: every
     candidate's conversion batch receives the caller's worker count.
     """
-    import circuitopt.sar_explore as se
-    from circuitopt.sar_explore import load_sar_explore_json, sar_explore
+    import circuitopt.adc.sar_explore as se
+    from circuitopt.adc.sar_explore import load_sar_explore_json, sar_explore
 
     seen = []
     real = se._run_sar_conversions
@@ -349,7 +349,7 @@ def test_explore_subsampled_scores_the_nominal_circuit_clean():
     monotonic, and DNL/INL/missing reported as unmeasured NaN — not the old
     levels-minus-present "missing 4032 codes at 12 bits" / aliased-DNL scoring
     that failed every subsampled candidate."""
-    from circuitopt.sar_explore import evaluate_sar, parse_sar_explore
+    from circuitopt.adc.sar_explore import evaluate_sar, parse_sar_explore
     cfg = parse_sar_explore({
         "variables": {"w": {"min": 1.0, "max": 2.0, "targets": ["W:M1"]}},
         "constraints": {"monotonic": {"min": 1},
@@ -362,12 +362,12 @@ def test_explore_subsampled_scores_the_nominal_circuit_clean():
     assert m["monotonic"] == 1.0
     assert np.isnan(m["max_abs_dnl"]) and np.isnan(m["max_abs_inl"])
     assert np.isnan(m["missing_codes"])
-    from circuitopt.explore import is_feasible
+    from circuitopt.campaign.explore import is_feasible
     assert is_feasible(m, cfg.constraints)
 
 
 def test_mc_subsampled_rows_gate_on_code_errors():
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     cfg = {"sigma_vth0": 0.01, "sweep_points": 4}
     a = sar_mismatch_mc(_spec(), n=2, seed=5, config=cfg, workers=1)
     b = sar_mismatch_mc(_spec(), n=2, seed=5, config=cfg, workers=8)
@@ -399,8 +399,8 @@ def test_mc_compiled_batch_converts_the_subsampled_inputs():
     """The compiled batch must be built on the subsampled vin — without the
     explicit ``vins=`` it silently converts the full 2**n centers and the
     codes/vin lengths disagree."""
-    from circuitopt.sar import _sar_config
-    from circuitopt.sar_mc import _rust_batch_rows
+    from circuitopt.adc.sar import _sar_config
+    from circuitopt.adc.sar_mc import _rust_batch_rows
     spec = _spec()
     cfg = _sar_config(spec, None)
     levels = 1 << cfg["n_bits"]
@@ -448,7 +448,7 @@ def test_cli_sweep_points_requires_mc():
 def test_transitions_locate_the_nominal_carries_cleanly():
     """Nominal sar3: every carry transition measurable, DNL near zero at the
     0.05-LSB tolerance, and byte-identical across worker counts."""
-    from circuitopt.sar import run_sar_transitions
+    from circuitopt.adc.sar import run_sar_transitions
     a = run_sar_transitions(_spec(), workers=1)
     b = run_sar_transitions(_spec(), workers=8)
     assert a["targets"].tolist() == [1, 2, 3, 4, 5]
@@ -461,7 +461,7 @@ def test_transitions_locate_the_nominal_carries_cleanly():
 
 
 def test_transitions_shift_under_gross_comparator_mismatch():
-    from circuitopt.sar import run_sar_transitions
+    from circuitopt.adc.sar import run_sar_transitions
     nominal = run_sar_transitions(_spec(), codes=[2, 4], workers=8)
     shifted = run_sar_transitions(_spec(), codes=[2, 4], workers=8,
                                   mismatch={"M1": 0.3})

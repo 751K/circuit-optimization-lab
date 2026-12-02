@@ -10,7 +10,7 @@
 
 The JSON circuit description separates topology, sizes, bias, and analysis metadata
 from Python source code. Swap circuits by changing JSON files instead of editing
-`circuitopt/ac_solver.py`, `circuitopt/noise_solver.py`, or `circuitopt/transient_solver.py`.
+`circuitopt/analysis/ac_solver.py`, `circuitopt/analysis/noise_solver.py`, or `circuitopt/analysis/transient_solver.py`.
 
 Schema file:
 
@@ -619,12 +619,12 @@ Supported waveform forms:
 ### `analyses`
 
 Optional. Unified analysis-dispatch configuration. Calling
-`circuitopt.analysis_dispatch.run_analysis_suite(spec)` runs configured analyses in
+`circuitopt.analysis.analysis_dispatch.run_analysis_suite(spec)` runs configured analyses in
 the fixed order `ac -> noise -> transient -> pss -> pac -> pnoise`; PAC/PNoise
 automatically reuse or create the required PSS result.
 
 The authoritative option registry for `transient` / `pss` / `pac` / `pnoise`
-lives in `circuitopt.analysis_options`. `analysis_dispatch.py` derives forwarded
+lives in `circuitopt.analysis.analysis_options`. `analysis/analysis_dispatch.py` derives forwarded
 solver kwargs and defaults from that registry, and the JSON schema is regression
 tested against the same registry so new solver options do not silently drift.
 Unknown keys in an `analyses` block are rejected with an error (a typo such as
@@ -740,10 +740,10 @@ periodic inputs get edge breakpoints inserted before the adaptive run.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `adaptive_reltol` | see `adaptive_config.py` | Relative local-error tolerance. |
-| `adaptive_vabstol` | see `adaptive_config.py` | Absolute voltage error tolerance. |
-| `adaptive_iabstol` | see `adaptive_config.py` | Absolute current error tolerance. |
-| `adaptive_max_steps` | see `adaptive_config.py` | Step-count ceiling. |
+| `adaptive_reltol` | see `analysis/adaptive_config.py` | Relative local-error tolerance. |
+| `adaptive_vabstol` | see `analysis/adaptive_config.py` | Absolute voltage error tolerance. |
+| `adaptive_iabstol` | see `analysis/adaptive_config.py` | Absolute current error tolerance. |
+| `adaptive_max_steps` | see `analysis/adaptive_config.py` | Step-count ceiling. |
 | `adaptive_h0` | — | Initial step size. |
 
 #### Native BSIM transient
@@ -896,9 +896,9 @@ strict schema at `schemas/signoff_campaign.schema.json`.
 
 Optional. Design-space exploration configuration — variables to sweep with ranges,
 feasibility constraints (gain, BW, IRN, power, area), and optimization objectives.
-Consumed by `circuitopt.explore` (sample → evaluate → constrain → Pareto-select),
-`circuitopt.dataset` (sample → evaluate every candidate, no filtering — a labeled training
-set), and `circuitopt.optimize` (screen a trained surrogate → verify the shortlist on the
+Consumed by `circuitopt.campaign.explore` (sample → evaluate → constrain → Pareto-select),
+`circuitopt.campaign.dataset` (sample → evaluate every candidate, no filtering — a labeled training
+set), and `circuitopt.campaign.optimize` (screen a trained surrogate → verify the shortlist on the
 solver).
 
 ```json
@@ -928,7 +928,7 @@ solver).
 
 **Target syntax** — beyond `"DEV.W"` / `"DEV.L"` / `"DEV.NF"` (device sizes) and a
 bare bias key, `targets` supports structural design axes (each rebuilds the circuit
-per candidate; consumed by `circuitopt.dataset`/`circuitopt.optimize`, not by `circuitopt.explore`):
+per candidate; consumed by `circuitopt.campaign.dataset`/`circuitopt.campaign.optimize`, not by `circuitopt.campaign.explore`):
 
 | Target | Axis | Notes |
 |--------|------|-------|
@@ -960,10 +960,10 @@ Load and run:
 ```python
 import numpy as np
 
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.ac_solver import ac_solve
-from circuitopt.noise_solver import noise_analysis
-from circuitopt.transient_solver import transient
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.noise_solver import noise_analysis
+from circuitopt.analysis.transient_solver import transient
 
 spec = load_circuit_json("examples/single_stage.json")
 freqs = np.logspace(0, 4, 121)
@@ -980,8 +980,8 @@ tran = transient(spec.sizes, spec.bias, t, topo=spec.topology,
 Or run the analyses configured inside the JSON:
 
 ```python
-from circuitopt.analysis_dispatch import run_analysis_suite
-from circuitopt.circuit_loader import load_circuit_json
+from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+from circuitopt.circuit.circuit_loader import load_circuit_json
 
 spec = load_circuit_json("examples/periodic_rc.json")
 results = run_analysis_suite(spec)
@@ -1007,7 +1007,7 @@ Supported:
 
 Supported (model abstraction):
 
-- Device model registry (`circuitopt/device_model.py`) — ``TransistorModel`` ABC + factory.
+- Device model registry (`circuitopt/circuit/device_model.py`) — ``TransistorModel`` ABC + factory.
   New model types can be added without modifying solver code.
 - NMOS and PMOS across AT4000TG (PMOS-only), SKY130, FreePDK45, and TSMC28HPC+.
 - Per-device model binding via the ``models`` field — mixed OTFT/silicon circuits

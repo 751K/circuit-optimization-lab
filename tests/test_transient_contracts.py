@@ -8,9 +8,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from circuitopt import transient_profile as tp
-from circuitopt import transient_solver as ts
-from circuitopt.topology import Topology
+from circuitopt.analysis import transient_profile as tp
+from circuitopt.analysis import transient_solver as ts
+from circuitopt.circuit.topology import Topology
 
 
 PUBLIC_RESULT_KEYS = {

@@ -1,4 +1,4 @@
-"""LTV transient noise (circuitopt.ltv_noise, Rust kernel) against closed forms
+"""LTV transient noise (circuitopt.analysis.ltv_noise, Rust kernel) against closed forms
 and a dense reference propagation."""
 import math
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("circuitopt_core")
-from circuitopt.ltv_noise import LtvNoise, flicker_taus  # noqa: E402
+from circuitopt.analysis.ltv_noise import LtvNoise, flicker_taus  # noqa: E402
 
 KT = 1.380649e-23 * 300.0
 

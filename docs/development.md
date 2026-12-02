@@ -9,23 +9,23 @@ without breaking another backend.”
 
 | Path | Responsibility |
 |---|---|
-| `circuitopt/circuit_loader.py` | JSON loading and `CircuitSpec` construction |
-| `circuitopt/topology.py` | Circuit graph and element definitions |
-| `circuitopt/device_model.py` | Device-model interface and PDK registry |
-| `circuitopt/device_factory.py` | Per-device model construction and binding |
-| `circuitopt/dc_solver.py` | Nonlinear operating point |
-| `circuitopt/ac_solver.py` / `ac_mna.py` | Small-signal MNA |
-| `circuitopt/noise_solver.py` | Stationary noise |
-| `circuitopt/transient_solver.py` | Native transient dispatch and integration |
-| `circuitopt/pss_solver.py` | Shooting periodic steady state |
-| `circuitopt/pac_solver.py` | Periodic small-signal conversion |
-| `circuitopt/pnoise_solver.py` | Cyclostationary noise |
+| `circuitopt/circuit/circuit_loader.py` | JSON loading and `CircuitSpec` construction |
+| `circuitopt/circuit/topology.py` | Circuit graph and element definitions |
+| `circuitopt/circuit/device_model.py` | Device-model interface and PDK registry |
+| `circuitopt/circuit/device_factory.py` | Per-device model construction and binding |
+| `circuitopt/analysis/dc_solver.py` | Nonlinear operating point |
+| `circuitopt/analysis/ac_solver.py` / `analysis/ac_mna.py` | Small-signal MNA |
+| `circuitopt/analysis/noise_solver.py` | Stationary noise |
+| `circuitopt/analysis/transient_solver.py` | Native transient dispatch and integration |
+| `circuitopt/analysis/pss_solver.py` | Shooting periodic steady state |
+| `circuitopt/analysis/pac_solver.py` | Periodic small-signal conversion |
+| `circuitopt/analysis/pnoise_solver.py` | Cyclostationary noise |
 | `circuitopt/spice/` | HSPICE library parser and elaborator |
 | `circuitopt/compact_models/bsim4/` | Native BSIM4 ABI, shared card cache, and implementation |
 | `circuitopt/pdk/{freepdk45,sky130,tsmc28}/` | PDK-specific model resolution and native device adapters |
 | `circuitopt/ngspice_*.py` | Explicit external ngspice characterization and oracle paths |
-| `circuitopt/dataset.py` | Dataset generation and provenance |
-| `circuitopt/surrogate*.py` / `optimize.py` | Surrogate training and optimization |
+| `circuitopt/campaign/dataset.py` | Dataset generation and provenance |
+| `circuitopt/surrogate*.py` / `campaign/optimize.py` | Surrogate training and optimization |
 | `circuitopt/service/` | Optional local HTTP layer |
 | `rust/crates/` | Compiled core (`co-core`/`co-bsim4`/`co-spice`/`co-pdk`/`co-py`) — the sole compute engine as of v2.0.0; see [Rust Core](#rust-core) below |
 | `examples/` | Runnable circuits and scripts |
@@ -220,15 +220,15 @@ release workflow rejects a tag that does not match the canonical version.
 ### Adding a JSON field
 
 1. Update `schemas/circuit.schema.json`.
-2. Update `circuitopt/circuit_loader.py`.
+2. Update `circuitopt/circuit/circuit_loader.py`.
 3. Thread the field through `CircuitSpec` or the relevant analysis configuration.
 4. Add schema, loader, and behavior tests.
 5. Update both JSON format documents.
 
 ### Adding an analysis option
 
-1. Define and validate it in `analysis_options.py`.
-2. Route it through `analysis_dispatch.py`.
+1. Define and validate it in `analysis/analysis_options.py`.
+2. Route it through `analysis/analysis_dispatch.py`.
 3. Add solver-level and CLI-level tests.
 4. Update the CLI and JSON references.
 

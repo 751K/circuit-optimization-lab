@@ -1,7 +1,7 @@
-"""circuitopt.startup.power_up on an RC divider (closed form, no PDK)."""
+"""circuitopt.analysis.startup.power_up on an RC divider (closed form, no PDK)."""
 import pytest
 
-from circuitopt.startup import power_up
+from circuitopt.analysis.startup import power_up
 
 
 def divider(c_out=1e-12):

@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 from circuitopt import diagnostics
-from circuitopt.pnoise_solver import _time_domain_pnoise_adjoint
+from circuitopt.analysis.pnoise_solver import _time_domain_pnoise_adjoint
 
 
 def _synthetic_linearization(ns=3, N=64, fundamental=225.0, seed=0):

@@ -4,8 +4,8 @@ import math
 import numpy as np
 import pytest
 
-from circuitopt.dc_measurements import device_op_table
-from circuitopt.frequency_metrics import integrated_rms, noise_contributions
+from circuitopt.analysis.dc_measurements import device_op_table
+from circuitopt.analysis.frequency_metrics import integrated_rms, noise_contributions
 
 
 def test_integrated_rms_matches_closed_form_and_ignores_the_grid():
@@ -60,9 +60,9 @@ def test_otft_ss_and_regions_are_the_engine_device_at_its_solved_state():
     """``ss`` and ``operating_regions`` of a Verilog-A OTFT come from the
     engine's own evaluation reduced onto the device terminals -- the device
     every analysis solves -- not from a second (condensed) model."""
-    from circuitopt.ac_solver import ac_solve
-    from circuitopt.dc_measurements import operating_regions
-    from circuitopt.topology import AFE_TOPO
+    from circuitopt.analysis.ac_solver import ac_solve
+    from circuitopt.analysis.dc_measurements import operating_regions
+    from circuitopt.circuit.topology import AFE_TOPO
 
     r = ac_solve(_AFE_SIZES, _AFE_BIAS, np.logspace(-2, 4, 20))
     engine = r._engine_small_signal

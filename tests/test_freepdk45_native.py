@@ -24,7 +24,7 @@ pytestmark = [
 
 
 def _spec(*, driven=False):
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     with open(_CFG, encoding="utf-8") as handle:
         config = json.load(handle)
@@ -34,7 +34,7 @@ def _spec(*, driven=False):
 
 
 def test_native_devices_load_flat_version_4_cards_without_ngspice(monkeypatch):
-    from circuitopt.device_model import create_transistor, get_model_class, list_pdks
+    from circuitopt.circuit.device_model import create_transistor, get_model_class, list_pdks
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     assert "freepdk45" in list_pdks()
@@ -91,7 +91,7 @@ def test_native_card_bundle_cache_reuses_immutable_cards():
 
 
 def test_native_single_devices_are_finite_conservative_and_noisy(monkeypatch):
-    from circuitopt.device_model import create_transistor
+    from circuitopt.circuit.device_model import create_transistor
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     devices = (
@@ -113,7 +113,7 @@ def test_native_single_devices_are_finite_conservative_and_noisy(monkeypatch):
 
 def test_native_batch_abi_matches_individual_evaluation(monkeypatch):
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
-    from circuitopt.device_model import create_transistor
+    from circuitopt.circuit.device_model import create_transistor
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     assert NativeBsim4Backend.abi_version == 2
@@ -147,8 +147,8 @@ def test_native_batch_abi_matches_individual_evaluation(monkeypatch):
 
 
 def test_native_5t_ota_dc_ac_and_noise_without_ngspice(monkeypatch):
-    from circuitopt.ac_solver import ac_solve
-    from circuitopt.noise_solver import noise_analysis
+    from circuitopt.analysis.ac_solver import ac_solve
+    from circuitopt.analysis.noise_solver import noise_analysis
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     spec, config = _spec()
@@ -181,7 +181,7 @@ def test_native_5t_ota_dc_ac_and_noise_without_ngspice(monkeypatch):
 
 
 def test_native_5t_ota_transient_without_ngspice(monkeypatch):
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     spec, _ = _spec(driven=True)
@@ -212,7 +212,7 @@ def test_native_5t_ota_transient_without_ngspice(monkeypatch):
 
 
 def test_native_5t_ota_adaptive_gear2_uses_nonuniform_grid(monkeypatch):
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     spec, _ = _spec(driven=True)
@@ -271,8 +271,8 @@ def test_native_5t_ota_adaptive_gear2_uses_nonuniform_grid(monkeypatch):
 
 
 def test_native_mdac_adaptive_lte_ignores_algebraic_branch_currents(monkeypatch):
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.transient_solver import transient
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.analysis.transient_solver import transient
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     spec = load_circuit_json(
@@ -324,7 +324,7 @@ def test_native_5t_ota_rust_grid_transient(monkeypatch):
     (R7: the numba bsim transient and the import-sabotage scaffolding that
     guarded against silently falling back to it were removed with the engine.)
     """
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     spec, _ = _spec(driven=True)
     monkeypatch.setenv("CIRCUIT_BSIM4_BACKEND", "rust")
@@ -370,7 +370,7 @@ def test_native_5t_ota_rust_grid_transient(monkeypatch):
 def test_native_transient_uses_rust_terminal_history_without_scalar_replay(monkeypatch):
     """Accepted Rust states carry I/Q history; Python must not re-evaluate MOS."""
     from circuitopt.pdk.freepdk45.device import _Fp45NativeFet
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     def unexpected_scalar_replay(*_args, **_kwargs):
         raise AssertionError("native transient replayed a scalar BSIM evaluation")
@@ -415,7 +415,7 @@ def test_native_transient_uses_rust_terminal_history_without_scalar_replay(monke
 
 
 def test_native_5t_ota_pss_without_ngspice(monkeypatch):
-    from circuitopt.pss_solver import pss_solve
+    from circuitopt.analysis.pss_solver import pss_solve
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/ngspice")
     spec, _ = _spec()

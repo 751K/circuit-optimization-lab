@@ -1,4 +1,4 @@
-"""Lock the corner / mismatch / latch tooling (circuitopt.corners).
+"""Lock the corner / mismatch / latch tooling (circuitopt.campaign.corners).
 
 On the Verilog-A device neither the drawn nor the re-sized AFE has a latched
 equilibrium under mismatch: the worst-case latch_screen and the mismatch MC both
@@ -7,8 +7,8 @@ return to the kicked operating point from a split seed.
 import numpy as np
 import pytest
 
-import circuitopt.corners as corners_mod
-from circuitopt.corners import (
+import circuitopt.campaign.corners as corners_mod
+from circuitopt.campaign.corners import (
     AFE_PAIRS,
     CORNERS,
     corner_table,
@@ -18,7 +18,7 @@ from circuitopt.corners import (
     metrics,
     mismatch_mc,
 )
-from circuitopt.device_factory import dev_corner
+from circuitopt.circuit.device_factory import dev_corner
 
 # fast coarse grid for the test (the tools accept a freqs override)
 FREQS = np.logspace(-2, 4, 41)
@@ -125,7 +125,7 @@ def test_corner_table_from_dict_picks_each_familys_own_corner_names():
     import json
     from pathlib import Path
 
-    from circuitopt.corners import circuit_corner_names
+    from circuitopt.campaign.corners import circuit_corner_names
 
     examples = Path(__file__).resolve().parent.parent / "examples"
     otft = json.loads((examples / "afe_explore.json").read_text())
@@ -153,7 +153,7 @@ def test_corner_table_from_dict_rejects_a_pvt_axis_an_otft_circuit_lacks():
     import json
     from pathlib import Path
 
-    from circuitopt.corners import pvt_axes_error
+    from circuitopt.campaign.corners import pvt_axes_error
 
     examples = Path(__file__).resolve().parent.parent / "examples"
     otft = json.loads((examples / "afe_explore.json").read_text())
@@ -166,7 +166,7 @@ def test_corner_table_from_dict_rejects_a_pvt_axis_an_otft_circuit_lacks():
 def test_pvt_axes_error_is_the_single_wording_both_surfaces_quote():
     # The CLI raises SystemExit and the service raises a 422; the sentence a user
     # reads must not depend on which one they happened to be using.
-    from circuitopt.corners import pvt_axes_error
+    from circuitopt.campaign.corners import pvt_axes_error
 
     assert pvt_axes_error(silicon=True) is None
     message = pvt_axes_error(silicon=False)

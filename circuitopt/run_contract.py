@@ -559,7 +559,7 @@ def _phase_margin_measurement(spec, ac: Mapping[str, Any], cfg: Mapping[str, Any
     loop_gain = polarity * return_scale * returned / reference
     _require_finite(loop_gain, "phase_margin.loop_gain", "signoff")
 
-    from .frequency_metrics import phase_margin, unity_gain_freq
+    from .analysis.frequency_metrics import phase_margin, unity_gain_freq
 
     freqs = np.asarray(ac["freqs"], float)
     ugf = float(unity_gain_freq(freqs, loop_gain))
@@ -866,7 +866,7 @@ def _saturation_measurement(
                 f"saturation checkpoint {name!r} at {time:g} s is outside "
                 f"transient range [{float(t[0]):g}, {float(t[-1]):g}] s")
     devices = spec.binding().build(spec.sizes)
-    from .dc_measurements import operating_regions
+    from .analysis.dc_measurements import operating_regions
 
     checkpoint_metrics = {}
     passed = True
@@ -901,7 +901,7 @@ def summarize_design_metrics(
     out: dict[str, dict] = {}
     ac = results.get("ac")
     if ac is not None:
-        from .frequency_metrics import unity_gain_freq
+        from .analysis.frequency_metrics import unity_gain_freq
 
         out["gain"] = metric(float(ac["Av_dc_dB"]), "dB")
         ugf = float(unity_gain_freq(ac["freqs"], ac["response"]))

@@ -132,7 +132,7 @@ PNoise 会保留端口间相关性，并从模型中提取 flicker 指数，不�
 
 ngspice 只保留为独立 oracle。需要交叉核对时，显式使用
 `tsmc28hpcp_ngspice.nmos` / `tsmc28hpcp_ngspice.pmos`，或调用
-`circuitopt.ngspice_ac` 中的完整电路 helper。只有这条 oracle 路径需要
+`circuitopt.oracle.ngspice_ac` 中的完整电路 helper。只有这条 oracle 路径需要
 `NGSPICE_BIN`。
 
 oracle 网表按 HSPICE 的定义重新声明了 `.func pwr(x,y)`，即 `sign(x)*|x|^y`。ngspice 内置的

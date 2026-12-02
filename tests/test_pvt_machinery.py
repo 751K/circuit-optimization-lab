@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import ngspice_binary
+from circuitopt.oracle.ngspice_char import ngspice_binary
 from circuitopt.toolchain import pdk_root
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ def _norm(deck: str) -> str:
 
 # ── 1a. sf/fs per-polarity current sanity on the grid path ─────────────────────
 def test_grid_sf_fs_mix_currents_match_ss_ff_per_polarity():
-    from circuitopt.device_model import create_device
+    from circuitopt.circuit.device_model import create_device
 
     def nmos(corner):
         return create_device("freepdk45.nmos", W=1.0, L=0.05, corner=corner).get_Idc(0.0, 0.6, 0.6)
@@ -62,9 +62,9 @@ def test_grid_sf_fs_mix_currents_match_ss_ff_per_polarity():
 def test_corner_names_case_insensitive_and_typos_rejected_on_both_paths():
     """'SF' must behave as 'sf' and a typo ('sx') must raise ValueError on BOTH the
     grid path and the ngspice render path — never a silent nom fallback."""
-    from circuitopt.device_model import create_device
-    from circuitopt.freepdk45_model import normalize_corner
-    from circuitopt.ngspice_render import resolve_freepdk45_cards
+    from circuitopt.circuit.device_model import create_device
+    from circuitopt.oracle.freepdk45_model import normalize_corner
+    from circuitopt.oracle.ngspice_render import resolve_freepdk45_cards
     # grid path: 'SF' == 'sf', 'TT' -> tt (nom card), ''/None -> nom, unknown raises.
     i_sf = create_device("freepdk45.nmos", W=1.0, L=0.05, corner="sf").get_Idc(0.0, 0.6, 0.6)
     i_up = create_device("freepdk45.nmos", W=1.0, L=0.05, corner="SF").get_Idc(0.0, 0.6, 0.6)
@@ -83,7 +83,7 @@ def test_corner_names_case_insensitive_and_typos_rejected_on_both_paths():
 
 # ── 1b. sf/fs on a tiny 2-transistor ngspice .op ───────────────────────────────
 def _two_fet_spec():
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     return circuit_from_dict({
         "name": "sf_fs_pair",
         "solved": ["DN", "DP"],
@@ -100,7 +100,7 @@ def _two_fet_spec():
 
 
 def _op_id(spec, corner):
-    from circuitopt.ngspice_ac import op_ngspice
+    from circuitopt.oracle.ngspice_ac import op_ngspice
     b = spec.binding().at_corner(corner)
     op = op_ngspice(spec.sizes, spec.bias, topo=spec.topology, nf=spec.nf,
                     model_types=b.model_types, device_kwargs=b.device_kwargs)
@@ -122,7 +122,7 @@ def test_ngspice_op_sf_fs_currents_track_per_polarity_corner():
 
 
 def test_sf_deck_includes_both_card_directories():
-    from circuitopt.ngspice_render import resolve_freepdk45_cards
+    from circuitopt.oracle.ngspice_render import resolve_freepdk45_cards
     spec = _two_fet_spec()
     b = spec.binding().at_corner("sf")
     _c, cards, _p = resolve_freepdk45_cards(b.model_types, b.device_kwargs,
@@ -132,7 +132,7 @@ def test_sf_deck_includes_both_card_directories():
 
 # ── 2. backward-compat: nom/ss/ff transient decks byte-identical ───────────────
 def _render_tran(spec, tgrid, corner=None, **kw):
-    from circuitopt.ngspice_transient import render_freepdk45_transient_netlist
+    from circuitopt.oracle.ngspice_transient import render_freepdk45_transient_netlist
     return render_freepdk45_transient_netlist(
         spec.sizes, spec.bias, tgrid, topo=spec.topology, output_path="OUT.dat",
         nf=spec.nf, model_types=spec.model_types, device_kwargs=spec.device_kwargs,
@@ -140,7 +140,7 @@ def _render_tran(spec, tgrid, corner=None, **kw):
 
 
 def test_transient_decks_byte_identical_to_pre_change_goldens():
-    from circuitopt.circuit_loader import circuit_from_dict, load_circuit_json
+    from circuitopt.circuit.circuit_loader import circuit_from_dict, load_circuit_json
     spec = load_circuit_json(ROOT / "examples" / "freepdk45_5t_ota.json")
     tgrid = np.linspace(0.0, 10e-9, 11)
     inputs = {"vip": np.full(11, 0.56), "vin": np.full(11, 0.54)}
@@ -165,7 +165,7 @@ def test_transient_decks_byte_identical_to_pre_change_goldens():
 
 # ── 3. ac_ngspice ──────────────────────────────────────────────────────────────
 def _rc_topo(R=1e3, C=1e-12):
-    from circuitopt.topology import Topology
+    from circuitopt.circuit.topology import Topology
     return Topology(solved=["IN", "OUT"], devices=[], rails={"GND": 0.0}, outputs=("OUT",),
                     vsources=[("VIN", "IN", "GND", 0.0)],
                     resistors=[("R1", "IN", "OUT", R)],
@@ -173,7 +173,7 @@ def _rc_topo(R=1e3, C=1e-12):
 
 
 def test_ac_ngspice_rc_lowpass_matches_analytic():
-    from circuitopt.ngspice_ac import ac_ngspice, ac_response
+    from circuitopt.oracle.ngspice_ac import ac_ngspice, ac_response
     R, C = 1e3, 1e-12
     topo = _rc_topo(R, C)
     res = ac_ngspice({}, {}, topo=topo, acmag={"VIN": (1.0, 0.0)},
@@ -189,8 +189,8 @@ def test_ac_ngspice_rc_lowpass_matches_analytic():
 
 
 def test_ac_ngspice_fd_ota_gain_ugbw_pm():
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.ngspice_ac import ac_ngspice, ac_response, peak_gain_db, \
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.oracle.ngspice_ac import ac_ngspice, ac_response, peak_gain_db, \
         unity_gain_freq, phase_margin
     spec = load_circuit_json(ROOT / "examples" / "freepdk45_fd_ota.json")
     seed = spec.topology.dc_guesses[0]
@@ -213,8 +213,8 @@ def test_ac_ngspice_fd_ota_gain_ugbw_pm():
 
 # ── 4. noise_ngspice ─────────────────────────────────────────────────────────
 def test_noise_ngspice_bare_resistor_is_4kTR():
-    from circuitopt.topology import Topology
-    from circuitopt.ngspice_ac import noise_ngspice
+    from circuitopt.circuit.topology import Topology
+    from circuitopt.oracle.ngspice_ac import noise_ngspice
     R = 1000.0
     topo = Topology(solved=["IN", "OUT"], devices=[], rails={"GND": 0.0}, outputs=("OUT",),
                     vsources=[("VIN", "IN", "GND", 0.0)],
@@ -228,8 +228,8 @@ def test_noise_ngspice_bare_resistor_is_4kTR():
 
 
 def test_noise_ngspice_can_disable_testbench_dc_helper_noise():
-    from circuitopt.topology import Topology
-    from circuitopt.ngspice_ac import noise_ngspice
+    from circuitopt.circuit.topology import Topology
+    from circuitopt.oracle.ngspice_ac import noise_ngspice
     topo = Topology(solved=["IN", "OUT"], devices=[], rails={"GND": 0.0},
                     outputs=("OUT",), vsources=[("VIN", "IN", "GND", 0.0)],
                     resistors=[("RHELP", "IN", "OUT", 1e3),
@@ -244,8 +244,8 @@ def test_noise_ngspice_can_disable_testbench_dc_helper_noise():
 
 # ── 5. op_ngspice ────────────────────────────────────────────────────────────
 def test_op_ngspice_saturation_and_triode_region_check():
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.ngspice_ac import op_ngspice
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.oracle.ngspice_ac import op_ngspice
     spec = circuit_from_dict({
         "name": "optest", "solved": ["D", "DT"],
         "rails": {"VDD": "VDD", "GND": 0.0, "VG": "VG", "VDLOW": "VDLOW"},
@@ -268,8 +268,8 @@ def test_op_ngspice_saturation_and_triode_region_check():
 
 # ── 6. loop_gain_ngspice on an analytic single-pole loop ──────────────────────
 def test_loop_gain_ngspice_single_pole_matches_analytic():
-    from circuitopt.topology import Topology
-    from circuitopt.ngspice_ac import loop_gain_ngspice
+    from circuitopt.circuit.topology import Topology
+    from circuitopt.oracle.ngspice_ac import loop_gain_ngspice
     gm, R, C = 1e-3, 1e5, 1e-12
     # gm block (VCCS) into an R||C load; unity feedback (VCVS mu=+1) closes a negative
     # loop given ngspice's VCCS current sense; Vinj breaks the loop at the high-Z gm
@@ -301,7 +301,7 @@ def _tian_two_pole_loop(gate_shunt_farad):
     single-injection high-Z premise right around loop crossover; 0.0 keeps the gate
     ideally high-Z (VCVS control input only). Analytic loop gain:
     T(s) = 100 / ((1 + s/w1) * (1 + s*900*Cg)),  w1 = 2*pi*10 kHz."""
-    from circuitopt.topology import Topology
+    from circuitopt.circuit.topology import Topology
     caps = [("C1", "P1", "GND", 15.9155e-9)]
     if gate_shunt_farad:
         caps.append(("CG", "X", "GND", gate_shunt_farad))
@@ -330,7 +330,7 @@ def test_loop_gain_tian_matches_analytic_where_single_injection_fails():
     Cgg kills single voltage injection. Tian must still track the closed form;
     the legacy probe must NOT (that deviation is what makes this test able to
     discriminate at all)."""
-    from circuitopt.ngspice_ac import loop_gain_ngspice, loop_gain_tian_ngspice
+    from circuitopt.oracle.ngspice_ac import loop_gain_ngspice, loop_gain_tian_ngspice
     cg = 1.7684e-9
     topo = _tian_two_pole_loop(cg)
     tian = loop_gain_tian_ngspice({}, {}, topo=topo, inject="Vinj",
@@ -355,8 +355,8 @@ def test_loop_gain_tian_differential_mirror_probe_matches_analytic():
     mirror and inject an anti-phase counter current so the P-side measurements stay
     the differential half-circuit's Tian quantities. Both halves here are identical
     two-pole loops with the gate shunt, so the analytic T is the same closed form."""
-    from circuitopt.topology import Topology
-    from circuitopt.ngspice_ac import loop_gain_tian_ngspice
+    from circuitopt.circuit.topology import Topology
+    from circuitopt.oracle.ngspice_ac import loop_gain_tian_ngspice
     cg = 1.7684e-9
     topo = Topology(
         solved=["X", "FB", "Y", "P1", "OUT", "XN", "FBN", "YN", "P1N", "OUTN"],
@@ -382,7 +382,7 @@ def test_loop_gain_tian_differential_mirror_probe_matches_analytic():
 def test_loop_gain_tian_agrees_with_single_injection_at_high_z_break():
     """With a truly high-impedance gate side (no shunt) the legacy premise holds:
     both probes must reproduce the closed form."""
-    from circuitopt.ngspice_ac import loop_gain_ngspice, loop_gain_tian_ngspice
+    from circuitopt.oracle.ngspice_ac import loop_gain_ngspice, loop_gain_tian_ngspice
     topo = _tian_two_pole_loop(0.0)
     tian = loop_gain_tian_ngspice({}, {}, topo=topo, inject="Vinj",
                                   fstart=1e2, fstop=1e7, points=10)
@@ -412,8 +412,8 @@ def test_loop_gain_tian_chained_one_process_matches_two_process(monkeypatch):
     """chain=True must fold the Tian v-/i-injection pair into ONE ngspice process
     (second sweep via ``alter @src[acmag]``) and reproduce the two-process result
     on the analytic two-pole loop — including the differential-mirror probe."""
-    import circuitopt.ngspice_ac as ngac
-    from circuitopt.ngspice_ac import loop_gain_tian_ngspice
+    import circuitopt.oracle.ngspice_ac as ngac
+    from circuitopt.oracle.ngspice_ac import loop_gain_tian_ngspice
     counter = _count_runs(monkeypatch, ngac)
     cg = 1.7684e-9
     topo = _tian_two_pole_loop(cg)
@@ -433,7 +433,7 @@ def test_loop_gain_tian_chained_one_process_matches_two_process(monkeypatch):
 
     # Differential double-break probe: the pre-set "ac 0 <phase>" mirror source
     # must stay inert in run 1 and carry the anti-phase injection in run 2.
-    from circuitopt.topology import Topology
+    from circuitopt.circuit.topology import Topology
     mirror = Topology(
         solved=["X", "FB", "Y", "P1", "OUT", "XN", "FBN", "YN", "P1N", "OUTN"],
         devices=[], rails={"GND": 0.0}, outputs=("OUT",),
@@ -462,8 +462,8 @@ def test_loop_gain_tian_chained_one_process_matches_two_process(monkeypatch):
 def test_loop_gain_tian_env_toggle_read_at_call_time(monkeypatch):
     """CIRCUITOPT_NGSPICE_CHAIN: unset/"1" -> one process, "0" -> two; the
     ``chain`` kwarg overrides the env in both directions."""
-    import circuitopt.ngspice_ac as ngac
-    from circuitopt.ngspice_ac import loop_gain_tian_ngspice
+    import circuitopt.oracle.ngspice_ac as ngac
+    from circuitopt.oracle.ngspice_ac import loop_gain_tian_ngspice
     counter = _count_runs(monkeypatch, ngac)
     topo = _tian_two_pole_loop(0.0)
     kw = dict(topo=topo, inject="Vinj", fstart=1e3, fstop=1e6, points=5)
@@ -487,7 +487,7 @@ def test_loop_gain_tian_env_toggle_read_at_call_time(monkeypatch):
 def _pwl_rc_topo():
     """RC testbench with a PWL-driven input source plus a constant 'hold' source
     (stand-in for the MDAC hold clocks, identical across cases -> never altered)."""
-    from circuitopt.topology import Topology
+    from circuitopt.circuit.topology import Topology
     return Topology(
         solved=["IN", "OUT", "H"], devices=[], rails={"GND": 0.0}, outputs=("OUT",),
         vsources=[("VIN", "IN", "GND", "vin"), ("VH", "H", "GND", "hold")],
@@ -500,8 +500,8 @@ def test_transient_chain_matches_per_process_runs(monkeypatch):
     process per case: same waveforms, branch currents and result shape.  Case 3
     has a DIFFERENT t=0 input value, so the chained process must redo the
     ``.nodeset``-seeded DC solve for that tran, not reuse the previous state."""
-    import circuitopt.ngspice_transient as ngtr
-    from circuitopt.ngspice_transient import transient_ngspice, transient_ngspice_chain
+    import circuitopt.oracle.ngspice_transient as ngtr
+    from circuitopt.oracle.ngspice_transient import transient_ngspice, transient_ngspice_chain
     topo = _pwl_rc_topo()
     n = 101
     tg = np.linspace(0.0, 5e-9, n)
@@ -537,7 +537,7 @@ def test_transient_chain_matches_per_process_runs(monkeypatch):
 
 
 def test_transient_chain_rejects_non_input_variation():
-    from circuitopt.ngspice_transient import transient_ngspice_chain
+    from circuitopt.oracle.ngspice_transient import transient_ngspice_chain
     topo = _pwl_rc_topo()
     n = 11
     tg = np.linspace(0.0, 5e-9, n)
@@ -555,7 +555,7 @@ def test_chained_pwl_compression_is_exact_and_guarded():
     linear function (endpoints + ramp edge preserved bit-exactly) and the alter
     builder must never emit a line past ngspice's silent ~1000-word command
     cliff — compress when possible, refuse loudly otherwise."""
-    from circuitopt.ngspice_transient import (
+    from circuitopt.oracle.ngspice_transient import (
         _NGSPICE_CMD_MAX_WORDS, _alter_pwl_line, _compress_pwl_tokens)
     t = np.linspace(0.0, 5e-9, 501)
     v = np.full(501, 0.478125); v[0] = 0.45          # bp1-style step, h=0.45
@@ -580,9 +580,9 @@ def test_temperature_trends_monotonic():
     """At these overdrive/gain biases FreePDK45 is mobility-dominated, so both the
     device current and the OTA gain fall MONOTONICALLY as temperature rises
     (-40 -> 27 -> 125 C)."""
-    from circuitopt.device_model import create_device
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.ngspice_ac import ac_ngspice, ac_response, peak_gain_db
+    from circuitopt.circuit.device_model import create_device
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.oracle.ngspice_ac import ac_ngspice, ac_response, peak_gain_db
     temps_k = [233.15, 300.15, 398.15]
 
     ids = [create_device("freepdk45.nmos", W=1.0, L=0.05, corner="nom",

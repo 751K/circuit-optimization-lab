@@ -7,7 +7,7 @@
 
 ## 目的
 
-JSON 电路描述用于把电路拓扑、尺寸、偏置和分析元数据从 Python 源码中抽出来。这样换电路时优先修改 JSON，而不是修改 `circuitopt/ac_solver.py`、`circuitopt/noise_solver.py` 或 `circuitopt/transient_solver.py`。
+JSON 电路描述用于把电路拓扑、尺寸、偏置和分析元数据从 Python 源码中抽出来。这样换电路时优先修改 JSON，而不是修改 `circuitopt/analysis/ac_solver.py`、`circuitopt/analysis/noise_solver.py` 或 `circuitopt/analysis/transient_solver.py`。
 
 当前 schema 文件位于：
 
@@ -577,12 +577,12 @@ tran = transient(sizes, bias, t, topo=topology,
 
 ### `analyses`
 
-可选。统一分析 dispatch 配置。调用 `circuitopt.analysis_dispatch.run_analysis_suite(spec)`
+可选。统一分析 dispatch 配置。调用 `circuitopt.analysis.analysis_dispatch.run_analysis_suite(spec)`
 会按 `ac -> noise -> transient -> pss -> pac -> pnoise` 顺序运行已配置的分析；
 PAC/PNoise 需要 PSS 时会自动复用或先运行 PSS。
 
 `transient` / `pss` / `pac` / `pnoise` 的权威 option registry 位于
-`circuitopt.analysis_options`。`analysis_dispatch.py` 从这个 registry 派生转发到
+`circuitopt.analysis.analysis_options`。`analysis/analysis_dispatch.py` 从这个 registry 派生转发到
 solver 的 kwargs 和默认值；JSON schema 也用测试和同一 registry 对齐，避免新增
 solver 参数后 dispatch/schema/docs 继续漂移。
 `analyses` 块中的未知选项会直接报错（例如把 `max_sideband` 拼成 `max_sidebands`
@@ -692,10 +692,10 @@ dispatch 随后转发下列选项。pulse/square 周期输入会在自适应运�
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
-| `adaptive_reltol` | 见 `adaptive_config.py` | 相对局部误差容差。 |
-| `adaptive_vabstol` | 见 `adaptive_config.py` | 电压绝对误差容差。 |
-| `adaptive_iabstol` | 见 `adaptive_config.py` | 电流绝对误差容差。 |
-| `adaptive_max_steps` | 见 `adaptive_config.py` | 步数上限。 |
+| `adaptive_reltol` | 见 `analysis/adaptive_config.py` | 相对局部误差容差。 |
+| `adaptive_vabstol` | 见 `analysis/adaptive_config.py` | 电压绝对误差容差。 |
+| `adaptive_iabstol` | 见 `analysis/adaptive_config.py` | 电流绝对误差容差。 |
+| `adaptive_max_steps` | 见 `analysis/adaptive_config.py` | 步数上限。 |
 | `adaptive_h0` | — | 初始步长。 |
 
 #### 原生 BSIM 瞬态
@@ -824,8 +824,8 @@ PM 的 `injection_source` 必须是断在两个 solved 节点之间的恒定 0 V
 ### `explore`
 
 可选。设计空间探索配置——待扫描的变量及范围、可行性约束（gain/BW/IRN/power/area）、
-优化目标。被 `circuitopt.explore`（采样→评估→约束→Pareto 选择）、`circuitopt.dataset`
-（采样→评估每个候选、不过滤——产出带标签的训练集）、`circuitopt.optimize`（用训练好的
+优化目标。被 `circuitopt.campaign.explore`（采样→评估→约束→Pareto 选择）、`circuitopt.campaign.dataset`
+（采样→评估每个候选、不过滤——产出带标签的训练集）、`circuitopt.campaign.optimize`（用训练好的
 surrogate 筛选→校验入围候选）三处消费。
 
 ```json
@@ -853,8 +853,8 @@ surrogate 筛选→校验入围候选）三处消费。
   "num": <点数>}`（对数间隔）。
 
 **target 语法**——除了 `"DEV.W"` / `"DEV.L"` / `"DEV.NF"`（器件尺寸）和裸 bias key，
-`targets` 还支持结构化设计轴（每个都会逐候选重建电路；由 `circuitopt.dataset`/
-`circuitopt.optimize` 消费，`circuitopt.explore` 不支持）：
+`targets` 还支持结构化设计轴（每个都会逐候选重建电路；由 `circuitopt.campaign.dataset`/
+`circuitopt.campaign.optimize` 消费，`circuitopt.campaign.explore` 不支持）：
 
 | Target | 轴 | 说明 |
 |--------|------|-------|
@@ -888,10 +888,10 @@ examples/freepdk45_sar3.json      # FreePDK45 全差分 3-bit SAR ADC —— 全
 ```python
 import numpy as np
 
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.ac_solver import ac_solve
-from circuitopt.noise_solver import noise_analysis
-from circuitopt.transient_solver import transient
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.noise_solver import noise_analysis
+from circuitopt.analysis.transient_solver import transient
 
 spec = load_circuit_json("examples/single_stage.json")
 freqs = np.logspace(0, 4, 121)
@@ -908,8 +908,8 @@ tran = transient(spec.sizes, spec.bias, t, topo=spec.topology,
 或直接运行 JSON 内配置的分析：
 
 ```python
-from circuitopt.analysis_dispatch import run_analysis_suite
-from circuitopt.circuit_loader import load_circuit_json
+from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+from circuitopt.circuit.circuit_loader import load_circuit_json
 
 spec = load_circuit_json("examples/periodic_rc.json")
 results = run_analysis_suite(spec)
@@ -932,7 +932,7 @@ pnoise_irn = results["pnoise"]["irn_uV_band"]
 - transient gate waveform 和 node waveform。
 - 从 JSON dispatch 周期 PSS/PAC/PNoise。
 - DC 初值。
-- 器件模型抽象（``circuitopt/device_model.py``）——支持新增模型类型而不改求解器代码。
+- 器件模型抽象（``circuitopt/circuit/device_model.py``）——支持新增模型类型而不改求解器代码。
 - NMOS 和 PMOS 覆盖 AT4000TG OTFT（仅 PMOS）以及 SKY130、FreePDK45、
   TSMC28HPC+ 三套硅 PDK。
 - 通过 `models` 字段做逐器件模型绑定——混合 OTFT/硅电路；每个 MOS 都必须显式给出
@@ -947,4 +947,4 @@ pnoise_irn = results["pnoise"]["irn_uV_band"]
 - 层次化子电路。
 - 任意用户电路 SPICE 网表导入。项目内部 HSPICE 解析器当前只用于受支持的本地模型库展开。
 
-电路描述能力的扩展通过 ``circuitopt/device_model.py``（器件模型注册表）和 ``circuitopt/ac_mna.py``（MNA 电压源 / VCCS / VCVS / CCCS / CCVS stamp 原语）实现。
+电路描述能力的扩展通过 ``circuitopt/circuit/device_model.py``（器件模型注册表）和 ``circuitopt/analysis/ac_mna.py``（MNA 电压源 / VCCS / VCVS / CCCS / CCVS stamp 原语）实现。

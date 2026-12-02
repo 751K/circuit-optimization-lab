@@ -404,7 +404,7 @@ pub fn capacitances(p: &Params, vs: f64, vd: f64, vg: f64, vs1: f64, vd1: f64) -
 
 /// Channel transconductance from `_eval_channel['gm']` (analytic), used only by
 /// the drain-current noise PSD. Order-preserving port of
-/// `PMOS_TFT._eval_channel` (`circuitopt/pmos_tft_model.py`).
+/// `PMOS_TFT._eval_channel` (`circuitopt/circuit/pmos_tft_model.py`).
 pub fn channel_gm(p: &Params, vs: f64, vd: f64, vg: f64, vs1: f64, vd1: f64) -> f64 {
     let _ = (vs, vs1);
     let v_d = if vd1 > vd { vd } else { vd1 };

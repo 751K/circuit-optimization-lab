@@ -5,23 +5,23 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import circuitopt.analysis_dispatch as dispatch_mod
-from circuitopt.ac_solver import ac_solve
-from circuitopt.analysis_options import (
+import circuitopt.analysis.analysis_dispatch as dispatch_mod
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.analysis_options import (
     known_keys,
     option_names,
     schema_properties,
     validate_analysis_cfg,
 )
-from circuitopt.analysis_dispatch import run_analysis_suite
-from circuitopt.circuit_loader import circuit_from_dict, load_circuit_json
-from circuitopt.corners import CORNERS
-from circuitopt.noise_solver import _KB, _TEMP, band_rms, noise_analysis
-from circuitopt.pac_solver import pac_solve
-from circuitopt.pnoise_solver import pnoise_solve
-from circuitopt.pss_solver import pss_solve
-from circuitopt.topology import AFE_TOPO
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+from circuitopt.circuit.circuit_loader import circuit_from_dict, load_circuit_json
+from circuitopt.campaign.corners import CORNERS
+from circuitopt.analysis.noise_solver import _KB, _TEMP, band_rms, noise_analysis
+from circuitopt.analysis.pac_solver import pac_solve
+from circuitopt.analysis.pnoise_solver import pnoise_solve
+from circuitopt.analysis.pss_solver import pss_solve
+from circuitopt.circuit.topology import AFE_TOPO
+from circuitopt.analysis.transient_solver import transient
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -547,8 +547,8 @@ def test_retired_transient_knobs_are_rejected():
     # one must fail loudly rather than run as if it had taken effect.
     import inspect
 
-    from circuitopt.analysis_options import validate_analysis_cfg
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.analysis_options import validate_analysis_cfg
+    from circuitopt.analysis.transient_solver import transient
 
     retired = ("flat_max_step", "max_retry_subdivisions", "fallback_full_jacobian",
                "fallback_least_squares", "fallback_tol", "edge_mask", "rail_margin",

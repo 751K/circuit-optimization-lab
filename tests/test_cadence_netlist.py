@@ -27,7 +27,7 @@ import pytest
 
 from circuitopt.cadence_netlist import (gen_amp_netlist, gen_chopper_netlist,
                                    gen_runner)
-from circuitopt.topology import AFE_TOPO
+from circuitopt.circuit.topology import AFE_TOPO
 
 # A concrete AFE operating point (mirrors examples/afe_explore.json). Every
 # device in AFE_TOPO must have an entry or the netlist raises KeyError.

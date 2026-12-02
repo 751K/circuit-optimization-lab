@@ -153,8 +153,8 @@ def calibrate(circuit: str, *, repeats: int = 1, grid=None) -> dict:
     """
     import numpy as np
 
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import run_sar_sweep
 
     topology = detect_topology()
     total = topology["total"]

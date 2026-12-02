@@ -10,7 +10,7 @@ import logging
 import pytest
 
 from circuitopt import diagnostics
-from circuitopt.device_model import create_device
+from circuitopt.circuit.device_model import create_device
 
 
 @pytest.fixture(autouse=True)

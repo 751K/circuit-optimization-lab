@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from circuitopt.circuit_loader import circuit_from_dict
-from circuitopt.topology import Topology
+from circuitopt.circuit.circuit_loader import circuit_from_dict
+from circuitopt.circuit.topology import Topology
 
 
 def _circuit(**extra):
@@ -67,7 +67,7 @@ def test_a_topology_without_the_attribute_still_reads_as_the_default():
 
 def test_the_solver_reads_the_budget_the_circuit_asked_for(monkeypatch):
     """The knob must reach `solve_dc`, not just sit on the topology."""
-    import circuitopt.ac_solver as acs
+    import circuitopt.analysis.ac_solver as acs
     seen = {}
     real = acs.CompiledTopology
 

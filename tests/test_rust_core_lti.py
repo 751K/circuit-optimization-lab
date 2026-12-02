@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from circuitopt import ac_solver, noise_solver
-from circuitopt.topology import Topology
+from circuitopt.analysis import ac_solver, noise_solver
+from circuitopt.circuit.topology import Topology
 
 try:
     import circuitopt_core

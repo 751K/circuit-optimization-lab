@@ -36,19 +36,19 @@ import numpy as np
 # before this module under `python -m circuitopt`. Nothing engine-related needs
 # to happen here anymore — rust is the only engine (v2.0.0).
 
-from .analysis_dispatch import run_analysis_suite
-from .chopper import (chopper_analysis, pmos_chopper_analysis,
+from .analysis.analysis_dispatch import run_analysis_suite
+from .analysis.chopper import (chopper_analysis, pmos_chopper_analysis,
                       pmos_chopper_lptv_analysis, pmos_chopper_pac,
                       pmos_chopper_pnoise, pmos_chopper_pss,
                       pmos_chopper_transient)
-from .circuit_loader import load_circuit_json
-from .corners import (corner_plan, corner_table, mismatch_mc_from_dict,
+from .circuit.circuit_loader import load_circuit_json
+from .campaign.corners import (corner_plan, corner_table, mismatch_mc_from_dict,
                       pvt_axes_error)
-from .dataset import add_cli_args as dataset_add_cli_args
-from .dataset import run_cli as dataset_run_cli
-from .explore import add_cli_args as explore_add_cli_args
-from .explore import run_cli as explore_run_cli
-from .noise_solver import band_rms
+from .campaign.dataset import add_cli_args as dataset_add_cli_args
+from .campaign.dataset import run_cli as dataset_run_cli
+from .campaign.explore import add_cli_args as explore_add_cli_args
+from .campaign.explore import run_cli as explore_run_cli
+from .analysis.noise_solver import band_rms
 from .run_contract import evaluate_signoff
 # The service subpackage's CLI glue is fastapi-free (fastapi/uvicorn are imported
 # lazily inside serve_run_cli), so importing it here never pulls the serve extra.
@@ -291,7 +291,7 @@ def _parse_tolerance_spec(text):
 
 
 def _add_passive_bom_parser(subparsers):
-    from .passive_bom import DEFAULTS
+    from .circuit.passive_bom import DEFAULTS
 
     p = subparsers.add_parser(
         "passive-bom",
@@ -321,7 +321,7 @@ def _add_passive_bom_parser(subparsers):
 
 
 def _cmd_passive_bom(args):
-    from .passive_bom import build_report, load_decks, print_report
+    from .circuit.passive_bom import build_report, load_decks, print_report
 
     for path in args.decks:
         if not os.path.exists(path):
@@ -372,7 +372,7 @@ def _add_verify_engine_parser(subparsers):
 
 
 def _cmd_verify_engine(args):
-    from .engine_crosscheck import crosscheck_case, format_crosscheck
+    from .oracle.engine_crosscheck import crosscheck_case, format_crosscheck
 
     if not os.path.exists(args.campaign):
         raise SystemExit(f"file not found: {args.campaign}")
@@ -409,7 +409,7 @@ def _cmd_verify_engine(args):
 
 
 def _cmd_signoff(args):
-    from .signoff_campaign import run_signoff_campaign
+    from .campaign.signoff_campaign import run_signoff_campaign
 
     if not os.path.exists(args.campaign):
         raise SystemExit(f"file not found: {args.campaign}")
@@ -442,7 +442,7 @@ def _cmd_signoff(args):
                 f"measurement={worst['measurement'] or 'invalid'}"
             )
     if args.margins:
-        from .signoff_campaign import format_margin_table, summarize_margins
+        from .campaign.signoff_campaign import format_margin_table, summarize_margins
 
         rows = summarize_margins(result)
         result["margins"] = rows
@@ -450,7 +450,7 @@ def _cmd_signoff(args):
             print("  margin table (tightest first):")
             print(format_margin_table(rows))
     if args.tolerance:
-        from .signoff_campaign import run_tolerance_sweep
+        from .campaign.signoff_campaign import run_tolerance_sweep
 
         tolerances = _parse_tolerance_spec(args.tolerance)
         if not args.quiet:
@@ -482,7 +482,7 @@ def _cmd_signoff(args):
 def _add_explore_parser(subparsers):
     p = subparsers.add_parser("explore", help="Run design-space exploration")
     # Feature args (positional + sampling/corner/output/quiet) come from the single
-    # source in circuitopt.explore so this subcommand can't drift from `python -m circuitopt.explore`.
+    # source in circuitopt.campaign.explore so this subcommand can't drift from `python -m circuitopt.campaign.explore`.
     explore_add_cli_args(p)
     # Subcommand-level mechanism — not a feature arg, so it stays here.
     p.add_argument("--no-numba", action="store_true",
@@ -500,8 +500,8 @@ def _cmd_explore(args):
 def _add_dataset_parser(subparsers):
     p = subparsers.add_parser(
         "dataset", help="Build a labeled surrogate dataset from an 'explore' config")
-    # Feature args come from the single source in circuitopt.dataset so this subcommand
-    # can't drift from `python -m circuitopt.dataset`.
+    # Feature args come from the single source in circuitopt.campaign.dataset so this subcommand
+    # can't drift from `python -m circuitopt.campaign.dataset`.
     dataset_add_cli_args(p)
     # Subcommand-level mechanism — not a feature arg, so it stays here.
     p.add_argument("--no-numba", action="store_true",
@@ -1142,7 +1142,7 @@ def _jsonable(value):
 
 def _cmd_adc_explore(args):
     """ADC design-space exploration path of the ``adc`` subcommand (``--explore``)."""
-    from .sar_explore import (format_sar_summary, load_sar_explore_json,
+    from .adc.sar_explore import (format_sar_summary, load_sar_explore_json,
                               sar_explore, sar_write_csv, sar_write_jsonl)
     if not os.path.exists(args.explore):
         raise SystemExit(f"file not found: {args.explore}")
@@ -1223,7 +1223,7 @@ def _adc_plot(args, mode, result, spec):
 
 
 def _cmd_adc(args):
-    from .sar import run_sar_conversion, run_sar_signal, run_sar_sweep
+    from .adc.sar import run_sar_conversion, run_sar_signal, run_sar_sweep
     # ── run-mode mutual exclusion ──
     # Exactly one of the five run modes may be requested; --vin's default is None so
     # an explicit `--vin 0.5` counts as choosing the single-conversion mode (bare
@@ -1258,7 +1258,7 @@ def _cmd_adc(args):
         raise SystemExit("--sweep-points applies to --mc only")
     # ── mismatch Monte-Carlo ──
     if args.mc is not None:
-        from .sar_mc import sar_mismatch_mc
+        from .adc.sar_mc import sar_mismatch_mc
         if args.mc < 1:
             raise SystemExit("--mc requires at least one trial")
         override = ({"sweep_points": args.sweep_points}
@@ -1291,7 +1291,7 @@ def _cmd_adc(args):
         return result
     # ── transition bisection (final-verification DNL/INL) ──
     if args.transitions is not None:
-        from .sar import run_sar_transitions
+        from .adc.sar import run_sar_transitions
         if args.plot is not None:
             raise SystemExit("--transitions has no figure; drop --plot")
         if args.transitions == "carries":

@@ -8,7 +8,7 @@ import pytest
 
 
 def _inverter_spec():
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     return circuit_from_dict({
         "name": "tsmc65_inverter",
@@ -65,7 +65,7 @@ def test_real_tsmc65_inverter_transient_when_pdk_is_configured(monkeypatch):
     if not os.path.isfile(model):
         pytest.skip("set TSMC65_MODEL_DIR for licensed-PDK integration")
 
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
 
     monkeypatch.setenv("NGSPICE_BIN", "/definitely/not/an/executable")
     spec = _inverter_spec()

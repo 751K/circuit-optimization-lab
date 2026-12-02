@@ -44,55 +44,92 @@ optional local HTTP service layer (`circuitopt/service/`) over the whole stack.
 
 ```text
 circuitopt/
-  topology.py          Circuit topology source of truth.
-  compiled_topology.py Runtime-compiled topology/index/stamp metadata.
-  circuit_loader.py    JSON circuit description loader.
-  device_model.py      TransistorModel ABC + OtftParams + model factory/registry + PDK/polarity layer.
-  device_batch.py      evaluate_batch: one device at N bias points in one call (the bulk interface).
-  device_factory.py    Device build/resolve layer (build_devices, get_ss_params) + corner routing
+  analysis/            Analyses on the native device engine (DC/AC/noise/transient/periodic, dispatch).
+    ac_mna.py          MNA stamping primitives.
+    ac_solver.py       Pure AC small-signal solver: DC operating point + AC response (ac_solve).
+    adaptive_config.py Shared adaptive-step configuration types and helpers.
+    analysis_dispatch.py JSON analysis-configuration dispatch entry point.
+    analysis_options.py Central solver-option registry for JSON dispatch.
+    chopper.py         Ideal and PMOS-switch differential chopper analyses.
+    dc_measurements.py Physical operating-point measurements from solved source currents.
+    dc_solver.py       DC helpers for circuits the engine does not carry (residual test,
+                        bounded least squares) + the is_afe_topology check.
+    frequency_metrics.py Backend-independent frequency-response measurements (UGF, bandwidth).
+    ltv_noise.py       Bias-modulated (LTV) transient noise along a trajectory; Rust kernel.
+    noise_solver.py    Noise propagation and input-referred noise analysis.
+    pac_solver.py      Generic PSS-assisted PAC solver.
+    parasitic_sensitivity.py Per-node parasitic-cap sensitivities and pre-layout error band.
+    periodic_discrete.py PAC/PNoise on the engine's own discretization of the orbit
+                        (orchestration; numerics in the Rust core's `co_core::periodic_orbit`).
+    pnoise_solver.py   Generic PNoise solver (discrete adjoint; HB + TD adjoint).
+    pole_zero.py       Poles/zeros, node attribution and phase-margin budget of an AC result.
+    pss_solver.py      Transient-shooting periodic steady-state solver.
+    startup.py         Power-up check: ramp a supply from the all-off state, compare with the DC point.
+    transient_noise.py Transient noise: random source currents injected into a transient.
+    transient_profile.py Shared transient/chopper analysis counter slots.
+    transient_solver.py Time-domain transient solver.
+    _rust_lti.py, _rust_periodic.py, _rust_transient.py
+                       Private bridges into the Rust core's LTI / periodic / transient kernels.
+  circuit/             Circuit description, device models/registry and device binding.
+    topology.py        Circuit topology source of truth.
+    compiled_topology.py Runtime-compiled topology/index/stamp metadata.
+    circuit_loader.py  JSON circuit description loader.
+    device_factory.py  Device build/resolve layer (build_devices, get_ss_params) + corner routing
                         (OTFT CORNERS, silicon apply_silicon_corner). Leaf module: depends
                         only on device_model.
-  pmos_tft_model.py    AT4000TG PMOS-OTFT compact-model implementation.
-  ac_mna.py            MNA stamping primitives.
-  ac_solver.py         Pure AC small-signal solver: DC operating point + AC response (ac_solve).
-  dc_solver.py         DC helpers for circuits the engine does not carry (residual test,
-                        bounded least squares) + the is_afe_topology check.
-  noise_solver.py      Noise propagation and input-referred noise analysis.
-  transient_solver.py  Time-domain transient solver.
-  transient_noise.py   Transient noise: random source currents injected into a transient.
-  ltv_noise.py         Bias-modulated (LTV) transient noise along a trajectory; Rust kernel.
-  transient_profile.py Shared transient/chopper analysis counter slots.
-  pss_solver.py        Transient-shooting periodic steady-state solver.
-  pac_solver.py        Generic PSS-assisted PAC solver.
-  pnoise_solver.py     Generic PNoise solver (discrete adjoint; HB + TD adjoint).
-  periodic_discrete.py PAC/PNoise on the engine's own discretization of the orbit.
-  adaptive_config.py   Shared adaptive-step configuration types and helpers.
-  analysis_dispatch.py JSON analysis-configuration dispatch entry point.
-  analysis_options.py  Central solver-option registry for JSON dispatch.
+    device_model.py    TransistorModel ABC + OtftParams + model factory/registry + PDK/polarity layer.
+    device_batch.py    evaluate_batch: one device at N bias points in one call (the bulk interface).
+    _device_batch.py   The devices x points batch core under it and under PNoise (native BSIM4 ABI).
+    pmos_tft_model.py  AT4000TG PMOS-OTFT compact-model implementation.
+    passive_bom.py     Passive bill of materials with silicon-area estimates.
+  campaign/            Corners/MC, PVT signoff, exploration/search, surrogate dataset/model/optimize.
+    corners.py         Process corners, mismatch MC, and latch detection.
+    _campaign_sweep.py Shared compiled-campaign dispatch for the batch workflows.
+    _rust_campaign.py  Python bridge to circuitopt_core.CompiledCampaign.
+    signoff_campaign.py Multi-testbench PVT signoff campaigns.
+    dataset.py         Labeled surrogate-training dataset builder (provenance + failure-retaining).
+    surrogate.py       Baseline metric surrogate (GBT via optional scikit-learn) + region-of-interest filtering.
+    surrogate_torch.py Differentiable surrogate (torch/MPS) + gradient-based design optimization.
+    explore.py         Design-space exploration / optimization driver.
+    search.py          Iterative sizing search: log-space DE from a trust region + grid polish, staged rejection.
+    optimize.py        Screen-with-surrogate / Pareto-select / verify-with-solver optimization loop.
+  adc/                 ADC metrics and the transistor-level SAR ADC workflow.
+    metrics.py         ADC waveform decoding and static/dynamic metrics (re-exported by adc/__init__).
+    sar.py             Closed-loop SAR conversion driven by full-charge transient simulations.
+    sar_explore.py     Design-space exploration for the transistor-level SAR ADC.
+    sar_mc.py          Per-instance mismatch Monte-Carlo for the SAR ADC.
+    sar_rust.py        Marshalling for the compiled SAR conversion batch.
+  __init__.py          Public API re-exports + deprecated old-name hook.
+  __main__.py          `python -m circuitopt` / `circuit-opt` CLI.
+  _engine.py           Compute-engine selection switch (rust only).
+  _parallel.py         Nested-parallelism policy for the compiled device evaluator.
+  run_contract.py      Strict simulation-result contract and unit-bearing design measurements.
+  toolchain.py         Resolution of optional local simulator and PDK installations.
   diagnostics.py       Thread-safe solver-fallback observer (counters + logging).
   psf.py               PSFASCII parser for Spectre reference data.
   calibration.py       Local-vs-Cadence calibration comparison helpers.
   cadence_netlist.py   Spectre netlist generation helpers for validation runs.
-  chopper.py           Ideal and PMOS-switch differential chopper analyses.
-  explore.py           Design-space exploration / optimization driver.
-  search.py            Iterative sizing search: log-space DE from a trust region + grid polish, staged rejection.
-  pole_zero.py         Poles/zeros, node attribution and phase-margin budget of an AC result.
-  parasitic_sensitivity.py  Per-node parasitic-cap sensitivities and pre-layout error band.
-  startup.py           Power-up check: ramp a supply from the all-off state, compare with the DC point.
-  corners.py           Process corners, mismatch MC, and latch detection.
-  dataset.py           Labeled surrogate-training dataset builder (provenance + failure-retaining).
-  surrogate.py         Baseline metric surrogate (GBT via optional scikit-learn) + region-of-interest filtering.
-  surrogate_torch.py   Differentiable surrogate (torch/MPS) + gradient-based design optimization.
-  optimize.py          Screen-with-surrogate / Pareto-select / verify-with-solver optimization loop.
-  sky130_model.py      SKY130 compatibility exports + explicit ngspice card-extraction utility.
-  ngspice_char.py      Model-card evaluator: batch ngspice .dc/.noise characterization → cached (Vsb,Vds,Vgs) grid.
-  ngspice_device.py    TransistorModel over a cached ngspice grid (interpolated Id/gm/gds/caps/noise; extract_w + temperature).
-  ngspice_process.py   Process-adapter protocol: deck preamble, instance syntax, op vectors, simulator flags.
-  freepdk45_model.py   FreePDK45 compatibility exports + explicit ngspice oracle registration.
   pdk/freepdk45/       Flat-card loader and native FreePDK45 nmos/pmos adapter.
   pdk/sky130/          Bundled resolved-card loader and native SKY130 nmos/pmos adapter.
   compact_models/bsim4/ Native Berkeley BSIM4 host, ABI, and the ctypes bridge into the compiled Rust core.
-  tsmc28_model.py      TSMC28HPC+ core nmos/pmos binding: nch_mac/pch_mac + HSPICE library closure.
+  oracle/              Independent ngspice reference oracles + engine cross-check (not on the production path).
+    __init__.py        Package docstring only; nothing in the production analysis path imports oracle/.
+    ngspice_char.py    Model-card evaluator: batch ngspice .dc/.noise characterization → cached (Vsb,Vds,Vgs) grid.
+    ngspice_device.py  TransistorModel over a cached ngspice grid (interpolated Id/gm/gds/caps/noise; extract_w + temperature).
+    ngspice_process.py Process-adapter protocol: deck preamble, instance syntax, op vectors, simulator flags.
+    freepdk45_model.py FreePDK45 compatibility exports + `freepdk45_ngspice.*` oracle registration.
+    tsmc28_model.py    TSMC28HPC+ `tsmc28hpcp_ngspice.*` oracle: nch_mac/pch_mac + HSPICE library closure.
+    sky130_model.py    SKY130 compatibility exports + explicit ngspice card-extraction utility.
+    ngspice_render.py  Shared full-circuit ngspice deck renderer.
+    ngspice_ac.py      Full-circuit .ac / .noise / .op / loop-gain ngspice oracles.
+    ngspice_transient.py Full-circuit .tran ngspice oracle (also the `*_ngspice` transient backend).
+    engine_crosscheck.py Two-engine cross-check (native vs ngspice) + `ensure_oracle_registered`.
+  freepdk45_model.py, sky130_model.py, tsmc28_model.py, ngspice_*.py, engine_crosscheck.py
+                       Deprecated one-version shims: alias circuitopt.oracle.<name> and warn on import.
+  ac_solver.py, topology.py, corners.py, sar.py, ... (every module moved
+                       into analysis/ circuit/ campaign/ adc/)
+                       Deprecated one-version shims at the pre-subpackage paths: each aliases
+                       circuitopt.<pkg>.<name> and warns on import.
   service/             Optional local FastAPI HTTP service layer (the `serve` extra) — see below.
     __init__.py        Re-exports CLI glue only; never imports fastapi (import circuitopt stays fastapi-free).
     app.py             create_app() — /api/v1 routes (health/capabilities/validate/solve/jobs/*); thin adapter, no numerics.
@@ -109,7 +146,14 @@ circuitopt/
 ## Import Relationship
 
 Module-level imports form a directed acyclic graph ten layers deep. The diagram
-groups those layers; the exhaustive edge list follows it.
+groups those layers (by bare module name); the exhaustive edge list follows it,
+with each module's subpackage path. The subpackages follow the same layering:
+`circuit/` sits below `analysis/`, which sits below `campaign/` and `adc/`
+(`adc/sar_explore` reuses `campaign/explore`); nothing in `circuit/` or
+`analysis/` imports `campaign/` or `adc/` at module level. Every subpackage
+`__init__.py` except `adc/` (which re-exports `adc/metrics`, the former
+`circuitopt/adc.py`) is a docstring only, so importing one module never drags
+in its siblings.
 
 ```mermaid
 flowchart TB
@@ -150,9 +194,9 @@ flowchart TB
     W4["chopper · calibration"]
   end
 
-  CAMP["L8 — signoff_campaign<br/>L9 — engine_crosscheck"]
+  CAMP["L8 — signoff_campaign<br/>L9 — oracle/engine_crosscheck"]
 
-  subgraph NG["ngspice oracle"]
+  subgraph NG["oracle/ — ngspice reference"]
     direction LR
     N1["ngspice_render"] --> N2["ngspice_ac<br/>ngspice_transient"]
   end
@@ -192,98 +236,98 @@ inside functions; that is the deliberate way to break an import cycle in Python 
 is why the module-level graph stays acyclic.
 
 ```text
-topology.py            <- no internal dependency
-compiled_topology.py   <- no internal dependency; consumes Topology-like objects at runtime
-device_model.py        <- no internal dependency (abc, dataclasses only)
-device_batch.py        <- _device_batch
-ac_mna.py              <- no internal dependency
-run_contract.py        <- no internal dependency (dc_measurements imported lazily)
-analysis_options.py    <- no internal dependency (registry)
-adaptive_config.py     <- no internal dependency (dataclass only)
-transient_profile.py   <- no internal dependency (counter slot constants)
+circuit/topology.py    <- no internal dependency
+circuit/compiled_topology.py <- no internal dependency; consumes Topology-like objects at runtime
+circuit/device_model.py <- no internal dependency (abc, dataclasses only)
+circuit/device_batch.py <- circuit/_device_batch
+analysis/ac_mna.py     <- no internal dependency
+run_contract.py        <- no internal dependency (analysis/dc_measurements imported lazily)
+analysis/analysis_options.py <- no internal dependency (registry)
+analysis/adaptive_config.py <- no internal dependency (dataclass only)
+analysis/transient_profile.py <- no internal dependency (counter slot constants)
 diagnostics.py         <- no internal dependency (thread-safe counters)
 psf.py                 <- no internal dependency
-adc.py                 <- no internal dependency
-frequency_metrics.py   <- no internal dependency
-search.py              <- no internal dependency (scipy at runtime)
-pole_zero.py           <- no internal dependency (reads the AC result's assembled system)
-parasitic_sensitivity.py <- pole_zero, frequency_metrics, ac_solver
-passive_bom.py         <- no internal dependency
+adc/metrics.py         <- no internal dependency
+analysis/frequency_metrics.py <- no internal dependency
+campaign/search.py     <- no internal dependency (scipy at runtime)
+analysis/pole_zero.py  <- no internal dependency (reads the AC result's assembled system)
+analysis/parasitic_sensitivity.py <- analysis/pole_zero, analysis/frequency_metrics, analysis/ac_solver
+circuit/passive_bom.py <- no internal dependency
 toolchain.py           <- no internal dependency
-surrogate.py           <- no internal dependency; optional scikit-learn/joblib at runtime
+campaign/surrogate.py  <- no internal dependency; optional scikit-learn/joblib at runtime
 _engine.py             <- no internal dependency
 _parallel.py           <- no internal dependency
-_rust_lti.py           <- no internal dependency (serialization bridge)
-_rust_transient.py     <- no internal dependency (serialization bridge)
-_rust_periodic.py      <- no internal dependency (serialization bridge)
+analysis/_rust_lti.py  <- no internal dependency (serialization bridge)
+analysis/_rust_transient.py <- no internal dependency (serialization bridge)
+analysis/_rust_periodic.py <- no internal dependency (serialization bridge)
 spice/parser.py        <- no internal dependency
 spice/expressions.py   <- no internal dependency
 spice/elaborator.py    <- spice/parser, spice/expressions
-circuit_loader.py      <- topology, device_model
-device_factory.py      <- device_model, run_contract (leaf device layer; no solver/workflow imports)
-dc_measurements.py     <- run_contract
-pmos_tft_model.py      <- device_model (equations in circuitopt_core.OtftModel)
-cadence_netlist.py     <- topology
-_campaign_sweep.py     <- _engine
+circuit/circuit_loader.py <- circuit/topology, circuit/device_model
+circuit/device_factory.py <- circuit/device_model, run_contract (leaf device layer; no solver/workflow imports)
+analysis/dc_measurements.py <- run_contract
+circuit/pmos_tft_model.py <- circuit/device_model (equations in circuitopt_core.OtftModel)
+cadence_netlist.py     <- circuit/topology
+campaign/_campaign_sweep.py <- _engine
 compact_models/bsim4/abi.py         <- no internal dependency
 compact_models/bsim4/card_cache.py  <- no internal dependency
 compact_models/bsim4/native.py      <- compact_models/bsim4/abi
-compact_models/bsim4/rust_transient.py <- _rust_transient, compiled_topology, bsim4/native
-compact_models/bsim4/transient.py   <- adaptive_config, compiled_topology, device_factory
+compact_models/bsim4/rust_transient.py <- analysis/_rust_transient, circuit/compiled_topology, bsim4/native
+compact_models/bsim4/transient.py   <- analysis/adaptive_config, circuit/compiled_topology, circuit/device_factory
 pdk/<name>/library.py  <- compact_models/bsim4, spice, toolchain
-pdk/<name>/device.py   <- compact_models/bsim4, device_model, pdk/<name>/library
-sky130_model.py        <- pdk/sky130, toolchain
-freepdk45_model.py     <- pdk/freepdk45, device_model, ngspice_device
-tsmc28_model.py        <- device_model, ngspice_device, ngspice_process, toolchain
-ngspice_char.py        <- toolchain; ngspice subprocess + numpy only
-ngspice_process.py     <- device_model
-ngspice_device.py      <- device_model, ngspice_char; optional scipy at runtime
-ngspice_render.py      <- device_factory, freepdk45_model, ngspice_process, toolchain
-ngspice_ac.py          <- device_factory, ngspice_char, ngspice_render
-ngspice_transient.py   <- device_factory, ngspice_char, ngspice_render
-dc_solver.py           <- topology
-ac_solver.py           <- compiled_topology, dc_solver, device_factory, run_contract, topology
-noise_solver.py        <- ac_solver, compiled_topology, device_factory, device_model, run_contract, topology
-transient_solver.py    <- ac_solver, adaptive_config, compiled_topology, device_factory, topology, transient_profile
-transient_noise.py     <- diagnostics, device_factory, noise_solver, topology
-ltv_noise.py           <- no internal dependency (circuitopt_core.ltv_*)
-pss_solver.py          <- ac_mna, ac_solver, adaptive_config, device_factory, topology, transient_solver
-pac_solver.py          <- ac_mna, ac_solver, device_factory, topology, transient_solver
-pnoise_solver.py       <- ac_mna, device_factory, noise_solver, pac_solver, run_contract
-analysis_dispatch.py   <- ac_solver, noise_solver, transient_solver, pss_solver, pac_solver,
-                          pnoise_solver, circuit_loader, analysis_options, adaptive_config, run_contract
-calibration.py         <- ac_solver, adaptive_config, noise_solver
-chopper.py             <- ac_solver, dc_solver, device_factory, device_model, adaptive_config,
-                          noise_solver, pss_solver, pac_solver, pnoise_solver, topology, transient_solver
-explore.py             <- ac_solver, circuit_loader, device_factory, frequency_metrics, noise_solver, run_contract
-startup.py             <- analysis_dispatch, circuit_loader, transient_solver
-corners.py             <- _campaign_sweep, _parallel, ac_solver, circuit_loader, device_factory,
-                          noise_solver, run_contract, topology
-dataset.py             <- circuit_loader, device_factory, device_model, explore, run_contract, transient_solver
-optimize.py            <- circuit_loader, dataset, device_factory, explore
-surrogate_torch.py     <- surrogate (dataset lazily, CLI only); optional torch at runtime
-_rust_campaign.py      <- compiled_topology, device_factory, topology
-sar.py                 <- _parallel, adc, circuit_loader, transient_solver
-sar_mc.py              <- _parallel, adc, circuit_loader, sar
-sar_rust.py            <- _rust_transient, compiled_topology, device_factory, sar, transient_solver
-sar_explore.py         <- adc, circuit_loader, explore, sar, sar_mc
-signoff_campaign.py    <- _parallel, analysis_dispatch, circuit_loader, compact_models/bsim4, run_contract
-engine_crosscheck.py   <- analysis_dispatch, circuit_loader, compact_models/bsim4, device_model, signoff_campaign
+pdk/<name>/device.py   <- compact_models/bsim4, circuit/device_model, pdk/<name>/library
+oracle/sky130_model.py      <- pdk/sky130, toolchain
+oracle/freepdk45_model.py   <- pdk/freepdk45, circuit/device_model, oracle/ngspice_device
+oracle/tsmc28_model.py      <- circuit/device_model, oracle/ngspice_device, oracle/ngspice_process, toolchain
+oracle/ngspice_char.py      <- toolchain; ngspice subprocess + numpy only
+oracle/ngspice_process.py   <- circuit/device_model
+oracle/ngspice_device.py    <- circuit/device_model, oracle/ngspice_char; optional scipy at runtime
+oracle/ngspice_render.py    <- circuit/device_factory, oracle/freepdk45_model, oracle/ngspice_process, toolchain
+oracle/ngspice_ac.py        <- circuit/device_factory, oracle/ngspice_char, oracle/ngspice_render
+oracle/ngspice_transient.py <- circuit/device_factory, oracle/ngspice_char, oracle/ngspice_render
+analysis/dc_solver.py  <- circuit/topology
+analysis/ac_solver.py  <- circuit/compiled_topology, analysis/dc_solver, circuit/device_factory, run_contract, circuit/topology
+analysis/noise_solver.py <- analysis/ac_solver, circuit/compiled_topology, circuit/device_factory, circuit/device_model, run_contract, circuit/topology
+analysis/transient_solver.py <- analysis/ac_solver, analysis/adaptive_config, circuit/compiled_topology, circuit/device_factory, circuit/topology, analysis/transient_profile
+analysis/transient_noise.py <- diagnostics, circuit/device_factory, analysis/noise_solver, circuit/topology
+analysis/ltv_noise.py  <- no internal dependency (circuitopt_core.ltv_*)
+analysis/pss_solver.py <- analysis/ac_mna, analysis/ac_solver, analysis/adaptive_config, circuit/device_factory, circuit/topology, analysis/transient_solver
+analysis/pac_solver.py <- analysis/ac_mna, analysis/ac_solver, circuit/device_factory, circuit/topology, analysis/transient_solver
+analysis/pnoise_solver.py <- circuit/_device_batch, analysis/ac_mna, circuit/device_factory, analysis/noise_solver, analysis/pac_solver, run_contract
+analysis/analysis_dispatch.py <- analysis/ac_solver, analysis/noise_solver, analysis/transient_solver, analysis/pss_solver, analysis/pac_solver,
+                          analysis/pnoise_solver, circuit/circuit_loader, analysis/analysis_options, analysis/adaptive_config, run_contract
+calibration.py         <- analysis/ac_solver, analysis/adaptive_config, analysis/noise_solver
+analysis/chopper.py    <- analysis/ac_solver, analysis/dc_solver, circuit/device_factory, circuit/device_model, analysis/adaptive_config,
+                          analysis/noise_solver, analysis/pss_solver, analysis/pac_solver, analysis/pnoise_solver, circuit/topology, analysis/transient_solver
+campaign/explore.py    <- analysis/ac_solver, circuit/circuit_loader, circuit/device_factory, analysis/frequency_metrics, analysis/noise_solver, run_contract
+analysis/startup.py    <- analysis/analysis_dispatch, circuit/circuit_loader, analysis/transient_solver
+campaign/corners.py    <- campaign/_campaign_sweep, _parallel, analysis/ac_solver, circuit/circuit_loader, circuit/device_factory,
+                          analysis/noise_solver, run_contract, circuit/topology
+campaign/dataset.py    <- circuit/circuit_loader, circuit/device_factory, circuit/device_model, campaign/explore, run_contract, analysis/transient_solver
+campaign/optimize.py   <- circuit/circuit_loader, campaign/dataset, circuit/device_factory, campaign/explore
+campaign/surrogate_torch.py <- campaign/surrogate (campaign/dataset lazily, CLI only); optional torch at runtime
+campaign/_rust_campaign.py <- circuit/compiled_topology, circuit/device_factory, circuit/topology
+adc/sar.py             <- _parallel, adc/metrics, circuit/circuit_loader, analysis/transient_solver
+adc/sar_mc.py          <- _parallel, adc/metrics, circuit/circuit_loader, adc/sar
+adc/sar_rust.py        <- analysis/_rust_transient, circuit/compiled_topology, circuit/device_factory, adc/sar, analysis/transient_solver
+adc/sar_explore.py     <- adc/metrics, circuit/circuit_loader, campaign/explore, adc/sar, adc/sar_mc
+campaign/signoff_campaign.py <- _parallel, analysis/analysis_dispatch, circuit/circuit_loader, compact_models/bsim4, run_contract
+oracle/engine_crosscheck.py <- analysis/analysis_dispatch, circuit/circuit_loader, compact_models/bsim4, circuit/device_model, campaign/signoff_campaign
 service/serialize.py   <- no internal dependency; numpy only
-service/jobs.py        <- corners, explore, service/serialize; no fastapi (pure threading/queue)
-service/operations.py  <- analysis_dispatch, analysis_options, circuit_loader, device_factory,
-                          device_model, freepdk45_model, run_contract, service/jobs, service/serialize
+service/jobs.py        <- campaign/corners, campaign/explore, service/serialize; no fastapi (pure threading/queue)
+service/operations.py  <- analysis/analysis_dispatch, analysis/analysis_options, circuit/circuit_loader, circuit/device_factory,
+                          circuit/device_model, pdk/freepdk45, run_contract, service/jobs, service/serialize
 service/app.py         <- service/operations, service/jobs; optional fastapi/pydantic at import time
 service/cli.py         <- service/app (lazy); optional uvicorn at runtime
 mcp/workspace.py       <- no internal dependency
 mcp/server.py          <- mcp/workspace, service/operations, service/jobs, service/serialize,
-                          signoff_campaign; optional mcp SDK at import time
+                          campaign/signoff_campaign; optional mcp SDK at import time
 mcp/cli.py             <- mcp/server (lazy)
 ```
 
 ## Main Components
 
-### `pmos_tft_model.py`
+### `circuit/pmos_tft_model.py`
 
 Implements the AT4000TG PMOS-OTFT compact model in Python. It provides:
 
@@ -303,7 +347,7 @@ base class consumed by all solvers. It also provides `get_otft_params()` for the
 transient solver’s compiled inner loop and a `get_ss_params()` override backed by
 the compiled Rust core’s analytic terminal derivatives.
 
-### `device_model.py`
+### `circuit/device_model.py`
 
 Defines the abstract device‑model interface that decouples solvers from concrete transistor implementations:
 
@@ -339,7 +383,7 @@ name, for instance two PDK modules racing for the same alias — emits a `Runtim
 before overwriting. A repeat import or `importlib.reload` of the *same* class stays
 silent.
 
-### `device_batch.py`
+### `circuit/device_batch.py`
 
 `device.evaluate_batch(vs, vd, vg, noise_frequency=None)` (also
 `circuitopt.evaluate_batch`) is the device interface for anything beyond a handful of
@@ -362,7 +406,22 @@ single-point path to round-off, except at exactly `Vds = 0`, where BSIM4's sourc
 orientation follows the handle's history. PSS monodromy and LTV noise linearization use
 this path.
 
-### `device_factory.py`
+Both batch interfaces sit on one core, `circuit/_device_batch.py`: a device list and a
+`(device, point)` bias grid in, stacked results with that leading `(device, point)` shape
+out. `open_orbit_batch(devices, n_samples)` opens `min(n_samples, 16)` rows of native
+handles per device (or returns `None` when any device lacks an independent native handle,
+and the caller keeps its scalar path); `NativeOrbitBatch.evaluate_grid(vs, vd, vg,
+frequencies=None)` carries the grid through the compiled ABI one block of rows at a time
+and applies the scalar adapter's contract once per block, vectorized: bulk-terminal KCL
+closure, finiteness, Hermitian and PSD noise checks (a Gershgorin screen settles PSD, with
+`eigvalsh` only for matrices it cannot). `evaluate_devices(...)` is open + evaluate +
+close. `evaluate_batch` lays its de-duplicated points out as 16 columns of the same device;
+PNoise hands over every transistor x orbit sample. Handle row `r` sees points `r, r + width,
+...` of its device in both cases, the same strided history as before the unification. The
+DC solve's terminal-current callback (leased handles) and the DC noise analysis's one-shot
+noise matrices (no contract validation, ~1 ms cheaper) call the ABI directly.
+
+### `circuit/device_factory.py`
 
 The leaf device-build layer: it depends only on `device_model` (never on any solver or workflow
 module), so every solver can import it without risking a cycle.
@@ -370,20 +429,20 @@ module), so every solver can import it without risking a cycle.
 - **`build_devices(sizes, *, nf=None, corner=None, topo, model_types=None, device_kwargs=None)`** /
   **`get_ss_params(...)`** — turn the per-device inputs a solver already carries (sizes, NF, corner,
   `model_types`, `device_kwargs`) into concrete `TransistorModel` instances, migrated here from
-  `ac_solver.py` unchanged. `dev_corner`/`dev_nf`/`is_per_device_corner` are the small per-device
+  `analysis/ac_solver.py` unchanged. `dev_corner`/`dev_nf`/`is_per_device_corner` are the small per-device
   corner/NF resolution helpers behind them.
 - **`CORNERS`** — the OTFT continuous-PVT global process shift dict (`typical`/`slow`/`fast` as
-  `pvt0`/`pbeta0`), migrated here from `corners.py`; `corners.py` now imports it from here instead of
+  `pvt0`/`pbeta0`), migrated here from `campaign/corners.py`; `campaign/corners.py` now imports it from here instead of
   defining it.
 - **`SKY130_CORNERS`** / **`SILICON_CORNERS`** / **`apply_silicon_corner(model_types, device_kwargs,
   corner)`** — the silicon discrete-corner routing that stamps a corner name (`tt`/`ss`/`ff`/`sf`/`fs`
   for SKY130, plus `nom` for FreePDK45) onto extracted silicon device cards, migrated here from
-  `explore.py`; `explore.py` and `dataset.py` now import it from here instead of defining it.
+  `campaign/explore.py`; `campaign/explore.py` and `campaign/dataset.py` now import it from here instead of defining it.
 - **`CircuitBinding`** — a frozen dataclass bundling the six per-circuit inputs every solver used to
   thread by hand: `topo` / `model_types` / `device_kwargs` / `nf` / `corner` / `dc_seed`. It exists to
   close a bug class: dropping `model_types`/`device_kwargs` on the way into a solver silently reverted
   the circuit to the default OTFT PDK. A caller now passes `binding=` once instead of re-plumbing the
-  cluster. Build one from `CircuitSpec.binding()` (see `circuit_loader.py`). `binding.build(sizes)`
+  cluster. Build one from `CircuitSpec.binding()` (see `circuit/circuit_loader.py`). `binding.build(sizes)`
   materializes `{name: TransistorModel}` for those sizes; `binding.at_corner(corner)` returns a binding
   routed to a corner — a silicon corner is baked onto `device_kwargs` (solver corner cleared, via
   `apply_silicon_corner`), an OTFT corner stays on `binding.corner`, and `None` returns `self`.
@@ -394,7 +453,7 @@ module), so every solver can import it without risking a cycle.
   and the internal workflows — `analysis_dispatch.run_analysis_suite`, `explore`, `dataset`,
   `optimize` — thread one binding rather than re-forwarding the model cluster to each branch.
 
-### `topology.py`
+### `circuit/topology.py`
 
 Defines the circuit topology as the single source of truth. The topology contains the transistor list, solved node list, rail/bias nodes, outputs, AC input drives, load capacitors, transient input mapping, DC guesses, and DC aliases. Solver runtime metadata is derived from this topology instead of being hand-written separately in each solver.
 
@@ -431,7 +490,7 @@ The elements flow through every analysis:
 
 The default topology is `AFE_TOPO`, a 10-transistor fully differential AFE core with tail current device, input pair, output stage, and cross-coupled positive-feedback level shifting devices.
 
-### `compiled_topology.py`
+### `circuit/compiled_topology.py`
 
 Builds a runtime plan from a declarative `Topology` and a bias/input context. It resolves node names once into compact terminal tokens and exposes shared metadata for DC, AC/noise, and transient:
 
@@ -449,7 +508,7 @@ integer indices into an int64 array, `None` → `-1`). The generic and native-BS
 transient marshals build the same stamp-ready arrays from these, so the
 helpers live with the topology tokens they share instead of being duplicated per backend.
 
-### `circuit_loader.py`
+### `circuit/circuit_loader.py`
 
 Loads JSON circuit descriptions and returns a `CircuitSpec` containing:
 
@@ -458,7 +517,7 @@ Loads JSON circuit descriptions and returns a `CircuitSpec` containing:
 - `bias`
 - `nf`
 
-This lets new circuits be added through JSON files such as `examples/single_stage.json` without editing solver source code. `CircuitSpec.binding()` bundles the spec's `topology`, `model_types`, `device_kwargs`, `nf`, and default DC seed (its first dict `dc_guess`) into a `CircuitBinding` (see `device_factory.py`), so a workflow can pass `binding=` to the solvers instead of threading the whole cluster.
+This lets new circuits be added through JSON files such as `examples/single_stage.json` without editing solver source code. `CircuitSpec.binding()` bundles the spec's `topology`, `model_types`, `device_kwargs`, `nf`, and default DC seed (its first dict `dc_guess`) into a `CircuitBinding` (see `circuit/device_factory.py`), so a workflow can pass `binding=` to the solvers instead of threading the whole cluster.
 
 ### `numba_kernels.py` (removed in v2.0.0/R7)
 
@@ -470,10 +529,10 @@ was ported bit-exactly into the compiled core as
 `pmos_tft_model.otft_reference_mode`). The frozen golden corpus
 (`tests/golden/engine_parity`) is the numerical reference oracle.
 
-### `analysis_options.py` / `analysis_dispatch.py`
+### `analysis/analysis_options.py` / `analysis/analysis_dispatch.py`
 
-`analysis_options.py` is the central per-analysis option registry that
-`analysis_dispatch.py`'s `run_analysis_suite` (and the JSON schema regression
+`analysis/analysis_options.py` is the central per-analysis option registry that
+`analysis/analysis_dispatch.py`'s `run_analysis_suite` (and the JSON schema regression
 test) both derive from, so solver kwargs/defaults/schema cannot silently drift
 apart. `validate_analysis_cfg(analysis, cfg)` rejects residual keys in a JSON
 `analyses` block: `known_keys(analysis)` unions the solver's option registry
@@ -486,7 +545,7 @@ key(s), and the sorted list of valid keys. This turns a typo (e.g.
 silently-ignored option running with its default.
 
 `ANALYSIS_ORDER = ("ac", "noise", "transient", "pss", "pac", "pnoise")` in
-`analysis_dispatch.py` is the canonical analysis-name tuple and execution order;
+`analysis/analysis_dispatch.py` is the canonical analysis-name tuple and execution order;
 `run_analysis_suite` iterates it, and the service layer's `GET
 /api/v1/capabilities` builds its `analyses` map by iterating the same tuple, so
 the two surfaces list identical analysis names with no separate hardcoded list.
@@ -504,7 +563,7 @@ thermal, total)` struct is width 3; a resistor's `(rn, total)` struct is width
 contribution and check `.shape[1]` before slicing a specific field — never
 assume width 3.
 
-### `ac_mna.py`
+### `analysis/ac_mna.py`
 
 Provides the low-level MNA stamping primitives used by the small-signal solvers:
 
@@ -513,7 +572,7 @@ Provides the low-level MNA stamping primitives used by the small-signal solvers:
 - Ideal voltage source stamping (bordered MNA).
 - MOS small-signal stamping.
 
-### `ac_solver.py`
+### `analysis/ac_solver.py`
 
 Solves the DC operating point and AC response:
 
@@ -563,11 +622,11 @@ Solves the DC operating point and AC response:
 - Uses topology metadata for output sensing, load capacitance, and AC input drive.
 
 There are no circuit-specific DC heuristics left: the AFE's symmetric seeds, source ramp and
-physicality/symmetry guards worked around the condensed OTFT model and are gone with it. `ac_solver.py`
+physicality/symmetry guards worked around the condensed OTFT model and are gone with it. `analysis/ac_solver.py`
 itself is now a pure AC small-signal module: `ac_solve` plus the `bw_from_gain` bandwidth helper. It
 no longer carries the device-factory or DC-seeding code it used to.
 
-### `dc_solver.py`
+### `analysis/dc_solver.py`
 
 DC helpers for circuits the device engine does not carry:
 
@@ -576,7 +635,7 @@ DC helpers for circuits the device engine does not carry:
   fallback).
 - **`is_afe_topology(...)`** — a structural AFE check other modules use.
 
-### `noise_solver.py`
+### `analysis/noise_solver.py`
 
 Performs noise propagation on the same topology-derived MNA system used by AC analysis. Each transistor drain-current noise source is injected between drain and source, propagated to the configured output, and divided by the signal gain to obtain input-referred noise. An OTFT's source is its Verilog-A `I(s,d)` noise statements evaluated by the engine at the AC operating point (`noise_ds`, internal nodes included).
 
@@ -585,11 +644,11 @@ Performs noise propagation on the same topology-derived MNA system used by AC an
 are `None`) and `psd` is the one-sided cross-spectral matrix `(F, k, k)`. A channel or
 resistor is one port; a BSIM4 terminal-noise device is up to three correlated ports
 (drain/gate/source to ground). `noise_analysis` sums `z S z^H` over that list, and
-`transient_noise.py` synthesizes time-domain currents from it.
+`analysis/transient_noise.py` synthesizes time-domain currents from it.
 
 The noise flow supports the same topology-derived terminal mapping and corner/mismatch parameter passing as the AC solver. In JSON dispatch, when AC and noise use the same frequency grid, noise reuses the prior AC `dc_op`, small-signal parameters, and gains instead of running DC/AC again; with different grids it still uses the AC `dc_op` as a warm seed.
 
-### `chopper.py`
+### `analysis/chopper.py`
 
 Computes gain, bandwidth, and baseband noise for chopper variants around the AFE:
 
@@ -642,8 +701,8 @@ Computes gain, bandwidth, and baseband noise for chopper variants around the AFE
   PSS/PAC/PNoise all linearize that same engine orbit, so the OTFT enters the
   periodic analyses with its five internal unknowns per device.
 - `pmos_chopper_pac(...)` is a compatibility wrapper over the generic
-  `circuitopt.pac_solver.pac_solve(...)` and, like it, defaults to the exact
-  discrete path (`method="pss_discrete_orbit"`, see `periodic_discrete.py`):
+  `circuitopt.analysis.pac_solver.pac_solve(...)` and, like it, defaults to the exact
+  discrete path (`method="pss_discrete_orbit"`, see `analysis/periodic_discrete.py`):
   PAC on the engine's own steps and integration rows of the orbit, so each
   OTFT keeps its internal `d1 s1 gate1` nodes and `ddt` unknowns. With
   `discrete=False` it takes the resampled paths: the uniform-grid time-domain
@@ -652,7 +711,7 @@ Computes gain, bandwidth, and baseband noise for chopper variants around the AFE
   original finite-difference shooting path. Static PSS orbits automatically
   reduce to ordinary `ac_solve`, avoiding PAC transient runs.
 - `pmos_chopper_pnoise(...)` is a compatibility wrapper over the generic
-  `circuitopt.pnoise_solver.pnoise_solve(...)` and defaults to the exact
+  `circuitopt.analysis.pnoise_solver.pnoise_solve(...)` and defaults to the exact
   discrete adjoint (`method="pss_discrete_orbit_adjoint"`). With
   `discrete=False` it takes the uniform-grid time-domain Floquet adjoint
   (`time_domain=True`) or the harmonic-balance path (`time_domain=False`):
@@ -673,7 +732,7 @@ default time-domain PAC is about +0.03%, and native TD PNoise IRN is about
 This closes the earlier false comfort from sideband truncation while remaining
 first-principles.
 
-### `pss_solver.py`
+### `analysis/pss_solver.py`
 
 Solves periodic steady state by shooting on top of the existing transient
 engine:
@@ -690,9 +749,15 @@ engine:
   propagating that over the period is the exact monodromy Φ of the engine's map,
   for every device family and with no device re-evaluated. Internal unknowns
   start at `-G_ii^-1 G_io` of the first sample (they are settled from the
-  terminals at the period start). The shooting Jacobian is Φ - I. Falls back to
-  finite differences on failure; `analytic_jacobian=False` forces them. The
-  record stays out of the returned PSS result.
+  terminals at the period start). The shooting Jacobian is Φ - I. The
+  propagation runs in the Rust core (`co_core::periodic_orbit::shooting_monodromy`,
+  bound as `circuitopt_core.periodic_shooting_monodromy`): the same per-step
+  factorisation and charge-row recurrence as the discrete PAC operator below,
+  every step factored once in parallel. Falls back to finite differences on
+  failure; `analytic_jacobian=False` forces them. The record stays out of the
+  returned PSS result. The shooting control loop (stabilization, Newton/LM
+  trial steps, Broyden reuse, adaptive-grid freeze) stays in Python: each
+  iteration's cost is the period transient, which already runs in the engine.
 - After the first Jacobian build (analytic or FD), the solver reuses it with a
   Broyden secant update. This removes repeated Jacobian builds on later shooting
   iterations while still recomputing the true one-period residual for every
@@ -713,7 +778,7 @@ This PSS orbit can feed the generic `pac_solve` and `pnoise_solve` kernels
 directly. `pmos_chopper_pac` / `pmos_chopper_pnoise` are wrappers that map the
 chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 
-### `pac_solver.py`
+### `analysis/pac_solver.py`
 
 - `pac_solve(sizes, bias, freqs, pss_result=..., input_drive=...)`
 - Circuit-generic: it only requires the PSS result to carry `topology`, `t`,
@@ -721,7 +786,7 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 - `input_drive` maps small-signal complex amplitudes to transient input keys,
   e.g. `{"vip": 0.5, "vin": -0.5}` for differential input or `{"vin": 1.0}`
   for single-ended input.
-- **Exact discrete PAC (default, `discrete=True`; `periodic_discrete.py`).**
+- **Exact discrete PAC (default, `discrete=True`; `analysis/periodic_discrete.py`).**
   One period is re-run from the PSS `x0` on the orbit's own grid with
   `linearize` on, and PAC is solved on exactly the operator the transient
   integrated: every accepted step `k` (including `max_step` refinement) keeps
@@ -733,12 +798,18 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   no resampling and no cell averaging, so the result's only discretization
   error is the transient's own; every drive (rail, vsource, current input) and
   every bordered system goes through the record's own input couplings.
-  Structure: every step is factored once, frequency-independently, with the
-  device-private unknowns condensed by batched block elimination (groups found
-  from the internal pattern, any family; a step whose backward error exceeds
-  1e-12 is redone with a full LU); the recurrences and the monodromy run on the
-  `r` charge-carrying rows only (`pac_discrete_charge_rows`), and all
-  frequencies propagate together. The record and the operator are cached on
+  Structure: the numerics live in the Rust core (`co_core::periodic_orbit`,
+  bound as `circuitopt_core.DiscreteOrbitOperator`; `periodic_discrete.py` only
+  re-runs the period, caches, and maps drives/outputs). Every step is factored
+  once, frequency-independently and in parallel across steps, through the
+  engine's own `mna::DenseSystem`: the device-private unknowns are condensed
+  (groups found from the record's pattern by `PrivateGroup::from_pattern`, any
+  family), every column of a step is solved as one block and checked against
+  the componentwise backward error `1e-13` (one refinement step), and a step
+  that misses it is refactored with the equilibrated full LU. The recurrences
+  and the monodromy run on the `r` charge-carrying rows only
+  (`pac_discrete_charge_rows`), and frequencies run in parallel. The record and
+  the operator (~70 MB for the 4570-step chopper record) are cached on
   `pss_result` and shared with PNoise. A drive that is not an orbit waveform,
   an engine without a record (ngspice) or an overflowing orbit falls back to
   the resampled paths below. `discrete=False` selects them explicitly.
@@ -785,7 +856,7 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   `profile=True`, `debug=True`, or explicit `compute_condition=True`; the
   diagnostic does an SVD per frequency and does not affect gain/BW/noise.
 
-### `pnoise_solver.py`
+### `analysis/pnoise_solver.py`
 
 - `pnoise_solve(sizes, bias, freqs, pss_result=..., fundamental=...)`
 - Uses generic `Topology` device/resistor/capacitor stamps. PMOS device noise is
@@ -795,9 +866,10 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   analysis. True LPTV runs cache sampled `G(t)/C(t)`, HB blocks, and
   identical-frequency adjoint solves on `pss_result` where the HB path is used.
 - **Exact discrete adjoint (default, `discrete=True`).** The adjoint is the
-  exact transpose of the discrete PAC operator (`periodic_discrete.py`): one
-  backward recurrence over the orbit's steps for all frequencies at once, on
-  the charge-carrying rows, plus a frequency-independent part for the periodic
+  exact transpose of the discrete PAC operator (`analysis/periodic_discrete.py`,
+  numerics in `co_core::periodic_orbit`): one backward recurrence over the
+  orbit's steps per frequency (frequencies in parallel), on the
+  charge-carrying rows, plus a frequency-independent part for the periodic
   boundary built once. `Z_r` (sideband `r = -K..K`) is the output response to a
   unit current `exp(j(ω + rω0)t)` injected at each node, summed over the steps.
   Each noise source is evaluated at every step with its own PSD at that step's
@@ -805,7 +877,10 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   model at the record's node voltages for a terminal-noise device) and its
   harmonics are the exact periodic-trapezoid quadrature of those samples: the
   white PSD's harmonics form the Toeplitz power matrix and the flicker source is
-  modulated by `sqrt(PSD)`, as before, but nothing is cell-averaged.
+  modulated by `sqrt(PSD)`, as before, but nothing is cell-averaged. The
+  quadrature runs in the Rust operator (`DiscreteOrbitOperator.harmonics`); a
+  device the engine carries reads its per-step PSDs from the record in one
+  vectorized read.
   `max_sideband` is only the fold's sideband count and `n_period_samples` is
   unused. Returns `method="pss_discrete_orbit_adjoint"`,
   `pnoise_conversion="discrete"`, `pnoise_discrete_steps`.
@@ -828,7 +903,7 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
   block LU factors, and falls back to sparse direct if convergence fails.
 - HB block assembly and scalar `freq × source × sideband²` noise folding run in
   the compiled Rust core (`circuitopt_core`); the orbit's G/C and an OTFT's
-  channel noise come from the engine's record (see `pac_solver.py`).
+  channel noise come from the engine's record (see `analysis/pac_solver.py`).
   Terminal-noise (BSIM4) devices and conductance-gated switch noise are still
   evaluated on the interpolated orbit. `gds_noise_devices` (`4kT|gds|` in
   place of a device's own noise) gates only compact models with a terminal
@@ -844,11 +919,11 @@ chopper's differential input to `input_drive={"vip": 0.5, "vin": -0.5}`.
 - If `gains` or `pac_result` are not provided, pass the same `input_drive` and
   the function will call generic `pac_solve` for input-referred noise.
 
-### `transient_solver.py`
+### `analysis/transient_solver.py`
 
 Solves the time-domain response of the topology-defined system using backward Euler (default) or variable-step BDF2/gear2 integration.
 
-Every transistor family runs on one compiled engine (`circuitopt_core.DeviceTransientProblem`, driven by `compact_models/bsim4/transient.py`): native BSIM4 devices evaluate the compact model at their four terminals, and the AT4000TG OTFT is the Verilog-A model as written (`co_core::otft_va`). Its internal `d1 s1 gate1` nodes and the `ddt(V)` unknowns of its `C(V)*ddt(V)` parasitic caps are unknowns of the circuit Newton, as in Spectre, so nothing is solved inside the device. The engine's interface is generic over the device's node count, so recorders, linearization, predictors, LTE control and SAR continuation serve every family. Internal unknowns never cross the Python boundary: states are expanded on entry and compressed on exit. The step controller does not read its error off them (`Problem::lte_excluded`, filled by `Problem::with_internal_unknowns` for any device family): they are algebraic, and an off switch's floating internal nodes would otherwise stall it. What they integrate is still controlled: the BDF3 charge defect is injected on every charge-carrying device row, the internal `ddt(V)` rows included, and projected through the Jacobian onto the circuit nodes. Measured on the hard-switched chopper (reltol 1e-4, against a 400k-step fixed Gear2 reference): the exclusion takes 397 steps for 2.6e-2 V max terminal error, with internal-node errors no larger; budgeting `d1 s1 gate1` as well took 116655 steps for 2.5e-2 V and stalled at reltol 1e-5/1e-6, while tightening reltol to 1e-6 reaches 1.9e-3 V in 1655 steps. The AFE step response is unchanged either way (32 steps, ~1e-4 V). They do not inflate the dense Newton solve either: the unknowns a single device owns -- no other device lists them and no circuit element stamps them (`transient_engine::private_groups`) -- are condensed out of `mna::DenseSystem` per device (block LU, Schur complement onto the device's other unknowns, back-substitution), so the dense factorisation runs on the circuit's own unknowns. Each condensed solve is checked against the full Jacobian (componentwise backward error `1e-13`, i.e. `|J x + r|_i <= 1e-13 (|J||x| + |r|)_i` per row, one refinement step) and falls back to the full partial-pivot LU when a private block pivots badly. That full LU runs on the matrix equilibrated by power-of-two row and column scales (LAPACK `dgeequ`'s scaling, exact in floating point). Both make the dense solve independent of the units an equation or unknown is written in: a normwise check is dominated by the largest entries, so an unknown in small units (large column entries) used to loosen it for every other unknown, and unscaled pivoting let a row's units pick the pivot. Sparse-mode systems (≥256 unknowns) keep their own ordering. The start point is the DC solution at every source's `t0` value unless `V0` is given. A circuit without transistors uses the same engine with no devices.
+Every transistor family runs on one compiled engine (`circuitopt_core.DeviceTransientProblem`, driven by `compact_models/bsim4/transient.py`): native BSIM4 devices evaluate the compact model at their four terminals, and the AT4000TG OTFT is the Verilog-A model as written (`co_core::otft_va`). Its internal `d1 s1 gate1` nodes and the `ddt(V)` unknowns of its `C(V)*ddt(V)` parasitic caps are unknowns of the circuit Newton, as in Spectre, so nothing is solved inside the device. The engine's interface is generic over the device's node count, so recorders, linearization, predictors, LTE control and SAR continuation serve every family. Internal unknowns never cross the Python boundary: states are expanded on entry and compressed on exit. The step controller does not read its error off them (`Problem::lte_excluded`, filled by `Problem::with_internal_unknowns` for any device family): they are algebraic, and an off switch's floating internal nodes would otherwise stall it. What they integrate is still controlled: the BDF3 charge defect is injected on every charge-carrying device row, the internal `ddt(V)` rows included, and projected through the Jacobian onto the circuit nodes. Measured on the hard-switched chopper (reltol 1e-4, against a 400k-step fixed Gear2 reference): the exclusion takes 397 steps for 2.6e-2 V max terminal error, with internal-node errors no larger; budgeting `d1 s1 gate1` as well took 116655 steps for 2.5e-2 V and stalled at reltol 1e-5/1e-6, while tightening reltol to 1e-6 reaches 1.9e-3 V in 1655 steps. The AFE step response is unchanged either way (32 steps, ~1e-4 V). They do not inflate the dense Newton solve either: the unknowns a single device owns -- no other device lists them and no circuit element stamps them (`transient_engine::private_groups`) -- are condensed out of `mna::DenseSystem` per device (block LU, Schur complement onto the device's other unknowns, back-substitution), so the dense factorisation runs on the circuit's own unknowns. A retained LU (`mna::solve_dense_lu_neg_rhs_in_place`, used for a private block's coupling columns, the condensed outer system and an adaptive step's LTE estimate) applies every row interchange before substituting (LAPACK `getrs`): the factorisation swaps whole rows, multipliers included, so interleaving the swaps with the elimination paired a row's right-hand side with another row's multipliers whenever a later step pivoted. `DenseSystem::solve_columns_with_factors` solves a block of right-hand sides against one factorisation with the same per-column check (the periodic operator uses it). Each condensed solve is checked against the full Jacobian (componentwise backward error `1e-13`, i.e. `|J x + r|_i <= 1e-13 (|J||x| + |r|)_i` per row, one refinement step) and falls back to the full partial-pivot LU when a private block pivots badly. That full LU runs on the matrix equilibrated by power-of-two row and column scales (LAPACK `dgeequ`'s scaling, exact in floating point). Both make the dense solve independent of the units an equation or unknown is written in: a normwise check is dominated by the largest entries, so an unknown in small units (large column entries) used to loosen it for every other unknown, and unscaled pivoting let a row's units pick the pivot. Sparse-mode systems (≥256 unknowns) keep their own ordering. The start point is the DC solution at every source's `t0` value unless `V0` is given. A circuit without transistors uses the same engine with no devices.
 
 The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rule: an iterate is accepted only when every unknown's undamped update satisfies `|dx| <= reltol*max(|x|, |x+dx|) + abstol` and every equation's residual satisfies `|f| <= reltol*(largest single contribution to that row) + abstol`, with Spectre's defaults `reltol = 1e-3`, `vabstol = 1e-6 V`, `iabstol = 1e-12 A` (`DcOptions::SPECTRE_*`). The `abstol` follows each quantity's nature: node voltages and voltage-source equations use `vabstol`; branch currents, KCL rows and the flow unknowns a device declares (`Evaluator::flow_slots`, e.g. the OTFT's `ddt` variables) use `iabstol`. The transient Newton test and its step limit budget potentials in volts, so they leave every flow out, device flows as well as branch currents. The OTFT carries each `ddt(V)` as `x = 1 pF * dV/dt` (`otft_va::DDT_SCALE`); the 1 pF is only the unit `x` is written in, like a simulator's internal flow units. Measured on the AFE, the chopper PSS/PAC/PNoise (all three corners) and sc_lpf, results agree to ≤3e-5 relative (≤1e-8 for the chopper and AFE outputs at 1e-9..1) for any unit from 1 down to 1e-18, and `otft_va`'s `results_do_not_depend_on_the_ddt_unit` pins it. Before the flow-aware transient test, the componentwise check and the equilibrated fallback, units of 1e-6 and above failed the transient Newton (the `ddt` updates were held to the volt tolerance) and 1e-15 and below failed the chopper PSS and sc_lpf (the normwise check accepted inaccurate condensed solves). Callers do not re-check the residual afterwards; campaign specs may override the three tolerances with `"dc_tolerances"`.
 
@@ -859,7 +934,7 @@ The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rul
 - `current_inputs=[{"p": node_a, "q": node_b, "input": key}]` stamps a
   time-varying ideal current source flowing `p -> q`; the PMOS chopper helper uses
   this for charge-injection pulses.
-- `noise={"fmax": ..., "seed": ...}` turns on transient noise (`transient_noise.py`): every
+- `noise={"fmax": ..., "seed": ...}` turns on transient noise (`analysis/transient_noise.py`): every
   `noise_sources` entry, evaluated at the DC point with waveform sources held at t0, is drawn
   as a Gaussian current by FFT synthesis (correlated ports jointly), sampled every
   `1/(2*fmax)`, and injected through `current_inputs`, so it works on the Rust OTFT, native
@@ -867,7 +942,7 @@ The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rul
   semantics, not Spectre's bias-dependent noise). See the JSON format doc for options.
   For noise that follows the bias (switches, sampled kT/C, switched-capacitor stages) use
   `ltv_noise.LtvNoise`: linearize the noiseless trajectory into `G_k`, `C_k` and per-step
-  source PSDs (`device.evaluate_batch(vs, vd, vg, noise_frequency=f)`, see `device_batch.py`),
+  source PSDs (`device.evaluate_batch(vs, vd, vg, noise_frequency=f)`, see `circuit/device_batch.py`),
   and the Rust kernel
   (`circuitopt_core.ltv_functional_cov` / `ltv_probe_variance` / `ltv_monte_carlo`) does
   the per-step backward-Euler LU, the exact covariance of linear functionals (CDS
@@ -954,7 +1029,7 @@ The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rul
   `AdaptiveConfig` and shared by transient/PSS/chopper paths. PSS additionally
   uses `adaptive_freeze_factor` from the same config.
   The adaptive LTE policy constants and Python helpers live in
-  `circuitopt/adaptive_config.py`; the compiled Rust core (`co-core`) keeps a
+  `circuitopt/analysis/adaptive_config.py`; the compiled Rust core (`co-core`) keeps a
   matching mirror, with tests checking the two implementations agree. Newton failure rejects now shrink
   the candidate step, while zero-error accepted steps may grow it.
 - `max_step` refines the grid; a step whose Newton fails is bracketed and
@@ -1031,6 +1106,9 @@ The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rul
   previous accepted-state seed while accelerating smooth settling.
   `gear2_predictor_steps` records actual use in the transient profile;
   `CIRCUITOPT_BSIM_GEAR2_PREDICTOR=0` disables both modes for regression A/B.
+  Both modes are one `co_core::step_control::Predictor`, which every driver
+  (fixed grid, the SAR continuation that resumes it, adaptive Gear2) seeds
+  Newton through.
 - Native BSIM dispatch also implements `adaptive=True` entirely in Rust. Each
   trial performs one nonlinear Gear2 solve. A variable-step BDF3-minus-BDF2
   defect is formed from the accepted BSIM terminal-charge history and projected
@@ -1043,7 +1121,11 @@ The engine's DC Newton (`transient_engine::solve_dc`) converges by Spectre's rul
   currents are algebraic multipliers and are deliberately excluded. The
   returned `t` is the accepted non-uniform grid, and profiles add
   `accepted_steps`, `rejected_steps`, `trial_solves`, `lte_estimates`,
-  `lte_linear_solves`, `lte_rejections`, and `newton_rejections`.
+  `lte_linear_solves`, `lte_rejections`, and `newton_rejections`. The
+  accept/reject decision, the error weights, the rejection bookkeeping and the
+  PI memory live in `co_core::step_control::StepController` (step-size formulas
+  in `co_core::integrator`, window and breakpoints in `StepPlanner`); the
+  adaptive driver composes it with the `Predictor` and the shared Newton step.
 - The fixed-grid solver stays in Rust across a whole PSS period. Failed
   substeps are counted as failed intervals and the trajectory continues from the
   last accepted state. `result["rust_grid_solver"]` /
@@ -1082,7 +1164,7 @@ also supports variable-step BDF2 (second-order, stiffly stable). Key properties:
 
 For a testbench, the small-signal AC stimulus can be applied at NODES via `Topology.ac_drives` (e.g. `{"VINP": +0.5, "VINN": -0.5}`) instead of at device gates. The drive propagates through the passive front-end network to the (now solved) amplifier-input nodes, and the gain is normalized by the differential stimulus. In noise analysis these drives are treated as AC ground (inputs carry no signal). `examples/afe_testbench.py` builds the dry-electrode + AC-coupling front end (R_EL∥C_EL, C_AC series, R_AC to VCM) in front of the AFE core and runs AC (bandpass ≈ 0.05 Hz–few-hundred Hz), input-referred noise (including R_EL/R_AC thermal noise), and an in-band transient. Because the AC-coupled input makes the bare AFE DC multistable, the testbench seeds its DC solve from the robust bare-AFE operating point (`dc_seed`).
 
-### `explore.py`
+### `campaign/explore.py`
 
 Design-space exploration / optimization driver built on top of the AC and noise
 solvers — the "optimization" the project is named for. Given a circuit plus an
@@ -1119,11 +1201,11 @@ solvers, filters by constraints, and Pareto-selects the trade-off front.
   branch voltage-current products), and `area` (sum of per-device `g_area`).
 - A variable's `targets` can drive several keys at once, keeping matched pairs
   (M7=M8, ...) identical.
-- Results export to CSV and JSONL; a CLI runs `python -m circuitopt.explore <config.json>`.
+- Results export to CSV and JSONL; a CLI runs `python -m circuitopt.campaign.explore <config.json>`.
 - Silicon corner routing (`SKY130_CORNERS`/`SILICON_CORNERS`/`apply_silicon_corner`) now lives in
-  `device_factory.py`; `explore.py` imports it from there rather than defining it.
+  `circuit/device_factory.py`; `campaign/explore.py` imports it from there rather than defining it.
 - `add_cli_args(parser)` / `run_cli(args)` are the single source of the CLI argument definitions —
-  both the `python -m circuitopt explore` subcommand and the standalone `python -m circuitopt.explore` entry
+  both the `python -m circuitopt explore` subcommand and the standalone `python -m circuitopt.campaign.explore` entry
   point call the same two functions, so the two surfaces cannot drift apart (see
   [`cli_reference.md`](cli_reference.md)).
 - `explore_from_dict(data, n=, seed=, method=, corner=, workers=,
@@ -1141,7 +1223,7 @@ solvers, filters by constraints, and Pareto-selects the trade-off front.
 Example configs: `examples/afe_explore.json` and `examples/single_stage.json`;
 both are full circuit JSON files with an `explore` block.
 
-### `search.py`
+### `campaign/search.py`
 
 Iterative sizing search for problems where one solve is milliseconds but a
 candidate needs many (corners, temperatures, a noise sweep). `minimize(cost,
@@ -1163,10 +1245,10 @@ variables, base=, x0=)` minimizes a user cost over `Variable(name, lo, hi, grid)
   one JSON line per evaluation for surrogate training.
 
 On a 23-variable, 11-PVT-point OTA problem it reached a better optimum in 86 s than
-a plain DE run did in 476 s. `explore.py` samples once and Pareto-filters; use
-`search.py` to iterate.
+a plain DE run did in 476 s. `campaign/explore.py` samples once and Pareto-filters; use
+`campaign/search.py` to iterate.
 
-### `pole_zero.py`
+### `analysis/pole_zero.py`
 
 `ac_solve` keeps its assembled small-signal system on the result (`result._lti`,
 in-process only). `pole_zero(ac)` returns the poles (finite generalized eigenvalues of
@@ -1177,7 +1259,7 @@ splits the phase lag at `f` into per-root contributions (nearby pole/zero pairs
 netted); at `fu` the entries sum to `180 - PM`. `response_from_roots` rebuilds the
 response for checks.
 
-### `parasitic_sensitivity.py`
+### `analysis/parasitic_sensitivity.py`
 
 Estimates how much post-layout parasitics can move a pre-layout AC result, without a
 layout. From the same stored system it solves forward and adjoint once per frequency,
@@ -1193,7 +1275,7 @@ layout-dependent mismatch are not covered. On the TSMC28 5T OTA, phase margin is
 sensitive to the mirror node `n1` (about -0.15 deg/fF) and the unity-gain frequency to
 `vout` (about -0.5 %/fF).
 
-### `startup.py`
+### `analysis/startup.py`
 
 `power_up(circuit, rail="VDD", nodes=...)` starts a transient with every solved node
 at 0 V, ramps `rail` with a PWL waveform and compares `nodes` at the end of the run
@@ -1212,15 +1294,15 @@ solution. Leave out nodes held by slow testbench loops.
   gm/Id, gm/gds, Cgs, Cgd, Vds, Vdsat, saturation headroom) from the AC result's
   `ss` and `operating_regions`, without re-evaluating devices.
 
-### `corners.py`
+### `campaign/corners.py`
 
 Single source of truth for process-corner and robustness *work* — the pieces that
 otherwise get re-derived in every sweep. The `CORNERS` data itself (global process shifts
 `typical` / `slow` / `fast` as `pvt0`/`pbeta0`, from the PDK monte.scs sections; e.g.
-slow = `{"pvt0": -0.2259, "pbeta0": -0.54}`) now lives in `device_factory.py`, the shared
-leaf device layer; `corners.py` imports it from there (`from .device_factory import CORNERS`)
-so existing `from circuitopt.corners import CORNERS` call sites keep working unchanged. What stays
-in `corners.py` is the mismatch/latch machinery built on top of it:
+slow = `{"pvt0": -0.2259, "pbeta0": -0.54}`) now lives in `circuit/device_factory.py`, the shared
+leaf device layer; `campaign/corners.py` imports it from there (`from ..circuit.device_factory import CORNERS`)
+so existing `from circuitopt.campaign.corners import CORNERS` call sites keep working unchanged. What stays
+in `campaign/corners.py` is the mismatch/latch machinery built on top of it:
 
 - `mismatch_corner(rng, devices, base)` — per-device random `mvt0`/`mbeta0` on top of
   a process corner.
@@ -1251,13 +1333,13 @@ in `corners.py` is the mismatch/latch machinery built on top of it:
 per-device mismatch map). The driver `examples/mc_mismatch.py` wraps this into a corner
 table + 3-corner MC figure.
 
-### ML surrogate layer (`dataset.py` / `surrogate.py` / `surrogate_torch.py` / `optimize.py`)
+### ML surrogate layer (`campaign/dataset.py` / `campaign/surrogate.py` / `campaign/surrogate_torch.py` / `campaign/optimize.py`)
 
 Turns the validated solvers into a full **build dataset → train surrogate → optimize →
 verify** loop. The solvers stay the ground truth throughout; the surrogate only
 accelerates the *screening* of a large candidate pool.
 
-- **`dataset.py`** — like `explore.py`'s sampling/evaluation but with **no** constraint
+- **`campaign/dataset.py`** — like `campaign/explore.py`'s sampling/evaluation but with **no** constraint
   or Pareto filtering and **always** evaluates noise, so every sample (including DC
   failures) becomes a labeled training row. Writes `.jsonl` (human-debuggable rows) +
   `.manifest.json` (provenance: schema version, solver git commit/dirty flag, topology
@@ -1275,21 +1357,21 @@ accelerates the *screening* of a large candidate pool.
   `<Cap>.C` / `<Res>.R` (named passive values — *structural*, rebuilds the circuit per
   candidate via `candidate_circuit()`), `periodic.frequency` (clock), and `pvt0`/`pbeta0`
   (continuous global process shift — sampling this turns the discrete corner sweep into
-  a continuous-PVT training axis). Like `explore.py`, `dataset.py` imports silicon corner
-  routing (`SKY130_CORNERS`, `apply_silicon_corner`) from `device_factory.py` rather than
+  a continuous-PVT training axis). Like `campaign/explore.py`, `campaign/dataset.py` imports silicon corner
+  routing (`SKY130_CORNERS`, `apply_silicon_corner`) from `circuit/device_factory.py` rather than
   defining it, and exposes the same `add_cli_args(parser)` / `run_cli(args)` pair so the
-  `python -m circuitopt dataset` subcommand and the standalone `python -m circuitopt.dataset` entry
+  `python -m circuitopt dataset` subcommand and the standalone `python -m circuitopt.campaign.dataset` entry
   point share one argument definition.
-- **`surrogate.py`** — `HistGradientBoostingRegressor` (optional `scikit-learn`
+- **`campaign/surrogate.py`** — `HistGradientBoostingRegressor` (optional `scikit-learn`
   dependency) trained per label, with automatic log-space fitting for labels spanning
   multiple decades (e.g. IRN). `filter_rows()` / CLI `--filter label:lo:hi` restricts
   training to a region of interest (e.g. drop railed/collapsed designs whose extreme
   labels would dominate a squared-error fit, and which get screened out by a constraint
   anyway). `score()` reports median/P95 relative error and R² per label.
-- **`surrogate_torch.py`** — a differentiable MLP surrogate (optional `torch`
+- **`campaign/surrogate_torch.py`** — a differentiable MLP surrogate (optional `torch`
   dependency; MPS-capable on Apple Silicon) for gradient-based multi-objective design
   optimization with constraint penalties, plus a `--verify` pass back through the solver.
-- **`optimize.py`** — the screen-and-verify payoff: predict a large pool (µs/candidate)
+- **`campaign/optimize.py`** — the screen-and-verify payoff: predict a large pool (µs/candidate)
   with the surrogate, take the constrained Pareto front, then re-evaluate the top-K on
   the actual calibrated solver. Uses `dataset.candidate_circuit()`/`split_variables()` so
   every variable kind (including structural cap/resistor/clock axes) is honored in the
@@ -1343,7 +1425,7 @@ scalar analyses and regenerative SAR remain on the exact path.
   BSIM4.5 cards and registers native `sky130.nmos` / `sky130.pmos`. `extract_w`
   selects a reference-width card while the instance keeps its actual geometry.
   Missing geometries fail clearly rather than launching an external simulator.
-- **`sky130_model.py`** — compatibility exports plus the explicit
+- **`oracle/sky130_model.py`** — compatibility exports plus the explicit
   `extract_sky130_card()` ngspice preparation utility. Normal simulation uses
   the bundled cards and does not call this extraction path.
 
@@ -1405,10 +1487,15 @@ implementation in production as of v2.0.0.
   caching.
 - **`pdk/freepdk45/device.py`** — native `TransistorModel` adapter and default
   `freepdk45.*` registration.
-- **`freepdk45_model.py`** — compatibility exports and the optional historical
+- **`oracle/freepdk45_model.py`** — compatibility exports and the optional historical
   `freepdk45_ngspice.*` grid aliases.
-- **`ngspice_char.py` / `ngspice_device.py` / `ngspice_transient.py`** — retained
+- **`oracle/ngspice_char.py` / `oracle/ngspice_device.py` / `oracle/ngspice_transient.py`** — retained
   external regression-oracle infrastructure, not the default FreePDK45 runtime.
+  The whole ngspice reference layer lives in `circuitopt/oracle/`; the old
+  top-level `circuitopt.<name>` modules are one-version deprecation shims. Moving
+  it did not move the characterization cache: `oracle/ngspice_char.py` still
+  resolves `data/pdk/<namespace>/*.npz` from the repository root, and cache keys
+  contain no module path.
 
 ### TSMC28HPC+ native adapter (`spice/` / `compact_models/bsim4/` / `pdk/tsmc28/`)
 
@@ -1427,7 +1514,7 @@ The default portable model entry is
 Resolution priority is `TSMC28_MODEL_DIR`, `TSMC28_PDK_ROOT`, that project-local
 entry, then `PDK_ROOT/tsmc28hpcp`. See [TSMC28HPC+ Local Adapter](tsmc28hpcp.md).
 
-`circuitopt/circuit_loader.py` requires every MOS in JSON to carry an explicit
+`circuitopt/circuit/circuit_loader.py` requires every MOS in JSON to carry an explicit
 `models` entry (`pdk`, `model`, `section`, and `bin`). A mixed OTFT/silicon
 (or all-silicon) circuit is therefore just configuration; see
 [JSON Circuit Description](json_circuit_format.md). Two complete fully-differential
@@ -1487,9 +1574,9 @@ cancellable `JobManager` jobs. Full tool and resource reference:
 ```python
 import numpy as np
 
-from circuitopt.ac_solver import ac_solve
-from circuitopt.noise_solver import noise_analysis, band_rms
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.noise_solver import noise_analysis, band_rms
+from circuitopt.analysis.transient_solver import transient
 
 sizes = {
     "M6": (2264, 78),
@@ -1531,9 +1618,9 @@ New circuits can be loaded from JSON. The field-level format is documented in
 ```python
 import numpy as np
 
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.ac_solver import ac_solve
-from circuitopt.transient_solver import transient
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.transient_solver import transient
 
 spec = load_circuit_json("examples/single_stage.json")
 freqs = np.logspace(0, 4, 121)

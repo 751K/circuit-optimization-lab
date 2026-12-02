@@ -5,12 +5,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ac_solver import ac_solve
-from circuitopt.frequency_metrics import phase_margin, unity_gain_freq
-from circuitopt.parasitic_sensitivity import (cap_sensitivity, default_budget,
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.frequency_metrics import phase_margin, unity_gain_freq
+from circuitopt.analysis.parasitic_sensitivity import (cap_sensitivity, default_budget,
                                               node_terminal_counts,
                                               parasitic_band, resolve_with_caps)
-from circuitopt.topology import Topology
+from circuitopt.circuit.topology import Topology
 
 FREQS = np.geomspace(1.0, 1e10, 401)
 BIAS = {"VDD": 1.0, "VCTRL": 0.0}

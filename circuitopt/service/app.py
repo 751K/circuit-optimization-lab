@@ -34,7 +34,7 @@ except ImportError as exc:  # optional dependency (serve extra)
     ) from exc
 
 from .. import __version__
-from ..corners import circuit_corner_names, pvt_axes_error
+from ..campaign.corners import circuit_corner_names, pvt_axes_error
 from .jobs import JOB_KINDS, JobManager
 from .operations import (
     OperationError,

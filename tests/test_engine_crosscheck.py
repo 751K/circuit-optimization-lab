@@ -1,4 +1,4 @@
-"""Contracts for the two-engine cross-check (circuitopt/engine_crosscheck.py)."""
+"""Contracts for the two-engine cross-check (circuitopt/oracle/engine_crosscheck.py)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from circuitopt.engine_crosscheck import (
+from circuitopt.oracle.engine_crosscheck import (
     CrosscheckError,
     _edge_mask,
     driven_nodes,

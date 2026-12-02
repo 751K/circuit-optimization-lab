@@ -4,14 +4,14 @@ Four public functions, each returns the saved PNG :class:`~pathlib.Path` and tak
 an ``out_dir`` like :mod:`examples.plot_bode` / :mod:`examples.plot_transient`:
 
 * :func:`plot_sar_static`     — transfer staircase + DNL-per-code + INL-per-transition
-  (from :func:`circuitopt.sar.run_sar_sweep` / ``adc.static_ramp_metrics``).
+  (from :func:`circuitopt.adc.sar.run_sar_sweep` / ``adc.static_ramp_metrics``).
 * :func:`plot_sar_spectrum`   — output-code power spectrum in dBc with SNDR/SNR/SFDR/ENOB
-  (from :func:`circuitopt.sar.run_sar_signal` / ``adc.dynamic_metrics``).
+  (from :func:`circuitopt.adc.sar.run_sar_signal` / ``adc.dynamic_metrics``).
 * :func:`plot_sar_conversion` — logic-analyzer view of one conversion: sample controls,
   per-bit CDAC drives (+clk when present), CDAC top plates, comparator node with the
-  physical decision instants marked (from :func:`circuitopt.sar.run_sar_conversion`).
+  physical decision instants marked (from :func:`circuitopt.adc.sar.run_sar_conversion`).
 * :func:`plot_sar_mc`         — histograms of max|DNL|/max|INL|/offset with yield and
-  threshold lines (from :func:`circuitopt.sar_mc.sar_mismatch_mc`).
+  threshold lines (from :func:`circuitopt.adc.sar_mc.sar_mismatch_mc`).
 
 Design notes
 ------------
@@ -82,7 +82,7 @@ def plot_sar_static(sweep_result: Mapping, out_dir: Path | str = RESULTS,
                     note: str | None = None, dpi: int = 150) -> Path:
     """Transfer staircase + DNL-per-code + INL-per-transition.
 
-    ``sweep_result`` is a :func:`circuitopt.sar.run_sar_sweep` payload (``vin``,
+    ``sweep_result`` is a :func:`circuitopt.adc.sar.run_sar_sweep` payload (``vin``,
     ``codes``, ``metrics``, ``n_bits``, ``vref``). ``note`` is stamped on the figure
     (e.g. to flag a sub-sampled sweep).
 
@@ -206,7 +206,7 @@ def plot_sar_spectrum(signal_result: Mapping, out_dir: Path | str = RESULTS,
                       filename: str = "adc_sar_spectrum.png", dpi: int = 150) -> Path:
     """Output-code power spectrum in dBc with the fundamental + harmonics 2..5 marked.
 
-    ``signal_result`` is a :func:`circuitopt.sar.run_sar_signal` payload; its
+    ``signal_result`` is a :func:`circuitopt.adc.sar.run_sar_signal` payload; its
     ``metrics`` come from ``adc.dynamic_metrics`` (``spectrum_power``, ``frequencies``,
     ``fundamental_bin``, ``harmonics``, ``sndr_db``/``snr_db``/``sfdr_db``/``enob``).
     Frequency axis is **linear** — see the module docstring for the rationale.
@@ -417,7 +417,7 @@ def plot_sar_mc(mc_result: Mapping, out_dir: Path | str = RESULTS,
                 filename: str = "adc_sar_mc.png", dpi: int = 150) -> Path:
     """Histograms of max|DNL|, max|INL|, offset_lsb with thresholds + yield annotation.
 
-    ``mc_result`` is a :func:`circuitopt.sar_mc.sar_mismatch_mc` payload. Non-monotonic
+    ``mc_result`` is a :func:`circuitopt.adc.sar_mc.sar_mismatch_mc` payload. Non-monotonic
     trials (``inf`` DNL/INL) are clipped into a labeled overflow bin so they stay
     visible and count against the yield honestly.
     """
@@ -449,9 +449,9 @@ def _render_showcase(circuit: str, out_dir: Path | str, *, static_points: int,
                      sine_points: int, tone_bin: int, sample_rate: float, mc_n: int,
                      mc_sigma_vth: float, mc_sigma_cu: float, seed: int, workers: int,
                      corner: str | None) -> list[Path]:
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import run_sar_conversion, run_sar_signal, run_sar_sweep
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import run_sar_conversion, run_sar_signal, run_sar_sweep
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
 
     spec = load_circuit_json(circuit)
     adc = spec.adc

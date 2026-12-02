@@ -4,9 +4,9 @@ import math
 import numpy as np
 import pytest
 
-from circuitopt.ac_solver import ac_solve
-from circuitopt.pole_zero import phase_budget, pole_zero, response_from_roots
-from circuitopt.topology import Topology
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.pole_zero import phase_budget, pole_zero, response_from_roots
+from circuitopt.circuit.topology import Topology
 
 FREQS = np.geomspace(1.0, 1e10, 201)
 

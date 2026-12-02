@@ -1,10 +1,10 @@
 """Compiled SAR conversion batch — bit-exact parity + worker determinism.
 
 heavy_e2e: real FreePDK45 cards and full closed-loop conversions. The compiled
-batch (:mod:`circuitopt.sar_rust`, backed by ``co_core::sar``) must reproduce the
-frozen :func:`circuitopt.sar.run_sar_conversion` codes *bit-for-bit* — bit
+batch (:mod:`circuitopt.adc.sar_rust`, backed by ``co_core::sar``) must reproduce the
+frozen :func:`circuitopt.adc.sar.run_sar_conversion` codes *bit-for-bit* — bit
 decisions are discrete, so any root shift would flip a code — and be
-byte-identical across worker counts. :func:`circuitopt.sar_mc.sar_mismatch_mc`
+byte-identical across worker counts. :func:`circuitopt.adc.sar_mc.sar_mismatch_mc`
 routes through it with a reference fallback, so its own regressions
 (``test_sar_mc``/``test_sar_parallel``) also exercise this path.
 """
@@ -23,13 +23,13 @@ pytestmark = pytest.mark.skipif(not _HAVE, reason="FreePDK45 cards not present")
 
 
 def _spec():
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.circuit.circuit_loader import load_circuit_json
     return load_circuit_json(EXAMPLE)
 
 
 def _draws(spec, over, n, seed):
-    from circuitopt.sar import _sar_config
-    from circuitopt.sar_mc import (_mismatch_config, draw_device_mismatch,
+    from circuitopt.adc.sar import _sar_config
+    from circuitopt.adc.sar_mc import (_mismatch_config, draw_device_mismatch,
                                    perturb_capacitors)
     cfg = _sar_config(spec, over)
     mcfg = _mismatch_config(spec, over)
@@ -55,8 +55,8 @@ def test_compiled_batch_matches_reference_codes_bit_for_bit():
     A large Vth/cap sigma forces bit flips and non-monotonic sweeps, so this is a
     discrete-decision (non-tolerance) parity check, not a numeric one.
     """
-    from circuitopt.sar import _run_sar_conversion_reference
-    from circuitopt.sar_rust import build_sar_batch
+    from circuitopt.adc.sar import _run_sar_conversion_reference
+    from circuitopt.adc.sar_rust import build_sar_batch
     spec = _spec()
     cfg, draws, vin = _draws(spec, {"sigma_vth0": 0.05, "sigma_cu": 0.05}, 3, 3)
     reference = [
@@ -74,7 +74,7 @@ def test_compiled_batch_matches_reference_codes_bit_for_bit():
 
 def test_compiled_batch_is_worker_count_invariant():
     """workers 1/2/8 return byte-identical codes (index-ordered write-back)."""
-    from circuitopt.sar_rust import build_sar_batch
+    from circuitopt.adc.sar_rust import build_sar_batch
     spec = _spec()
     cfg, draws, _ = _draws(spec, {"sigma_vth0": 0.04, "sigma_cu": 0.04}, 8, 11)
     batch = build_sar_batch(spec, cfg)
@@ -89,7 +89,7 @@ def test_compiled_batch_is_worker_count_invariant():
 
 def test_single_trial_code_sweep_is_worker_count_invariant():
     """The compact within-trial path matches the established batch ABI."""
-    from circuitopt.sar_rust import build_sar_batch
+    from circuitopt.adc.sar_rust import build_sar_batch
     spec = _spec()
     cfg, draws, _ = _draws(spec, {}, 1, 4)
     batch = build_sar_batch(spec, cfg)
@@ -105,7 +105,7 @@ def test_single_trial_code_sweep_is_worker_count_invariant():
 
 def test_zero_sigma_compiled_batch_is_nominal():
     """An all-zero-sigma batch reproduces the nominal ramp (every code present)."""
-    from circuitopt.sar_rust import build_sar_batch
+    from circuitopt.adc.sar_rust import build_sar_batch
     spec = _spec()
     cfg, draws, _ = _draws(spec, {}, 2, 0)  # sigmas default to 0.0
     batch = build_sar_batch(spec, cfg)
@@ -115,8 +115,8 @@ def test_zero_sigma_compiled_batch_is_nominal():
 
 def test_mismatch_mc_takes_the_compiled_path():
     """sar_mismatch_mc resolves a compiled batch for the native FreePDK45 SAR."""
-    from circuitopt.sar import _sar_config
-    from circuitopt.sar_rust import build_sar_batch
+    from circuitopt.adc.sar import _sar_config
+    from circuitopt.adc.sar_rust import build_sar_batch
     spec = _spec()
     cfg = _sar_config(spec, {"sigma_vth0": 0.01})
     # build_sar_batch succeeds (does not raise SarRustUnavailable) for this spec,
@@ -134,7 +134,7 @@ def test_mismatch_mc_never_calls_python_per_conversion(monkeypatch):
     one ``py.detach``. Counting the calls is the "counting trap" that catches a
     silent fallback to the GIL-bound Python loop.
     """
-    import circuitopt.sar_mc as sar_mc
+    import circuitopt.adc.sar_mc as sar_mc
     calls = {"n": 0}
     real = sar_mc.run_sar_conversion
 

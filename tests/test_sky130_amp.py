@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 
 import circuitopt
-from circuitopt.ac_solver import ac_solve
-from circuitopt.noise_solver import noise_analysis
-from circuitopt.topology import Topology
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.noise_solver import noise_analysis
+from circuitopt.circuit.topology import Topology
 
 _RL = 5e3
 _SIZES = {"M1": (10.0, 0.15)}
@@ -107,7 +107,7 @@ def test_complementary_5t_ota_differential_gain():
 
 def test_silicon_transient_settles_to_dc_with_rc_tau():
     """Native BSIM4 transient settles to the DC op with the right RC time."""
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
     pmos = circuitopt.create_transistor("pmos", pdk="sky130", W=10.0, L=0.15, vb=1.8)
     CL = 1e-12
     tg = np.linspace(0, 20e-9, 160)

@@ -2,7 +2,7 @@
  * TypeScript types for the circuitopt circuit-JSON format.
  *
  * Authoritative format doc: docs/json_circuit_format.md.
- * Authoritative parser:      circuitopt/circuit_loader.py `circuit_from_dict`.
+ * Authoritative parser:      circuitopt/circuit/circuit_loader.py `circuit_from_dict`.
  *
  * The circuit JSON is the single source of truth for a circuit. These types
  * model *precisely* the blocks the graph-mapping layer (toGraph / toJson)

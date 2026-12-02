@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import ngspice_binary
+from circuitopt.oracle.ngspice_char import ngspice_binary
 from circuitopt.toolchain import pdk_root
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,9 +59,9 @@ def test_spot_ss_125c_0v9_live():
     sys.path.insert(0, str(ROOT / "examples"))
     import mdac_ota_gen as G
     from freepdk45_mdac_ngspice_oracle_campaign import TIGHT, _dk
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.ngspice_ac import (ac_ngspice, ac_response, loop_gain_ngspice)
-    from circuitopt.ngspice_transient import transient_ngspice
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.oracle.ngspice_ac import (ac_ngspice, ac_response, loop_gain_ngspice)
+    from circuitopt.oracle.ngspice_transient import transient_ngspice
 
     corner, tk, vdd = "ss", 125.0 + 273.15, 0.90
     h = vdd / 2.0

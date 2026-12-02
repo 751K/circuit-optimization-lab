@@ -20,8 +20,8 @@ def test_sar_example_matches_json_schema():
 
 
 def test_differential_sar_waveforms_stay_inside_rails():
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import sar_input_waveforms, sar_time_grid
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import sar_input_waveforms, sar_time_grid
     spec = load_circuit_json(EXAMPLE)
     tgrid = sar_time_grid(spec)
     wave = sar_input_waveforms(spec, 0.9, [1, 0, None], 2, tgrid=tgrid)
@@ -31,8 +31,8 @@ def test_differential_sar_waveforms_stay_inside_rails():
 
 
 def test_sar_physical_comparator_conversion(monkeypatch):
-    import circuitopt.sar as sar
-    from circuitopt.circuit_loader import load_circuit_json
+    import circuitopt.adc.sar as sar
+    from circuitopt.circuit.circuit_loader import load_circuit_json
 
     spec = load_circuit_json(EXAMPLE)
     calls = 0
@@ -56,8 +56,8 @@ def test_sar_physical_comparator_conversion(monkeypatch):
 
 
 def test_sar_continuation_matches_frozen_replay():
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import (
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import (
         _run_sar_conversion_reference,
         run_sar_conversion,
     )
@@ -86,8 +86,8 @@ def test_sar_continuation_matches_frozen_replay():
 
 
 def test_sar_code_center_sweep_has_every_code(monkeypatch):
-    import circuitopt.sar as sar
-    from circuitopt.circuit_loader import load_circuit_json
+    import circuitopt.adc.sar as sar
+    from circuitopt.circuit.circuit_loader import load_circuit_json
 
     spec = load_circuit_json(EXAMPLE)
     vin = (np.arange(8) + 0.5) / 8.0
@@ -111,8 +111,8 @@ def test_sar_code_center_sweep_has_every_code(monkeypatch):
 
 
 def test_sar_compact_sweep_skips_terminal_history(monkeypatch):
-    import circuitopt.sar as sar
-    from circuitopt.circuit_loader import load_circuit_json
+    import circuitopt.adc.sar as sar
+    from circuitopt.circuit.circuit_loader import load_circuit_json
 
     spec = load_circuit_json(EXAMPLE)
     vin = (np.arange(8) + 0.5) / 8.0

@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-import circuitopt.signoff_campaign as campaign_module
-from circuitopt.noise_solver import _resistor_noise_temperature
+import circuitopt.campaign.signoff_campaign as campaign_module
+from circuitopt.analysis.noise_solver import _resistor_noise_temperature
 from circuitopt.run_contract import SimulationInvalid
 from circuitopt.run_contract import validate_signoff_config
-from circuitopt.circuit_loader import circuit_from_dict
-from circuitopt.signoff_campaign import (
+from circuitopt.circuit.circuit_loader import circuit_from_dict
+from circuitopt.campaign.signoff_campaign import (
     CampaignConfigurationError,
     load_campaign_json,
     prepare_case_dict,

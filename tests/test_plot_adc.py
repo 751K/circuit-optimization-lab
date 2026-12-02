@@ -124,8 +124,8 @@ def test_conversion_missing_optional_keys(tmp_path, plot_adc):
 
 @_needs_freepdk45
 def test_conversion_3bit_real(tmp_path, plot_adc):
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import run_sar_conversion
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import run_sar_conversion
     spec = load_circuit_json(EXAMPLE3)
     conv = run_sar_conversion(spec, 0.7)
     assert spec.adc.get("clock") is None            # 3-bit is the static-comparator case
@@ -134,8 +134,8 @@ def test_conversion_3bit_real(tmp_path, plot_adc):
 
 @_needs_freepdk45
 def test_static_3bit_real(tmp_path, plot_adc):
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import run_sar_sweep
     spec = load_circuit_json(EXAMPLE3)
     vin = (np.arange(8) + 0.5) / 8.0
     _png_ok(plot_adc.plot_sar_static(
@@ -144,8 +144,8 @@ def test_static_3bit_real(tmp_path, plot_adc):
 
 @_needs_freepdk45
 def test_spectrum_3bit_real(tmp_path, plot_adc):
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar import run_sar_signal
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar import run_sar_signal
     spec = load_circuit_json(EXAMPLE3)
     n, tone = 16, 1
     phase = 2.0 * np.pi * tone * np.arange(n) / n
@@ -156,8 +156,8 @@ def test_spectrum_3bit_real(tmp_path, plot_adc):
 
 @_needs_freepdk45
 def test_mc_3bit_real(tmp_path, plot_adc):
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     spec = load_circuit_json(EXAMPLE3)
     mc = sar_mismatch_mc(spec, n=2, seed=1)
     _png_ok(plot_adc.plot_sar_mc(mc, out_dir=tmp_path))

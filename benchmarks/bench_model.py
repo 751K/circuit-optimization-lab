@@ -20,7 +20,7 @@ import time
 import numpy as np
 
 from circuitopt._engine import current_engine
-from circuitopt.pmos_tft_model import PMOS_TFT
+from circuitopt.circuit.pmos_tft_model import PMOS_TFT
 
 # (Vs, Vd, Vg) bias points covering three operating regions.
 BIAS_POINTS = {

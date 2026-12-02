@@ -54,9 +54,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from ..analysis_dispatch import _frequency_grid
-from ..explore import explore_from_dict
-from ..corners import (circuit_corner_names, corner_table_from_dict,
+from ..analysis.analysis_dispatch import _frequency_grid
+from ..campaign.explore import explore_from_dict
+from ..campaign.corners import (circuit_corner_names, corner_table_from_dict,
                        mismatch_mc_from_dict)
 from .serialize import to_jsonable
 
@@ -161,8 +161,8 @@ def _run_mc(params: dict, emit: Callable[[dict], None],
 def _sweep_ranges(circuit: dict, params: dict):
     """Resolve the ``(freqs, band, source)`` a corner or MC sweep should measure over.
 
-    Both :func:`~circuitopt.corners.corner_table` and
-    :func:`~circuitopt.corners.mismatch_mc` default to the AFE ranges — a
+    Both :func:`~circuitopt.campaign.corners.corner_table` and
+    :func:`~circuitopt.campaign.corners.mismatch_mc` default to the AFE ranges — a
     0.01–10 kHz grid and a 0.05–100 Hz noise band. Those are wrong for a silicon
     amplifier by four decades, and wrong *silently*: the sweep reports the top of its
     own grid as ``bw_Hz``, so a 79 kHz OTA comes back as "BW = 10 kHz". A number that

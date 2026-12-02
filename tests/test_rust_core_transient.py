@@ -11,8 +11,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from circuitopt import transient_solver as transient_module
-from circuitopt.topology import Topology
+from circuitopt.analysis import transient_solver as transient_module
+from circuitopt.circuit.topology import Topology
 
 try:
     import circuitopt_core
@@ -99,7 +99,7 @@ AFE_BIAS = {"VDD": 40.0, "VCM": 30.65, "VB": 9.84, "VC": 16.0}
 def test_otft_afe_step_settles_to_the_small_signal_gain(adaptive):
     """The Verilog-A OTFT AFE: quiescent run holds the DC point and a small
     differential step settles to the AC midband gain."""
-    from circuitopt.ac_solver import ac_solve
+    from circuitopt.analysis.ac_solver import ac_solve
 
     t = np.linspace(0.0, 4e-3, 200)
     vcm = np.full(len(t), AFE_BIAS["VCM"])

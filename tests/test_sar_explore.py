@@ -19,12 +19,12 @@ pytestmark = pytest.mark.skipif(not _HAVE, reason="FreePDK45 cards not present")
 
 
 def _spec():
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.circuit.circuit_loader import load_circuit_json
     return load_circuit_json(EXAMPLE)
 
 
 def _small_cfg():
-    from circuitopt.sar_explore import parse_sar_explore
+    from circuitopt.adc.sar_explore import parse_sar_explore
     return parse_sar_explore({
         "sweep_points": 4,
         "variables": {
@@ -41,7 +41,7 @@ def _small_cfg():
 
 def test_c_target_changes_evaluated_capacitor():
     """A ``C:`` target rebinds exactly the named caps on a copy; the spec is untouched."""
-    from circuitopt.sar_explore import apply_sar_variables
+    from circuitopt.adc.sar_explore import apply_sar_variables
     spec = _spec()
     cfg = _small_cfg()
     cand = apply_sar_variables(cfg.variables, {"in_pair_W": 1.2, "unit_cap": 9.5e-15}, spec)
@@ -56,7 +56,7 @@ def test_c_target_changes_evaluated_capacitor():
 
 
 def test_unknown_cap_target_rejected():
-    from circuitopt.sar_explore import Variable, apply_sar_variables
+    from circuitopt.adc.sar_explore import Variable, apply_sar_variables
     spec = _spec()
     var = Variable("bad", 1e-14, 2e-14, targets=["C:NOPE"])
     with pytest.raises(ValueError):
@@ -65,7 +65,7 @@ def test_unknown_cap_target_rejected():
 
 def test_sar_explore_end_to_end(tmp_path):
     """Two candidates run through sample->evaluate->constrain->pareto with finite metrics."""
-    from circuitopt.sar_explore import (METRICS, sar_explore, sar_write_csv,
+    from circuitopt.adc.sar_explore import (METRICS, sar_explore, sar_write_csv,
                                         sar_write_jsonl)
     spec = _spec()
     cfg = _small_cfg()
@@ -107,7 +107,7 @@ def test_subsampled_config_rejects_metrics_the_sweep_cannot_measure():
     pareto=0 and looks like an empty design space rather than a config error.
     The guard fires before a single conversion runs.
     """
-    from circuitopt.sar_explore import parse_sar_explore, sar_explore
+    from circuitopt.adc.sar_explore import parse_sar_explore, sar_explore
     spec = _spec()                                        # 3-bit -> 8 codes
 
     def cfg_with(**overrides):
@@ -132,13 +132,13 @@ def test_subsampled_config_rejects_metrics_the_sweep_cannot_measure():
         "variables": {"in_pair_W": {"min": 0.9, "max": 1.3, "targets": ["W:M1"]}},
         "objectives": {"max_abs_dnl": "min"},
     })
-    from circuitopt.sar_explore import _reject_density_dependent
+    from circuitopt.adc.sar_explore import _reject_density_dependent
     _reject_density_dependent(spec, full)                 # must not raise
 
 
 def test_sar_explore_workers_match_serial():
     """The candidate set is order-preserving and identical across worker counts."""
-    from circuitopt.sar_explore import sar_explore
+    from circuitopt.adc.sar_explore import sar_explore
     spec = _spec()
     cfg = _small_cfg()
     serial = sar_explore(spec, cfg, n=2, seed=1, workers=1)
@@ -158,7 +158,7 @@ def test_sar_explore_workers_match_serial():
 
 def test_example_config_loads_and_matches_positional():
     """The shipped example config loads; a mismatched positional circuit is rejected."""
-    from circuitopt.sar_explore import load_sar_explore_json
+    from circuitopt.adc.sar_explore import load_sar_explore_json
     spec, cfg = load_sar_explore_json(CONFIG, circuit_path=str(EXAMPLE))
     assert spec.adc["n_bits"] == 3
     assert len(cfg.variables) == 5

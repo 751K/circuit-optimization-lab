@@ -56,7 +56,7 @@
 
 ## 3. 手算 → 目标设计参数(gm/Id 法)
 
-单管特性化(`circuitopt.device_model.create_transistor` 直接探 BSIM4)先揭穿了两个想当然:
+单管特性化(`circuitopt.circuit.device_model.create_transistor` 直接探 BSIM4)先揭穿了两个想当然:
 SKY130 nfet Vth≈0.75 V、pfet |Vth|≈0.9 V(VGS=0.6 V 全在亚阈),以及弱反型 gm/Id≈26
 才是功耗效率的甜点。二分求各角色器件偏置后:
 
@@ -126,7 +126,7 @@ PMOS 侧偏置(VB_CP、PMOS 体)VDD 参考,NMOS 侧接地参考——对应真�
 python -m circuitopt run examples/sky130_fd_ota.json -a ac,noise
 # 数据集 → surrogate → 优化(脚本版流程见本次会话 scratchpad;CLI 等价物):
 python -m circuitopt dataset examples/sky130_fd_ota.json -n 1200 --out ota_ds
-python -m circuitopt.surrogate train ota_ds.npz --filter gain_peak_dB:45:80 --out ota_gbt.joblib
+python -m circuitopt.campaign.surrogate train ota_ds.npz --filter gain_peak_dB:45:80 --out ota_gbt.joblib
 ```
 
 注意事项(硅 + 多稳态电路):

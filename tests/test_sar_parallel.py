@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not _HAVE, reason="FreePDK45 cards not present")
 
 
 def _spec():
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.circuit.circuit_loader import load_circuit_json
     return load_circuit_json(EXAMPLE)
 
 
@@ -31,7 +31,7 @@ def test_sweep_workers_match_serial():
     Four points on a 3-bit converter are a subsampled sweep, so the metric
     parity probe is the code-error family (transition DNL/INL are not defined
     on a sparse ramp since the subsampling rework)."""
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.adc.sar import run_sar_sweep
     spec = _spec()
     vin = (np.arange(4) + 0.5) / 4.0
     serial = run_sar_sweep(spec, vin, workers=1)
@@ -51,7 +51,7 @@ def test_sweep_workers_match_serial():
 
 
 def test_sweep_rejects_bad_worker_count():
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.adc.sar import run_sar_sweep
     spec = _spec()
     vin = (np.arange(2) + 0.5) / 2.0
     with pytest.raises(ValueError):
@@ -60,7 +60,7 @@ def test_sweep_rejects_bad_worker_count():
 
 def test_mismatch_mc_workers_reproduce_serial_codes():
     """Same seed -> identical per-trial codes for workers=1 and workers=2."""
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     spec = _spec()
     cfg = {"sigma_vth0": 0.01, "sigma_cu": 0.02}
     serial = sar_mismatch_mc(spec, n=2, workers=1, seed=7, config=cfg)
@@ -73,7 +73,7 @@ def test_mismatch_mc_workers_reproduce_serial_codes():
 
 def test_mismatch_mc_progress_is_monotonic_under_workers():
     """The progress callback fires with a strictly increasing completed count."""
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     spec = _spec()
     seen = []
     sar_mismatch_mc(spec, n=3, workers=2, seed=1, config={"sigma_vth0": 0.01},

@@ -19,15 +19,15 @@ pytestmark = pytest.mark.skipif(not _HAVE, reason="FreePDK45 cards not present")
 
 
 def _spec():
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.circuit.circuit_loader import load_circuit_json
     return load_circuit_json(EXAMPLE)
 
 
 def test_delvto_targets_only_named_device():
     """The delvto hook stamps the offset on exactly the targeted M-line."""
-    from circuitopt.device_factory import resolve_binding
-    from circuitopt.ngspice_transient import render_freepdk45_transient_netlist
-    from circuitopt.sar import _sar_config, sar_input_waveforms, sar_time_grid
+    from circuitopt.circuit.device_factory import resolve_binding
+    from circuitopt.oracle.ngspice_transient import render_freepdk45_transient_netlist
+    from circuitopt.adc.sar import _sar_config, sar_input_waveforms, sar_time_grid
     spec = _spec()
     cfg = _sar_config(spec)
     tgrid = sar_time_grid(spec, cfg)
@@ -53,7 +53,7 @@ def test_delvto_targets_only_named_device():
 
 def test_delvto_flips_a_bit_decision():
     """A large comparator-input Vth offset flips at least one SAR bit."""
-    from circuitopt.sar import run_sar_conversion
+    from circuitopt.adc.sar import run_sar_conversion
     spec = _spec()
     nominal = run_sar_conversion(spec, 0.5)
     shifted = run_sar_conversion(spec, 0.5, mismatch={"M1": 0.3})
@@ -62,7 +62,7 @@ def test_delvto_flips_a_bit_decision():
 
 def test_zero_sigma_mc_reproduces_nominal_codes():
     """An all-zero-sigma MC leaves every code-center conversion at its nominal code."""
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     spec = _spec()
     result = sar_mismatch_mc(spec, n=2, seed=0)  # sigmas default to 0.0
     for row in result["rows"]:
@@ -73,7 +73,7 @@ def test_zero_sigma_mc_reproduces_nominal_codes():
 
 def test_small_sigma_mc_returns_finite_stats_and_yield():
     """A small nonzero-sigma MC yields finite linearity stats and a fractional yield."""
-    from circuitopt.sar_mc import sar_mismatch_mc
+    from circuitopt.adc.sar_mc import sar_mismatch_mc
     spec = _spec()
     result = sar_mismatch_mc(spec, n=3, seed=1,
                              config={"sigma_vth0": 0.01, "sigma_cu": 0.02})

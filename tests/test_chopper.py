@@ -3,9 +3,9 @@ import copy
 import numpy as np
 import pytest
 
-import circuitopt.chopper as chopper_mod
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.chopper import (
+import circuitopt.analysis.chopper as chopper_mod
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.analysis.chopper import (
     build_afe_pmos_chopper,
     chopper_analysis,
     finite_edge_chopper_harmonics,
@@ -20,7 +20,7 @@ from circuitopt.chopper import (
     refine_chopper_tgrid,
     square_chopper_harmonics,
 )
-from circuitopt.topology import AFE_TOPO, Topology
+from circuitopt.circuit.topology import AFE_TOPO, Topology
 
 
 SIZES = {
@@ -185,7 +185,7 @@ def test_switch_channel_charge_is_the_engine_gate_charge_above_off_state():
     """Charge injection reads each switch's channel charge off the device
     engine: the gate charge released over the turn-off swing beyond what the
     off-state capacitance carries."""
-    from circuitopt.ac_solver import ac_solve
+    from circuitopt.analysis.ac_solver import ac_solve
 
     build = build_afe_pmos_chopper(switch_size=(5000.0, 30.0))
     all_sizes = {**SIZES, **build.switch_sizes}
@@ -452,7 +452,7 @@ def test_pmos_chopper_pnoise_does_not_gate_engine_switches():
     """The OTFT switches are engine devices: each contributes its own noise
     statements along the orbit (as in Spectre), so a conductance-gating
     request names them as not gated and changes nothing."""
-    from circuitopt.pnoise_solver import pnoise_solve
+    from circuitopt.analysis.pnoise_solver import pnoise_solve
 
     pss = pmos_chopper_pss(
         CHOPPER_UI_SIZES, CHOPPER_UI_BIAS, 225.0, switch_size=(5000.0, 30.0),

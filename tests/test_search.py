@@ -1,10 +1,10 @@
-"""circuitopt.search: grid snapping, log space, staged rejection, polish, record."""
+"""circuitopt.campaign.search: grid snapping, log space, staged rejection, polish, record."""
 import json
 import math
 
 import pytest
 
-from circuitopt.search import (TIER, Penalty, Rejected, Variable, initial_population,
+from circuitopt.campaign.search import (TIER, Penalty, Rejected, Variable, initial_population,
                                minimize)
 
 VARS = [Variable("w", 0.1, 10.0, 0.01), Variable("v", -1.0, 1.0, 0.05)]

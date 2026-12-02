@@ -78,7 +78,7 @@ Each row carries the constraint's worst normalized margin and the PVT point that
 produced it, the observed minimum and maximum with their unit, the number of
 points evaluated, and every failing point. Rows are sorted tightest first.
 The same data is available programmatically from
-`circuitopt.signoff_campaign.summarize_margins(result)`.
+`circuitopt.campaign.signoff_campaign.summarize_margins(result)`.
 
 ## Passive Tolerance Sweep
 

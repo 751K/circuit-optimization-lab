@@ -96,7 +96,7 @@ curl http://127.0.0.1:8341/api/v1/capabilities
 {
   "version": "<package-version>",
   "api": "v1",
-  "models": {"pmos_tft": "circuitopt.pmos_tft_model.PMOS_TFT", "sky130.nmos": "...", "...": "..."},
+  "models": {"pmos_tft": "circuitopt.circuit.pmos_tft_model.PMOS_TFT", "sky130.nmos": "...", "...": "..."},
   "analyses": {
     "ac": ["band", "corner", "freqs", "..."],
     "noise": ["...", "..."],
@@ -117,7 +117,7 @@ curl http://127.0.0.1:8341/api/v1/capabilities
 - `models` —— 器件模型注册表快照（`registered_models()`）：已注册的模型键 → 对应类的全限定名。
 - `analyses` —— `ANALYSIS_ORDER` 中每个分析（`ac`、`noise`、`transient`、`pss`、`pac`、
   `pnoise`）各一项；值是该分析在 JSON `analyses.<name>` 块里的合法选项键排序列表
-  （来自 `analysis_options.py` 的 `known_keys(name)`），客户端可据此校验或渲染表单，
+  （来自 `analysis/analysis_options.py` 的 `known_keys(name)`），客户端可据此校验或渲染表单，
   不需要重复维护一份选项注册表。
 - `corners` —— 三个工艺角家族：`otft`（连续 OTFT PVT 偏移名）、`sky130` 与
   `freepdk45`（离散硅工艺角）。
@@ -447,7 +447,7 @@ NaN/Inf → `null` 这条规则的原因是严格 JSON（RFC 8259）没有非有
 | `POST /api/v1/jobs/explore` | `circuit-opt explore` | `explore_from_dict` |
 | `POST /api/v1/jobs/mc` | `circuit-opt mc` | `mismatch_mc_from_dict` |
 | `POST /api/v1/validate` | （无直接 CLI 对应） | `circuit_from_dict` + `validate_analysis_cfg` |
-| `GET /api/v1/capabilities` | （无直接 CLI 对应） | `registered_models`、`analysis_options.known_keys`、`device_factory.CORNERS`/`SKY130_CORNERS`、`freepdk45_model.FREEPDK45_CORNERS` |
+| `GET /api/v1/capabilities` | （无直接 CLI 对应） | `registered_models`、`analysis_options.known_keys`、`device_factory.CORNERS`/`SKY130_CORNERS`、`pdk.freepdk45.FREEPDK45_CORNERS` |
 
 因为两个入口调用的是同一批底层函数，一个电路在 shell 上用
 `circuit-opt run/explore/mc` 跑通，通过对应的 HTTP 端点也会得到完全相同的结果

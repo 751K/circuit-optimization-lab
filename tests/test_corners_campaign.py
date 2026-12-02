@@ -1,7 +1,7 @@
 """R9: silicon compiled-campaign arm of ``corners.corner_table`` / ``mismatch_mc``.
 
 The silicon (BSIM4) corner sweep and per-device mismatch MC route an all-silicon
-circuit through :class:`circuitopt._rust_campaign` (one Rayon pool, per-candidate
+circuit through :class:`circuitopt.campaign._rust_campaign` (one Rayon pool, per-candidate
 corner, ``workers`` scaled, no per-candidate Python callback). The frozen scalar
 ``metrics`` path — the exact ``ac_solve`` + ``noise_analysis`` the rest of the
 stack uses, under the same ``binding`` — is the reference the campaign is
@@ -34,9 +34,9 @@ import pytest
 
 pytest.importorskip("circuitopt_core")
 
-from circuitopt import corners as C
-from circuitopt._campaign_sweep import campaign_enabled, silicon_campaign_for
-from circuitopt.circuit_loader import load_circuit_json
+from circuitopt.campaign import corners as C
+from circuitopt.campaign._campaign_sweep import campaign_enabled, silicon_campaign_for
+from circuitopt.circuit.circuit_loader import load_circuit_json
 
 _SI_FREQS = np.logspace(3, 7, 25)
 _SI_BAND = (1e3, 1e6)
@@ -176,8 +176,8 @@ def test_corner_table_silicon_zero_python_device_frame(monkeypatch):
     assert camp is not None and camp.family == "silicon_bsim4"
 
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
 
     def boom(*_a, **_k):
         raise AssertionError("python BSIM4/solver callback during wired corner batch")
@@ -189,7 +189,7 @@ def test_corner_table_silicon_zero_python_device_frame(monkeypatch):
     monkeypatch.setattr(nzmod, "noise_analysis", boom)
 
     with _FrameTrap(("compact_models.bsim4", "circuitopt.pdk",
-                     "circuitopt.ac_solver", "circuitopt.noise_solver")) as trap:
+                     "circuitopt.analysis.ac_solver", "circuitopt.analysis.noise_solver")) as trap:
         out = C._corner_table_silicon(camp, spec.sizes, spec.bias, spec.nf,
                                       spec.topology, cs, _SI_FREQS, _SI_BAND,
                                       True, 4, binding)
@@ -276,7 +276,7 @@ def test_mismatch_mc_silicon_zero_python_device_frame(monkeypatch):
     camp = silicon_campaign_for(spec.topology, spec.sizes, spec.bias, spec.nf,
                                 binding, _SI_FREQS, _SI_BAND)
     assert camp is not None
-    from circuitopt.ac_solver import ac_solve
+    from circuitopt.analysis.ac_solver import ac_solve
     nom = ac_solve(spec.sizes, spec.bias, _SI_FREQS, corner=base, nf=spec.nf,
                    binding=binding)
     seed = camp.seed_vector(nom["dc_op"])
@@ -287,8 +287,8 @@ def test_mismatch_mc_silicon_zero_python_device_frame(monkeypatch):
                             trust_seed_as_op=False) for mm in draws]
 
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
 
     def boom(*_a, **_k):
         raise AssertionError("python BSIM4/solver callback during mismatch batch")
@@ -300,7 +300,7 @@ def test_mismatch_mc_silicon_zero_python_device_frame(monkeypatch):
     monkeypatch.setattr(nzmod, "noise_analysis", boom)
 
     with _FrameTrap(("compact_models.bsim4", "circuitopt.pdk",
-                     "circuitopt.ac_solver", "circuitopt.noise_solver")) as trap:
+                     "circuitopt.analysis.ac_solver", "circuitopt.analysis.noise_solver")) as trap:
         out = camp.evaluate_batch(cands, workers=4, analyses=("dc", "ac", "noise"))
     assert all(r["ok"] for r in out)
     assert trap.hits == 0, f"{trap.hits} Python PDK/device frames in the mismatch batch"
@@ -315,8 +315,8 @@ def test_mismatch_mc_afe_latch_rate_not_underreported():
     OTFT basin search, so AFE must stay scalar. ``silicon_campaign_for`` returns
     None for the AFE family."""
     _require_rust()
-    from circuitopt.device_factory import CircuitBinding
-    from circuitopt.topology import AFE_TOPO
+    from circuitopt.circuit.device_factory import CircuitBinding
+    from circuitopt.circuit.topology import AFE_TOPO
 
     sizes = {"M6": (4819, 63), "M7": (65426, 42), "M8": (65426, 42),
              "M9": (2876, 333), "M10": (2876, 333), "M11": (739, 50),

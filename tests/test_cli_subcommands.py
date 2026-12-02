@@ -231,7 +231,7 @@ def test_jsonable_drops_opaque_objects_so_payloads_reproduce():
     # every run and made the engine-parity golden for periodic_rc
     # irreproducible by construction.
     from circuitopt.__main__ import _jsonable
-    from circuitopt.topology import AFE_TOPO
+    from circuitopt.circuit.topology import AFE_TOPO
 
     ready = _jsonable({"gain": 1.5, "topology": AFE_TOPO, "nfail": 0})
 
@@ -267,7 +267,7 @@ def test_jsonable_drops_opaque_objects_from_nested_sequences_and_arrays():
     import numpy as np
 
     from circuitopt.__main__ import _jsonable
-    from circuitopt.topology import AFE_TOPO
+    from circuitopt.circuit.topology import AFE_TOPO
 
     ready = _jsonable({
         "items": [

@@ -1,7 +1,7 @@
 import numpy as np
 
-from circuitopt.compiled_topology import CompiledTopology, TERM_INPUT, TERM_SOLVED
-from circuitopt.topology import Topology
+from circuitopt.circuit.compiled_topology import CompiledTopology, TERM_INPUT, TERM_SOLVED
+from circuitopt.circuit.topology import Topology
 
 
 def test_compiled_dc_residuals_match_topology_passive_kcl():

@@ -1,4 +1,4 @@
-//! Python bindings for `co_core::ltv_noise` (circuitopt/ltv_noise.py wraps them).
+//! Python bindings for `co_core::ltv_noise` (circuitopt/analysis/ltv_noise.py wraps them).
 //!
 //! Every entry borrows the caller's contiguous float64 arrays (no copy of the
 //! steps x n x n G/C stacks) and releases the GIL for the whole run.
@@ -16,7 +16,7 @@ use co_core::ltv_noise::LtvSystem;
 
 use crate::convert::core_error;
 
-fn slice<'a, D: numpy::ndarray::Dimension>(
+pub(crate) fn slice<'a, D: numpy::ndarray::Dimension>(
     array: &'a numpy::PyReadonlyArray<'_, f64, D>,
     name: &str,
 ) -> PyResult<&'a [f64]> {
@@ -48,7 +48,7 @@ pub struct StackView<'py> {
 }
 
 impl<'py> StackView<'py> {
-    fn new(arg: StackArg<'py>, name: &str) -> PyResult<Self> {
+    pub(crate) fn new(arg: StackArg<'py>, name: &str) -> PyResult<Self> {
         let index = match &arg {
             StackArg::Dense(_) => Vec::new(),
             StackArg::Packed((values, index, rows, cols)) => {
@@ -69,14 +69,14 @@ impl<'py> StackView<'py> {
     }
 
     /// (steps, rows, cols)
-    fn shape(&self) -> (usize, usize, usize) {
+    pub(crate) fn shape(&self) -> (usize, usize, usize) {
         match &self.arg {
             StackArg::Dense(a) => (a.shape()[0], a.shape()[1], a.shape()[2]),
             StackArg::Packed((v, _, rows, cols)) => (v.shape()[0], *rows, *cols),
         }
     }
 
-    fn stack(&self, name: &str) -> PyResult<Stack<'_>> {
+    pub(crate) fn stack(&self, name: &str) -> PyResult<Stack<'_>> {
         Ok(match &self.arg {
             StackArg::Dense(a) => {
                 let (_, rows, cols) = self.shape();

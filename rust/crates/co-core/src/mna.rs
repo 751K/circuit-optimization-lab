@@ -77,6 +77,69 @@ pub struct PrivateGroup {
     pub ports: Vec<usize>,
 }
 
+impl PrivateGroup {
+    /// The private groups a structural pattern implies, without knowing the
+    /// device family: `candidates` (a compact model's internal unknowns) split
+    /// into the connected components of the entries among them -- one per
+    /// device -- and each component's ports are the other unknowns its rows
+    /// and columns touch. `entries` are `(row, column)` structural nonzeros
+    /// of every matrix the system will be built from.
+    pub fn from_pattern(
+        size: usize,
+        entries: &[(usize, usize)],
+        candidates: std::ops::Range<usize>,
+    ) -> Vec<PrivateGroup> {
+        let candidates = candidates.start.min(size)..candidates.end.min(size);
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let inside = |i: usize| candidates.contains(&i);
+        let mut parent: Vec<usize> = (0..size).collect();
+        fn find(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for &(row, col) in entries {
+            if row < size && col < size && inside(row) && inside(col) {
+                let (a, b) = (find(&mut parent, row), find(&mut parent, col));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        // Components in order of their smallest member.
+        let mut slot = vec![usize::MAX; size];
+        let mut groups: Vec<PrivateGroup> = Vec::new();
+        for i in candidates.clone() {
+            let root = find(&mut parent, i);
+            if slot[root] == usize::MAX {
+                slot[root] = groups.len();
+                groups.push(PrivateGroup {
+                    private: Vec::new(),
+                    ports: Vec::new(),
+                });
+            }
+            groups[slot[root]].private.push(i);
+        }
+        for &(row, col) in entries {
+            if row >= size || col >= size || inside(row) == inside(col) {
+                continue;
+            }
+            let (member, port) = if inside(row) { (row, col) } else { (col, row) };
+            let root = find(&mut parent, member);
+            groups[slot[root]].ports.push(port);
+        }
+        for group in &mut groups {
+            group.ports.sort_unstable();
+            group.ports.dedup();
+        }
+        groups
+    }
+}
+
 /// Static condensation of the private groups: each group's block is factored
 /// on its own and folded onto its ports as a Schur complement, the outer
 /// unknowns are factored densely, and the private ones are back-substituted.
@@ -91,6 +154,14 @@ struct Condensation {
     factors: Vec<GroupFactors>,
     reduced: Vec<f64>,
     reduced_pivots: Vec<usize>,
+    /// The factored matrix's nonzeros by row (compressed rows: `row_start`,
+    /// then column and value), what the backward-error check multiplies by:
+    /// a condensed system is sparse by construction (each device's private
+    /// block touches only its ports), so the check costs its nonzeros rather
+    /// than `size^2` per right-hand side.
+    row_start: Vec<usize>,
+    row_columns: Vec<usize>,
+    row_values: Vec<f64>,
     /// Whether the last `factor_neg_rhs` used the condensed factors (false:
     /// a private block was singular and the full matrix was factored).
     active: bool,
@@ -142,6 +213,9 @@ impl Condensation {
             factors,
             reduced: vec![0.0; m * m],
             reduced_pivots: vec![0; m],
+            row_start: Vec::with_capacity(size + 1),
+            row_columns: Vec::new(),
+            row_values: Vec::new(),
             active: false,
         })
     }
@@ -226,8 +300,21 @@ impl Condensation {
         ) {
             return false;
         }
+        self.row_start.clear();
+        self.row_columns.clear();
+        self.row_values.clear();
+        self.row_start.push(0);
+        for line in jacobian.chunks_exact(size) {
+            for (column, &value) in line.iter().enumerate() {
+                if value != 0.0 {
+                    self.row_columns.push(column);
+                    self.row_values.push(value);
+                }
+            }
+            self.row_start.push(self.row_columns.len());
+        }
         self.active = true;
-        self.solve_checked(jacobian, size, rhs)
+        self.solve_checked(rhs)
     }
 
     /// Solve `jacobian * x = -rhs` in place against the stored factors, then
@@ -237,37 +324,35 @@ impl Condensation {
     /// pivots only inside itself, so this is what guarantees the condensed
     /// answer is as good as a full partial-pivot LU's -- or is not used. On
     /// false `rhs` is left as it came in.
-    fn solve_checked(&self, jacobian: &[f64], size: usize, rhs: &mut [f64]) -> bool {
+    fn solve_checked(&self, rhs: &mut [f64]) -> bool {
         let original = rhs.to_vec();
-        let solved = self.solve_refined(jacobian, size, &original, rhs);
+        let solved = self.solve_refined(&original, rhs);
         if !solved {
             rhs.copy_from_slice(&original);
         }
         solved
     }
 
-    fn solve_refined(
-        &self,
-        jacobian: &[f64],
-        size: usize,
-        original: &[f64],
-        rhs: &mut [f64],
-    ) -> bool {
+    fn solve_refined(&self, original: &[f64], rhs: &mut [f64]) -> bool {
         if !self.solve_neg_rhs(rhs) {
             return false;
         }
         let mut defect = original.to_vec();
         for attempt in 0..2 {
             // defect = J x + r (zero for an exact solve of J x = -r), checked
-            // row by row against that row's own |J| |x| + |r|.
+            // row by row against that row's own |J| |x| + |r| -- over the
+            // row's nonzeros, in column order (a zero entry adds nothing).
             defect.copy_from_slice(original);
             let mut stable = true;
             for (row, d) in defect.iter_mut().enumerate() {
-                let line = &jacobian[row * size..(row + 1) * size];
+                let span = self.row_start[row]..self.row_start[row + 1];
                 let mut sum = 0.0;
                 let mut bound = original[row].abs();
-                for (a, x) in line.iter().zip(rhs.iter()) {
-                    let term = a * x;
+                for (a, &column) in self.row_values[span.clone()]
+                    .iter()
+                    .zip(&self.row_columns[span])
+                {
+                    let term = a * rhs[column];
                     sum += term;
                     bound += term.abs();
                 }
@@ -289,6 +374,135 @@ impl Condensation {
             }
         }
         false
+    }
+
+    /// [`Condensation::solve_checked`] for `columns` right-hand sides at
+    /// once (`rhs` row-major `size x columns`): every column is solved and
+    /// checked componentwise, the block refined once if any column misses
+    /// [`CONDENSED_BACKWARD_ERROR`], and false (with `rhs` unchanged) if one
+    /// still does.
+    fn solve_columns_checked(&self, rhs: &mut [f64], columns: usize) -> bool {
+        let original = rhs.to_vec();
+        let solved = self.solve_columns_refined(&original, rhs, columns);
+        if !solved {
+            rhs.copy_from_slice(&original);
+        }
+        solved
+    }
+
+    fn solve_columns_refined(&self, original: &[f64], rhs: &mut [f64], columns: usize) -> bool {
+        if !self.solve_columns(rhs, columns) {
+            return false;
+        }
+        let mut defect = original.to_vec();
+        let mut bound = vec![0.0; columns];
+        for attempt in 0..2 {
+            defect.copy_from_slice(original);
+            let mut stable = true;
+            for (row, d) in defect.chunks_exact_mut(columns).enumerate() {
+                let span = self.row_start[row]..self.row_start[row + 1];
+                for (b, r) in bound.iter_mut().zip(&original[row * columns..]) {
+                    *b = r.abs();
+                }
+                for (a, &column) in self.row_values[span.clone()]
+                    .iter()
+                    .zip(&self.row_columns[span])
+                {
+                    let x = &rhs[column * columns..(column + 1) * columns];
+                    for ((dv, b), xv) in d.iter_mut().zip(bound.iter_mut()).zip(x) {
+                        let term = a * xv;
+                        *dv += term;
+                        *b += term.abs();
+                    }
+                }
+                for (dv, b) in d.iter().zip(&bound) {
+                    stable &= dv.abs() <= CONDENSED_BACKWARD_ERROR * b;
+                }
+            }
+            if stable {
+                return true;
+            }
+            if attempt == 1 {
+                return false;
+            }
+            if !self.solve_columns(&mut defect, columns) {
+                return false;
+            }
+            for (x, dx) in rhs.iter_mut().zip(&defect) {
+                *x += dx;
+            }
+        }
+        false
+    }
+
+    /// [`Condensation::solve_neg_rhs`] for `columns` right-hand sides at once
+    /// (`rhs` row-major `size x columns`).
+    fn solve_columns(&self, rhs: &mut [f64], columns: usize) -> bool {
+        let row = |data: &[f64], i: usize| data[i * columns..(i + 1) * columns].to_vec();
+        let m = self.outer.len();
+        let mut reduced_rhs = vec![0.0; m * columns];
+        for (r, &i) in self.outer.iter().enumerate() {
+            reduced_rhs[r * columns..(r + 1) * columns].copy_from_slice(&row(rhs, i));
+        }
+        let mut private_solutions: Vec<Vec<f64>> = Vec::with_capacity(self.groups.len());
+        for (group, f) in self.groups.iter().zip(&self.factors) {
+            let p = group.private.len();
+            let mut z = vec![0.0; p * columns];
+            for (k, &i) in group.private.iter().enumerate() {
+                z[k * columns..(k + 1) * columns]
+                    .copy_from_slice(&rhs[i * columns..(i + 1) * columns]);
+            }
+            if !solve_dense_lu_neg_columns_in_place(&f.lu, &f.pivots, &mut z, columns) {
+                return false;
+            }
+            for (a, &port) in group.ports.iter().enumerate() {
+                let target = self.position[port] * columns;
+                for k in 0..p {
+                    let y = f.port_rows[a * p + k];
+                    if y != 0.0 {
+                        let zk = &z[k * columns..(k + 1) * columns];
+                        for (o, v) in reduced_rhs[target..target + columns].iter_mut().zip(zk) {
+                            *o += y * v;
+                        }
+                    }
+                }
+            }
+            private_solutions.push(z);
+        }
+        if !solve_dense_lu_neg_columns_in_place(
+            &self.reduced,
+            &self.reduced_pivots,
+            &mut reduced_rhs,
+            columns,
+        ) {
+            return false;
+        }
+        for (r, &i) in self.outer.iter().enumerate() {
+            rhs[i * columns..(i + 1) * columns]
+                .copy_from_slice(&reduced_rhs[r * columns..(r + 1) * columns]);
+        }
+        for ((group, f), z) in self
+            .groups
+            .iter()
+            .zip(&self.factors)
+            .zip(&private_solutions)
+        {
+            let q = group.ports.len();
+            for (k, &i) in group.private.iter().enumerate() {
+                let mut value = z[k * columns..(k + 1) * columns].to_vec();
+                for (c, &port) in group.ports.iter().enumerate() {
+                    let coupling = f.coupling[k * q + c];
+                    if coupling != 0.0 {
+                        let xq = &rhs[port * columns..(port + 1) * columns];
+                        for (o, v) in value.iter_mut().zip(xq) {
+                            *o -= coupling * v;
+                        }
+                    }
+                }
+                rhs[i * columns..(i + 1) * columns].copy_from_slice(&value);
+            }
+        }
+        rhs.iter().all(|value| value.is_finite())
     }
 
     /// Solve `jacobian * x = -rhs` in place against the stored factors.
@@ -466,7 +680,7 @@ impl DenseSystem {
         match &self.sparse {
             Some(sparse) => sparse.solve_with_factors(rhs),
             None => match &self.condensation {
-                Some(c) if c.active => c.solve_checked(&self.jacobian, self.size, rhs),
+                Some(c) if c.active => c.solve_checked(rhs),
                 _ => {
                     for (value, scale) in rhs.iter_mut().zip(&self.row_equilibration) {
                         *value *= scale;
@@ -474,6 +688,60 @@ impl DenseSystem {
                     let solved = solve_dense_lu_neg_rhs_in_place(&self.jacobian, pivots, rhs);
                     for (value, scale) in rhs.iter_mut().zip(&self.column_equilibration) {
                         *value *= scale;
+                    }
+                    solved
+                }
+            },
+        }
+    }
+
+    /// [`DenseSystem::solve_with_factors`] for `columns` right-hand sides at
+    /// once: `rhs` is row-major `size x columns` and holds `X` on return
+    /// (`jacobian * X = -rhs`). The condensed path checks every column's
+    /// componentwise backward error, as the single solve does.
+    pub fn solve_columns_with_factors(
+        &self,
+        pivots: &[usize],
+        rhs: &mut [f64],
+        columns: usize,
+    ) -> bool {
+        if columns == 0 || rhs.len() != self.size * columns {
+            return columns == 0 && rhs.is_empty();
+        }
+        match &self.sparse {
+            Some(sparse) => {
+                let mut column = vec![0.0; self.size];
+                for c in 0..columns {
+                    for (i, v) in column.iter_mut().enumerate() {
+                        *v = rhs[i * columns + c];
+                    }
+                    if !sparse.solve_with_factors(&mut column) {
+                        return false;
+                    }
+                    for (i, v) in column.iter().enumerate() {
+                        rhs[i * columns + c] = *v;
+                    }
+                }
+                true
+            }
+            None => match &self.condensation {
+                Some(c) if c.active => c.solve_columns_checked(rhs, columns),
+                _ => {
+                    for (line, scale) in rhs.chunks_exact_mut(columns).zip(&self.row_equilibration)
+                    {
+                        for value in line.iter_mut() {
+                            *value *= scale;
+                        }
+                    }
+                    let solved =
+                        solve_dense_lu_neg_columns_in_place(&self.jacobian, pivots, rhs, columns);
+                    for (line, scale) in rhs
+                        .chunks_exact_mut(columns)
+                        .zip(&self.column_equilibration)
+                    {
+                        for value in line.iter_mut() {
+                            *value *= scale;
+                        }
                     }
                     solved
                 }
@@ -898,19 +1166,88 @@ pub fn solve_dense_lu_neg_rhs_in_place(lu: &[f64], pivots: &[usize], rhs: &mut [
     for value in rhs.iter_mut() {
         *value = -*value;
     }
-    for k in 0..n {
-        let pivot = pivots[k];
+    // The factorisation swaps whole rows, multipliers included, so `lu`'s
+    // strict lower triangle is L in the FINAL row order: apply every
+    // interchange first (LAPACK `getrs`), then substitute. Interleaving a
+    // swap with the elimination of its own column would pair a row's
+    // right-hand side with another row's multipliers as soon as a later
+    // step pivots.
+    for (k, &pivot) in pivots.iter().enumerate() {
         if pivot >= n {
             return false;
         }
         if pivot != k {
             rhs.swap(k, pivot);
         }
-        for row in (k + 1)..n {
-            rhs[row] -= lu[row * n + k] * rhs[k];
+    }
+    for k in 0..n {
+        let value = rhs[k];
+        if value != 0.0 {
+            for row in (k + 1)..n {
+                rhs[row] -= lu[row * n + k] * value;
+            }
         }
     }
     back_substitute_lu(lu, rhs)
+}
+
+/// [`solve_dense_lu_neg_rhs_in_place`] for `columns` right-hand sides at
+/// once (`rhs` row-major `n x columns`): `LU * X = -rhs`.
+pub fn solve_dense_lu_neg_columns_in_place(
+    lu: &[f64],
+    pivots: &[usize],
+    rhs: &mut [f64],
+    columns: usize,
+) -> bool {
+    let n = pivots.len();
+    if lu.len() != n * n || rhs.len() != n * columns {
+        return false;
+    }
+    for value in rhs.iter_mut() {
+        *value = -*value;
+    }
+    for (k, &pivot) in pivots.iter().enumerate() {
+        if pivot >= n {
+            return false;
+        }
+        if pivot != k {
+            for c in 0..columns {
+                rhs.swap(k * columns + c, pivot * columns + c);
+            }
+        }
+    }
+    for k in 0..n {
+        let (head, tail) = rhs.split_at_mut((k + 1) * columns);
+        let source = &head[k * columns..];
+        for (offset, line) in tail.chunks_exact_mut(columns).enumerate() {
+            let factor = lu[(k + 1 + offset) * n + k];
+            if factor != 0.0 {
+                for (o, v) in line.iter_mut().zip(source) {
+                    *o -= factor * v;
+                }
+            }
+        }
+    }
+    for row in (0..n).rev() {
+        let diagonal = lu[row * n + row];
+        if diagonal == 0.0 || !diagonal.is_finite() {
+            return false;
+        }
+        let (head, tail) = rhs.split_at_mut((row + 1) * columns);
+        let target = &mut head[row * columns..];
+        for (offset, line) in tail.chunks_exact(columns).enumerate() {
+            let u = lu[row * n + row + 1 + offset];
+            if u != 0.0 {
+                for (o, v) in target.iter_mut().zip(line) {
+                    *o -= u * v;
+                }
+            }
+        }
+        for value in target.iter_mut() {
+            *value /= diagonal;
+        }
+    }
+    rhs.iter().all(|value| value.is_finite())
 }
 
 fn back_substitute_lu(lu: &[f64], rhs: &mut [f64]) -> bool {
@@ -985,6 +1322,16 @@ mod tests {
             assert!(s.factor_neg_rhs(&mut pivots, 1.0));
             let mut again = second.clone();
             assert!(s.solve_with_factors(&pivots, &mut again));
+            // Both right-hand sides as one block (row-major n x 2).
+            let mut block: Vec<f64> = residual
+                .iter()
+                .zip(&second)
+                .flat_map(|(a, b)| [*a, *b])
+                .collect();
+            assert!(s.solve_columns_with_factors(&pivots, &mut block, 2));
+            for i in 0..n {
+                assert!((block[2 * i + 1] - again[i]).abs() <= 1e-12 * again[i].abs().max(1.0));
+            }
             (once.residual.clone(), s.residual.clone(), again)
         };
         let (a1, b1, c1) = run(true);
@@ -1102,6 +1449,71 @@ mod tests {
         let mut reused = vec![-8.0, -5.0];
         assert!(solve_dense_lu_neg_rhs_in_place(&lu, &pivots, &mut reused,));
         assert_eq!(reused, expected);
+    }
+
+    /// A retained factorisation whose later steps pivot (a row interchange
+    /// after the first column moves rows that already carry multipliers):
+    /// every right-hand side solved against it must match a fresh solve.
+    #[test]
+    fn retained_lu_survives_later_row_interchanges() {
+        let n = 5;
+        let matrix: Vec<f64> = (0..n * n)
+            .map(|i| ((i * 7 + 3) as f64 * 0.37).sin() + if i % (n + 1) == 0 { 0.1 } else { 0.0 })
+            .collect();
+        let mut lu = matrix.clone();
+        let mut first = vec![0.0; n];
+        first[0] = -1.0;
+        let mut pivots = vec![0; n];
+        assert!(factor_dense_neg_rhs_in_place(
+            &mut lu,
+            &mut first,
+            &mut pivots
+        ));
+        assert!(pivots.iter().enumerate().skip(1).any(|(k, &p)| p != k));
+        for column in 0..n {
+            let mut rhs = vec![0.0; n];
+            rhs[column] = -1.0;
+            assert!(solve_dense_lu_neg_rhs_in_place(&lu, &pivots, &mut rhs));
+            for row in 0..n {
+                let value: f64 = (0..n).map(|c| matrix[row * n + c] * rhs[c]).sum();
+                let want = if row == column { 1.0 } else { 0.0 };
+                assert!(
+                    (value - want).abs() < 1e-12,
+                    "column {column} row {row}: {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn private_groups_from_a_pattern_are_its_internal_components() {
+        // outer {0, 1, 2}; internal {3, 4} couple to each other and to 0, 1;
+        // internal 5 couples to 2 only.
+        let entries = [
+            (3, 4),
+            (4, 3),
+            (3, 0),
+            (1, 4),
+            (5, 2),
+            (2, 5),
+            (0, 1),
+            (5, 5),
+        ];
+        let groups = PrivateGroup::from_pattern(6, &entries, 3..6);
+        assert_eq!(
+            groups,
+            vec![
+                PrivateGroup {
+                    private: vec![3, 4],
+                    ports: vec![0, 1],
+                },
+                PrivateGroup {
+                    private: vec![5],
+                    ports: vec![2],
+                },
+            ]
+        );
+        assert!(PrivateGroup::from_pattern(6, &entries, 3..3).is_empty());
     }
 
     #[test]

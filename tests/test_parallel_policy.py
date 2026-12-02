@@ -43,6 +43,6 @@ def test_the_scope_toggles_the_compiled_flag():
 
 def test_signoff_points_run_through_the_worker_wrapper():
     # The wrapper is what puts each PVT point inside the scope; keep it wired.
-    from circuitopt import signoff_campaign
+    from circuitopt.campaign import signoff_campaign
 
     assert hasattr(signoff_campaign, "_run_point_worker")

@@ -1,4 +1,4 @@
-"""R5-D: the shared sweep-campaign dispatch (`circuitopt._campaign_sweep`).
+"""R5-D: the shared sweep-campaign dispatch (`circuitopt.campaign._campaign_sweep`).
 
 Covers the wiring the design-space sweep / dataset paths go through:
 
@@ -25,9 +25,9 @@ import pytest
 
 pytest.importorskip("circuitopt_core")
 
-from circuitopt._campaign_sweep import (campaign_enabled, evaluate_sizes,
+from circuitopt.campaign._campaign_sweep import (campaign_enabled, evaluate_sizes,
                                         make_sweep_campaign)
-from circuitopt.circuit_loader import load_circuit_json
+from circuitopt.circuit.circuit_loader import load_circuit_json
 
 _SI_FREQS = np.logspace(3, 7, 25)
 _SI_BAND = (1e3, 1e6)
@@ -84,7 +84,7 @@ def test_make_sweep_campaign_detects_families():
 
 def test_make_sweep_campaign_none_off_rust(monkeypatch):
     """No rust engine -> None, so callers keep the scalar reference path."""
-    import circuitopt._campaign_sweep as cs
+    import circuitopt.campaign._campaign_sweep as cs
 
     monkeypatch.setattr(cs, "campaign_enabled", lambda: False)
     spec = load_circuit_json("examples/afe_explore.json")
@@ -147,9 +147,9 @@ def test_wired_afe_batch_makes_no_python_device_frame(monkeypatch):
     _, camp = _afe_campaign()
     sizes = [dict(load_circuit_json("examples/afe_explore.json").sizes)] * 4
 
-    from circuitopt.pmos_tft_model import PMOS_TFT
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    from circuitopt.circuit.pmos_tft_model import PMOS_TFT
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
 
     calls = {"n": 0}
 
@@ -161,8 +161,8 @@ def test_wired_afe_batch_makes_no_python_device_frame(monkeypatch):
     monkeypatch.setattr(acmod, "ac_solve", boom)
     monkeypatch.setattr(nzmod, "noise_analysis", boom)
 
-    with _FrameTrap(("pmos_tft_model", "circuitopt.ac_solver",
-                     "circuitopt.noise_solver")) as trap:
+    with _FrameTrap(("pmos_tft_model", "circuitopt.analysis.ac_solver",
+                     "circuitopt.analysis.noise_solver")) as trap:
         out = evaluate_sizes(camp, sizes, workers=4)
     assert all(r["ok"] for r in out)
     assert calls["n"] == 0
@@ -175,8 +175,8 @@ def test_wired_silicon_batch_makes_no_python_device_frame(monkeypatch):
     sizes = [dict(spec.sizes)] * 4
 
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
 
     def boom(*_a, **_k):
         raise AssertionError("python BSIM4 backend/solver during wired batch")
@@ -188,7 +188,7 @@ def test_wired_silicon_batch_makes_no_python_device_frame(monkeypatch):
     monkeypatch.setattr(nzmod, "noise_analysis", boom)
 
     with _FrameTrap(("compact_models.bsim4", "circuitopt.pdk",
-                     "circuitopt.ac_solver", "circuitopt.noise_solver")) as trap:
+                     "circuitopt.analysis.ac_solver", "circuitopt.analysis.noise_solver")) as trap:
         out = evaluate_sizes(camp, sizes, workers=4)
     assert all(r["ok"] for r in out)
     assert trap.hits == 0, f"{trap.hits} Python PDK/device frames in the batch"

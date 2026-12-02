@@ -3,10 +3,10 @@ import numpy as np
 import pytest
 from scipy.signal import welch
 
-from circuitopt.noise_solver import _KB, _TEMP, noise_analysis, noise_sources
-from circuitopt.topology import Topology
-from circuitopt.transient_noise import TransientNoise, synthesize
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.noise_solver import _KB, _TEMP, noise_analysis, noise_sources
+from circuitopt.circuit.topology import Topology
+from circuitopt.analysis.transient_noise import TransientNoise, synthesize
+from circuitopt.analysis.transient_solver import transient
 
 
 def _band_ratio(f, measured, target, lo, hi):
@@ -117,8 +117,8 @@ def test_noise_sources_match_noise_analysis_split():
 
 
 def test_json_transient_accepts_a_noise_block():
-    from circuitopt.analysis_dispatch import run_analysis_suite
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
 
     spec = circuit_from_dict({
         "name": "rc_noise", "solved": ["OUT"], "rails": {"GND": 0.0}, "devices": [],

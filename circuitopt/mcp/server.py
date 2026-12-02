@@ -18,7 +18,7 @@ except ImportError as exc:
     ) from exc
 
 from .. import __version__
-from ..corners import circuit_corner_names, pvt_axes_error
+from ..campaign.corners import circuit_corner_names, pvt_axes_error
 from ..service.jobs import JOB_KINDS, JobManager
 from ..service.operations import (
     OperationError,
@@ -26,10 +26,10 @@ from ..service.operations import (
     solve_circuit,
     validate_circuit,
 )
-from ..passive_bom import DEFAULTS as DEFAULT_PROCESS
-from ..passive_bom import build_report, load_decks
+from ..circuit.passive_bom import DEFAULTS as DEFAULT_PROCESS
+from ..circuit.passive_bom import build_report, load_decks
 from ..service.serialize import to_jsonable
-from ..signoff_campaign import run_signoff_campaign, summarize_margins
+from ..campaign.signoff_campaign import run_signoff_campaign, summarize_margins
 from .workspace import Workspace, WorkspaceError, write_json_atomic
 
 

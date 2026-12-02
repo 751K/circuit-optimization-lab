@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import ngspice_binary
+from circuitopt.oracle.ngspice_char import ngspice_binary
 from circuitopt.toolchain import pdk_root
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,8 +105,8 @@ def test_same_dut_in_every_testbench():
 
 # ── closed-loop behaviors the CI file leaves untested ─────────────────────────
 def _settle(vdd, s, corner="nom", temp=300.15):
-    from circuitopt.circuit_loader import circuit_from_dict
-    from circuitopt.ngspice_transient import transient_ngspice
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
+    from circuitopt.oracle.ngspice_transient import transient_ngspice
     G = _gen()
     spec = circuit_from_dict(G.build_transient(vdd))
     b = spec.binding()
@@ -180,8 +180,8 @@ def test_half_residue_relative_accuracy():
 def test_noise_budget_met_at_nominal():
     """Closed-loop output noise integrated 10 MHz - 20 GHz (the documented band)
     must sit inside the 452 uV budget and be physically nonzero."""
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.ngspice_ac import noise_ngspice
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.oracle.ngspice_ac import noise_ngspice
     spec = load_circuit_json(ROOT / "examples" / "freepdk45_mdac_ota_noise.json")
     b = spec.binding()
     res = noise_ngspice(spec.sizes, spec.bias, topo=spec.topology,

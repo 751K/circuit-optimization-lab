@@ -11,7 +11,7 @@ from ...compact_models.bsim4 import (
     Bsim4Evaluation,
     NativeBsim4Backend,
 )
-from ...device_model import TransistorModel, register_pdk
+from ...circuit.device_model import TransistorModel, register_pdk
 from .library import (load_tsmc65_core_library, normalize_model,
                       normalize_voltage, supported_models)
 

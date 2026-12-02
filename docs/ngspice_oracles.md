@@ -8,7 +8,7 @@ FreePDK45 and TSMC28HPC+ normally use CircuitOpt's native BSIM4.5 backend.
 ngspice is retained as an independent regression oracle. The oracle helpers
 render the **complete** circuit and let ngspice run the original compact-model
 deck with full charge. They live in
-`circuitopt/ngspice_ac.py` and share the deck renderer in `circuitopt/ngspice_render.py`
+`circuitopt/oracle/ngspice_ac.py` and share the deck renderer in `circuitopt/oracle/ngspice_render.py`
 with the `.tran` backend, so device M/X lines, R/C, E/G/F/H controlled sources,
 rails, per-polarity corner routing, temperature and supply bias render identically.
 
@@ -44,7 +44,7 @@ wrapper. See [TSMC28HPC+ Local Adapter](tsmc28hpcp.md).
 ## Mixed per-polarity corners: `sf` / `fs`
 
 FreePDK45 ships `models_{nom,ss,ff}/` card directories. The corner name now selects a
-directory **per polarity** (`circuitopt.freepdk45_model.corner_card_dir`):
+directory **per polarity** (`circuitopt.oracle.freepdk45_model.corner_card_dir`):
 
 | corner | NMOS card dir | PMOS card dir |
 |--------|---------------|---------------|
@@ -64,7 +64,7 @@ Corner names are **case-insensitive** (`"SF"` behaves as `sf`) and **strictly
 validated** on both paths: `None`/`""` mean `nom`, but an unknown name (a typo like
 `"sx"`) raises `ValueError` naming the valid set — it never silently falls back to
 nominal, so a misspelled corner cannot poison a PVT campaign
-(`circuitopt.freepdk45_model.normalize_corner`).
+(`circuitopt.oracle.freepdk45_model.normalize_corner`).
 
 ## `ac_ngspice` — small-signal transfer
 

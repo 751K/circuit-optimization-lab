@@ -187,8 +187,8 @@ def test_campaign_decks_bind_ngspice_oracle_classes():
     neutral = {model["pdk"] for model in raw.build_ac(0.9)["models"].values()}
     assert neutral == {"tsmc28hpcp"}
 
-    from circuitopt.device_model import get_model_class
-    from circuitopt.circuit_loader import circuit_from_dict
+    from circuitopt.circuit.device_model import get_model_class
+    from circuitopt.circuit.circuit_loader import circuit_from_dict
     spec = circuit_from_dict(deck)
     for model_type in spec.binding().model_types.values():
         cls = get_model_class(str(model_type))
@@ -391,7 +391,7 @@ def _boom(*_a, **_k):
 
 
 def test_ngspice_chain_enabled_env_and_override(monkeypatch):
-    from circuitopt.ngspice_char import ngspice_chain_enabled
+    from circuitopt.oracle.ngspice_char import ngspice_chain_enabled
     monkeypatch.delenv("CIRCUITOPT_NGSPICE_CHAIN", raising=False)
     assert ngspice_chain_enabled() is True            # unset -> chained
     monkeypatch.setenv("CIRCUITOPT_NGSPICE_CHAIN", "1")

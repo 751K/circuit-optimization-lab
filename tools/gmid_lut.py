@@ -20,7 +20,7 @@ import os
 
 import numpy as np
 
-from circuitopt.device_model import create_device
+from circuitopt.circuit.device_model import create_device
 
 # Ordinal blue ramp (light -> dark = short -> long L), validated for a light surface.
 _RAMP = ["#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#104281"]

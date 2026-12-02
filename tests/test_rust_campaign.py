@@ -44,13 +44,13 @@ if current_engine() != "rust":
         allow_module_level=True,
     )
 
-from circuitopt._rust_campaign import AfeOtftCampaign
-from circuitopt.ac_solver import ac_solve
-from circuitopt.corners import SIGMA_MBETA0, SIGMA_MVT0, metrics
-from circuitopt.device_factory import CORNERS
-from circuitopt.noise_solver import band_rms, noise_analysis
-from circuitopt.pmos_tft_model import PMOS_TFT
-from circuitopt.topology import AFE_TOPO
+from circuitopt.campaign._rust_campaign import AfeOtftCampaign
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.campaign.corners import SIGMA_MBETA0, SIGMA_MVT0, metrics
+from circuitopt.circuit.device_factory import CORNERS
+from circuitopt.analysis.noise_solver import band_rms, noise_analysis
+from circuitopt.circuit.pmos_tft_model import PMOS_TFT
+from circuitopt.circuit.topology import AFE_TOPO
 
 # Locked AFE design (examples/afe_explore.json) + a couple of perturbations.
 BASE_SIZES = {
@@ -240,8 +240,8 @@ def test_afe_candidate_bias_rejects_unknown_and_nonfinite_values():
 
 
 def test_afe_campaign_terminal_currents_reproduce_power_and_area():
-    from circuitopt.device_factory import CircuitBinding
-    from circuitopt.explore import _area
+    from circuitopt.circuit.device_factory import CircuitBinding
+    from circuitopt.campaign.explore import _area
 
     camp = _campaign()
     ac = ac_solve(BASE_SIZES, BIAS, corner="typical", freqs=FREQS)
@@ -300,8 +300,8 @@ def test_no_python_device_callback_during_batch(monkeypatch):
     # Patch the Python device small-signal entry + the Python solvers: none may
     # fire while the compiled batch runs.
     monkeypatch.setattr(PMOS_TFT, "get_ss_params", counting)
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
     ac_calls = {"n": 0}
     monkeypatch.setattr(acmod, "ac_solve",
                         lambda *a, **k: ac_calls.__setitem__("n", ac_calls["n"] + 1))
@@ -419,7 +419,7 @@ def test_device_count_mismatch_raises():
 # frozen loader's own reference_width=None (== width) branch.
 # ===========================================================================
 
-from circuitopt.circuit_loader import load_circuit_json  # noqa: E402
+from circuitopt.circuit.circuit_loader import load_circuit_json  # noqa: E402
 
 _SI_FREQS = np.logspace(1, 8, 71)
 _SI_BAND = (1e3, 1e6)
@@ -455,7 +455,7 @@ def _si_load(pdk):
         pytest.skip(reason)
     path, corners = _SI_EXAMPLES[pdk]
     spec = load_circuit_json(path)
-    from circuitopt._rust_campaign import SiliconCampaign
+    from circuitopt.campaign._rust_campaign import SiliconCampaign
 
     camp = SiliconCampaign(spec, _SI_FREQS, band=_SI_BAND)
     return spec, corners, camp
@@ -516,8 +516,8 @@ def _si_probe(camp, sizes, corner):
     False here means *both* sides reject the geometry (e.g. outside a TSMC28
     bin) and the (candidate, corner) pair is skipped consistently.
     """
-    from circuitopt._rust_campaign import silicon_pdk_root
-    from circuitopt.device_factory import dev_nf
+    from circuitopt.campaign._rust_campaign import silicon_pdk_root
+    from circuitopt.circuit.device_factory import dev_nf
     import circuitopt_core
 
     try:
@@ -541,7 +541,7 @@ def test_silicon_parity_seeded(pdk):
     count = 0
     worst = {"gain_peak_dB": 0.0, "bw_Hz": 0.0, "irn_uV": 0.0}
     worst_dc = 0.0
-    from circuitopt.noise_solver import noise_analysis
+    from circuitopt.analysis.noise_solver import noise_analysis
 
     for sizes in _si_geometries(pdk, spec, camp):
         for corner in corners:
@@ -668,9 +668,9 @@ def test_silicon_prepared_campaign_reuses_dc_ac_for_noise_subset():
 
 def test_silicon_campaign_compiles_non_5t_generic_topology():
     """The BSIM campaign compiler is topology-driven, not a 5T macro."""
-    from circuitopt._rust_campaign import SiliconCampaign
-    from circuitopt.circuit_loader import CircuitSpec
-    from circuitopt.topology import Topology
+    from circuitopt.campaign._rust_campaign import SiliconCampaign
+    from circuitopt.circuit.circuit_loader import CircuitSpec
+    from circuitopt.circuit.topology import Topology
 
     base = load_circuit_json("examples/sky130_5t_ota.json")
     binding = base.binding()
@@ -715,8 +715,8 @@ def test_silicon_no_python_callback_during_batch(monkeypatch):
                           trust_seed_as_op=False)
 
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
 
     calls = {"n": 0}
 
@@ -782,7 +782,7 @@ def test_silicon_mismatch_delvto_matches_reference():
     spec, _corners, camp = _si_load("sky130")
     binding = spec.binding()
     rng = np.random.default_rng(3)
-    from circuitopt.noise_solver import noise_analysis
+    from circuitopt.analysis.noise_solver import noise_analysis
 
     worst = 0.0
     n_ok = 0

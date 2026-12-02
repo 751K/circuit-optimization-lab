@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.sar import _sar_config, sar_input_waveforms, sar_time_grid
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.adc.sar import _sar_config, sar_input_waveforms, sar_time_grid
 from circuitopt.toolchain import pdk_root
 
 
@@ -114,7 +114,7 @@ def test_independent_pinned_code():
     input pair sat at the VTG threshold -- also produced wild codes and a
     deterministic LSB inversion elsewhere on the ramp.
     """
-    from circuitopt.sar import run_sar_conversion
+    from circuitopt.adc.sar import run_sar_conversion
     result = run_sar_conversion(_spec(), 0.2890625)
     assert result["code"] == 18
     np.testing.assert_array_equal(result["bits"], [0, 1, 0, 0, 1, 0])
@@ -125,7 +125,7 @@ def test_delvto_reaches_the_comparator():
     """A +50 mV Vth offset on one preamp input device is several LSB of
     input-referred offset — codes on a short sweep must shift coherently. This
     proves the WP1 mismatch hook reaches the comparator front end."""
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.adc.sar import run_sar_sweep
     vin = (np.array([16, 32, 48]) + 0.5) / 64.0
     nominal = run_sar_sweep(_spec(), vin, workers=3)
     shifted = run_sar_sweep(_spec(), vin, workers=3, mismatch={"MPP": 0.05})

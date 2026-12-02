@@ -24,8 +24,8 @@ import pytest
 
 pytest.importorskip("circuitopt_core")
 
-from circuitopt import dataset as D
-from circuitopt._campaign_sweep import campaign_enabled
+from circuitopt.campaign import dataset as D
+from circuitopt.campaign._campaign_sweep import campaign_enabled
 
 # The engine's DC converges by Spectre's reltol = 1e-3 rule, so two paths
 # that each solve DC from a different start land within that tolerance of the
@@ -107,9 +107,9 @@ def test_dataset_campaign_is_actually_used(tmp_path):
     """Guard against a vacuous parity test: the campaign really covers the grid."""
     _require_rust()
     _freepdk45_ready()
-    from circuitopt.circuit_loader import models_from_config
-    from circuitopt.device_factory import CircuitBinding
-    from circuitopt.explore import sample
+    from circuitopt.circuit.circuit_loader import models_from_config
+    from circuitopt.circuit.device_factory import CircuitBinding
+    from circuitopt.campaign.explore import sample
     data = _size_grid_config()
     _, topo, sizes, bias, nf, cfg = D.load_dataset_config(_write(tmp_path, data))
     mt, dk = models_from_config(data)
@@ -145,9 +145,9 @@ def test_dataset_campaign_threshold_keeps_small_layer_scalar(tmp_path, monkeypat
     _freepdk45_ready()
     _, topo, sizes, bias, nf, cfg = D.load_dataset_config(
         _write(tmp_path, _size_grid_config()))
-    from circuitopt.circuit_loader import models_from_config
-    from circuitopt.device_factory import CircuitBinding
-    from circuitopt.explore import sample
+    from circuitopt.circuit.circuit_loader import models_from_config
+    from circuitopt.circuit.device_factory import CircuitBinding
+    from circuitopt.campaign.explore import sample
     mt, dk = models_from_config(_size_grid_config())
     binding = CircuitBinding(topo=topo, model_types=mt, device_kwargs=dk, nf=nf)
     size_vars, _, _ = D.split_variables(cfg.variables)
@@ -172,7 +172,7 @@ def test_dataset_campaign_guard_periodic_labels(tmp_path):
         calls["n"] += 1
         return orig(*a, **k)
 
-    import circuitopt.dataset as dmod
+    import circuitopt.campaign.dataset as dmod
     dmod._campaign_dataset_rows = spy
     try:
         D.run_from_config(path, n=10, seed=1, corner="nom",
@@ -194,7 +194,7 @@ def test_dataset_campaign_guard_afe(tmp_path):
         calls["n"] += 1
         return orig(*a, **k)
 
-    import circuitopt.dataset as dmod
+    import circuitopt.campaign.dataset as dmod
     dmod._campaign_dataset_rows = spy
     try:
         D.run_from_config(path, n=10, seed=1)
@@ -222,10 +222,10 @@ def test_silicon_campaign_exposes_gain_db_and_ich(path, corner):
             pytest.skip("licensed TSMC28HPC+ model is not installed")
     if "freepdk45" in path:
         _freepdk45_ready()
-    from circuitopt.circuit_loader import load_circuit_json
-    from circuitopt.ac_solver import ac_solve
-    from circuitopt.explore import evaluate
-    from circuitopt._rust_campaign import SiliconCampaign
+    from circuitopt.circuit.circuit_loader import load_circuit_json
+    from circuitopt.analysis.ac_solver import ac_solve
+    from circuitopt.campaign.explore import evaluate
+    from circuitopt.campaign._rust_campaign import SiliconCampaign
     import numpy as np
 
     freqs, band = np.logspace(3, 7, 25), (1e3, 1e6)
@@ -275,10 +275,10 @@ def test_dataset_campaign_layer_batch_zero_python_device_frame(tmp_path, monkeyp
     the trap; only ``evaluate_batch`` (the detached solve) is wrapped."""
     _require_rust()
     _freepdk45_ready()
-    from circuitopt._campaign_sweep import silicon_campaign_for
-    from circuitopt.circuit_loader import models_from_config
-    from circuitopt.device_factory import CircuitBinding
-    from circuitopt.explore import sample
+    from circuitopt.campaign._campaign_sweep import silicon_campaign_for
+    from circuitopt.circuit.circuit_loader import models_from_config
+    from circuitopt.circuit.device_factory import CircuitBinding
+    from circuitopt.campaign.explore import sample
     data = _size_grid_config()
     _, topo, sizes, bias, nf, cfg = D.load_dataset_config(_write(tmp_path, data))
     mt, dk = models_from_config(data)
@@ -286,7 +286,7 @@ def test_dataset_campaign_layer_batch_zero_python_device_frame(tmp_path, monkeyp
     size_vars, _, _ = D.split_variables(cfg.variables)
     size_names = {v.name for v in size_vars}
     samples = sample(cfg.variables, 10, seed=1, method="lhs")
-    from circuitopt.explore import apply_variables
+    from circuitopt.campaign.explore import apply_variables
     grid = [apply_variables(size_vars, {k: v for k, v in vv.items() if k in size_names},
                             sizes, bias, base_nf=nf)[0] for vv in samples]
     camp = silicon_campaign_for(topo, grid[0], bias, nf, binding, cfg.freqs, cfg.band)
@@ -294,8 +294,8 @@ def test_dataset_campaign_layer_batch_zero_python_device_frame(tmp_path, monkeyp
     cands = [camp.candidate(g, corner=camp.nominal_corner) for g in grid]
 
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
-    import circuitopt.ac_solver as acmod
-    import circuitopt.noise_solver as nzmod
+    import circuitopt.analysis.ac_solver as acmod
+    import circuitopt.analysis.noise_solver as nzmod
 
     def boom(*_a, **_k):
         raise AssertionError("python BSIM4/solver callback during layer batch")
@@ -306,7 +306,7 @@ def test_dataset_campaign_layer_batch_zero_python_device_frame(tmp_path, monkeyp
     monkeypatch.setattr(acmod, "ac_solve", boom)
     monkeypatch.setattr(nzmod, "noise_analysis", boom)
     with _FrameTrap(("compact_models.bsim4", "circuitopt.pdk",
-                     "circuitopt.ac_solver", "circuitopt.noise_solver")) as trap:
+                     "circuitopt.analysis.ac_solver", "circuitopt.analysis.noise_solver")) as trap:
         out = camp.evaluate_batch(cands, workers=4, analyses=("dc", "ac", "noise"))
     assert all(r["ok"] for r in out)
     assert trap.hits == 0, f"{trap.hits} Python PDK/device frames in the layer batch"

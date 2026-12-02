@@ -233,10 +233,11 @@ pub const ADAPTIVE_STARTUP_FRACTION: f64 = 0.25;
 // ---------------------------------------------------------------------------
 // Step-size control
 //
-// Everything below decides how large the next trial step is. The adaptive
-// driver in `transient_engine` owns the state machine and the local-error
-// estimate (a projected BDF3 charge defect); every decision about *step size*
-// is made here.
+// Everything below decides how large the next trial step is. The
+// accept/reject state machine that calls these formulas is
+// `step_control::StepController`; the adaptive driver in `transient_engine`
+// produces the local-error estimate (a projected BDF3 charge defect); every
+// formula for *step size* lives here.
 // ---------------------------------------------------------------------------
 
 // The PI controller's gains.

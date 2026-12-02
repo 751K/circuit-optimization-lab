@@ -92,7 +92,7 @@ def sky130_card_path(
     raise Sky130ModelError(
         f"resolved SKY130 BSIM4 card {filename!r} was not found in {searched}. "
         "Use a bundled geometry, set SKY130_CARD_DIR, or explicitly generate an "
-        "oracle card with circuitopt.sky130_model.extract_sky130_card().")
+        "oracle card with circuitopt.oracle.sky130_model.extract_sky130_card().")
 
 
 @dataclass(frozen=True)

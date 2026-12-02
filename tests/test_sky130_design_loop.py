@@ -11,10 +11,10 @@ import json
 import numpy as np
 import pytest
 
-from circuitopt.ac_solver import ac_solve
-from circuitopt.circuit_loader import load_circuit_json, models_from_config
-from circuitopt.dataset import run_from_config, to_arrays
-from circuitopt.device_factory import apply_silicon_corner
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.circuit.circuit_loader import load_circuit_json, models_from_config
+from circuitopt.campaign.dataset import run_from_config, to_arrays
+from circuitopt.circuit.device_factory import apply_silicon_corner
 _HAVE = importlib.util.find_spec("sklearn") is not None
 pytestmark = pytest.mark.skipif(
     not _HAVE, reason="scikit-learn not present")
@@ -48,7 +48,7 @@ def test_dataset_is_silicon(dataset):
 
 def test_surrogate_learns_operating_region(dataset):
     """Trained on the operating region, the surrogate predicts silicon gain tightly."""
-    sg = pytest.importorskip("circuitopt.surrogate")
+    sg = pytest.importorskip("circuitopt.campaign.surrogate")
     X, Y, vn, ln, _, _ = to_arrays(dataset)
     Xf, Yf = sg.filter_rows(X, Y, ln, {"gain_dB": (20.0, 60.0)})   # drop railed corners
     rng = np.random.default_rng(0)
@@ -63,8 +63,8 @@ def test_surrogate_learns_operating_region(dataset):
 def test_optimize_screens_and_verifies(dataset, tmp_path):
     """The optimizer screens a big pool with the surrogate and the solver-verify pass
     confirms real feasible silicon OTA designs (the screen-and-verify payoff)."""
-    sg = pytest.importorskip("circuitopt.surrogate")
-    from circuitopt import optimize as opt
+    sg = pytest.importorskip("circuitopt.campaign.surrogate")
+    from circuitopt.campaign import optimize as opt
     X, Y, vn, ln, _, _ = to_arrays(dataset)
     model = sg.train(X, Y, vn, ln)                          # full model: knows the railed region
     pkl = tmp_path / "ota.pkl"

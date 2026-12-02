@@ -156,7 +156,7 @@ circuit-opt explore examples/tsmc28hpcp_5t_ota.json -n 200 --corner ff
 circuit-opt corners CIRCUIT.json [options]
 ```
 
-当前实现调用 `circuitopt.corners.corner_table`，固定扫描 AT4000TG 的
+当前实现调用 `circuitopt.campaign.corners.corner_table`，固定扫描 AT4000TG 的
 `typical/slow/fast`。它不是通用硅 PVT campaign 驱动器。硅工艺多测试台 PVT
 应使用 `signoff`；单电路单 corner 可使用 `run --corner`。
 
@@ -391,13 +391,13 @@ circuit-opt dataset examples/sky130_chopper.json \
 ```bash
 uv pip install -e ".[ml]"
 
-python -m circuitopt.surrogate train \
+python -m circuitopt.campaign.surrogate train \
   results/datasets/single.npz --out results/models/single.pkl
 
-python -m circuitopt.surrogate predict \
+python -m circuitopt.campaign.surrogate predict \
   results/models/single.pkl --x 2000,1500,25
 
-python -m circuitopt.optimize \
+python -m circuitopt.campaign.optimize \
   examples/single_stage.json results/models/single.pkl \
   --n-screen 100000 --top-k 20
 ```
@@ -406,7 +406,7 @@ PyTorch 版本：
 
 ```bash
 uv pip install -e ".[torch]"
-python -m circuitopt.surrogate_torch --help
+python -m circuitopt.campaign.surrogate_torch --help
 ```
 
 Surrogate 只用于筛选或梯度搜索，最终可行性应回到物理求解器复核。

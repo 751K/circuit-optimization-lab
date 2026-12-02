@@ -1,8 +1,8 @@
 import numpy as np
 
-from circuitopt.corners import CORNERS
-import circuitopt.explore as explore_mod
-from circuitopt.explore import (
+from circuitopt.campaign.corners import CORNERS
+import circuitopt.campaign.explore as explore_mod
+from circuitopt.campaign.explore import (
     Variable,
     apply_variables,
     explore,

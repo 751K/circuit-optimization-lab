@@ -46,9 +46,9 @@ def py_type(v):
         return [py_type(x) for x in v]
     return v
 
-from circuitopt.ac_solver import ac_solve
+from circuitopt.analysis.ac_solver import ac_solve
 from circuitopt.run_contract import SimulationInvalid
-from circuitopt.noise_solver import noise_analysis, band_rms
+from circuitopt.analysis.noise_solver import noise_analysis, band_rms
 
 app = Flask(__name__, static_folder=str(DEMO_DIR / "static"), static_url_path="/static")
 

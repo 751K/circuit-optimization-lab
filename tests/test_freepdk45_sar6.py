@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.sar import _sar_config, sar_input_waveforms, sar_time_grid
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.adc.sar import _sar_config, sar_input_waveforms, sar_time_grid
 from circuitopt.toolchain import pdk_root
 
 
@@ -85,7 +85,7 @@ def test_invalid_clock_eval_before_rejected():
 # ── Native C BSIM4 physical conversion through the StrongARM comparator ────────
 @needs_freepdk45
 def test_sar6_conversion_pinned_code():
-    from circuitopt.sar import run_sar_conversion
+    from circuitopt.adc.sar import run_sar_conversion
     spec = load_circuit_json(EXAMPLE)
     # 0.7109375 is the ideal code-center of 45; the static comparator chain
     # resolves it exactly (the old latch design read 44 here).
@@ -99,7 +99,7 @@ def test_sar6_conversion_pinned_code():
 
 @needs_freepdk45
 def test_sar6_subsampled_sweep_monotonic():
-    from circuitopt.sar import run_sar_sweep
+    from circuitopt.adc.sar import run_sar_sweep
     spec = load_circuit_json(EXAMPLE)
     ideal_centers = np.array([8, 24, 40, 56])
     vin = (ideal_centers + 0.5) / 64.0
@@ -126,8 +126,8 @@ def test_sar6_nominal_ramp_is_the_ideal_staircase():
     and nothing failed. Any comparator regression, waveform-role change, or
     solver change that moves a single nominal decision now fails loudly.
     """
-    from circuitopt.sar import _sar_config
-    from circuitopt.sar_rust import build_sar_batch
+    from circuitopt.adc.sar import _sar_config
+    from circuitopt.adc.sar_rust import build_sar_batch
 
     spec = load_circuit_json(EXAMPLE)
     cfg = _sar_config(spec, None)

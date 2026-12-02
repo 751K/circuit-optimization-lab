@@ -137,7 +137,7 @@ progress + cooperative cancel that never feed a reduction, and the
 the AFE OTFT evaluator (`co_core::otft_campaign`) and the generic silicon BSIM4
 evaluator (`co-py/src/silicon_campaign.rs`, families freepdk45 / sky130 /
 tsmc28). Eligible dataset, corner, mismatch, and benchmark batches use this
-executor through `circuitopt._campaign_sweep`. The BSIM template is compiled
+executor through `circuitopt.campaign._campaign_sweep`. The BSIM template is compiled
 from generic `CircuitSpec` topology records, not a 5T macro: arbitrary MOS
 connectivity, R/C elements, independent sources, all four controlled-source
 forms, and augmented MNA branch unknowns are accepted. Eligible analog
@@ -173,7 +173,7 @@ saved operating point solely to establish the model state required by
 
 ### Template dict (candidate-invariant; marshalled once from `CompiledTopology`)
 
-Built by `circuitopt._rust_campaign.AfeOtftCampaign` from
+Built by `circuitopt.campaign._rust_campaign.AfeOtftCampaign` from
 `CompiledTopology(AFE_TOPO, bias)` + the analysis plan. All terminal tokens are
 `(kind, ref, value)` triples: **kind 0** = solved-node index (`ref`), **kind 1**
 = candidate bias slot (`ref`), and **kind 2** = fixed literal/AC value (`value`).
@@ -232,7 +232,7 @@ AC-only prefilter — `irn_uV` becomes NaN).
 
 ### Silicon family (`"silicon_bsim4"`, freepdk45 / sky130 / tsmc28)
 
-Template (built by `circuitopt._rust_campaign.BsimCampaign` from a loaded
+Template (built by `circuitopt.campaign._rust_campaign.BsimCampaign` from a loaded
 circuit JSON; marshalled once):
 
 ```

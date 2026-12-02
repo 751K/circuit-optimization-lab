@@ -1,11 +1,11 @@
-"""Contracts for the passive bill of materials (circuitopt/passive_bom.py)."""
+"""Contracts for the passive bill of materials (circuitopt/circuit/passive_bom.py)."""
 from __future__ import annotations
 
 import json
 
 import pytest
 
-from circuitopt import passive_bom
+from circuitopt.circuit import passive_bom
 
 
 def _decks():

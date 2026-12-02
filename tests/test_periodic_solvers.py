@@ -1,17 +1,17 @@
 import numpy as np
 import pytest
 
-from circuitopt.adaptive_config import AdaptiveConfig, adaptive_lte_wrms, adaptive_next_h
-from circuitopt.pac_solver import pac_solve
+from circuitopt.analysis.adaptive_config import AdaptiveConfig, adaptive_lte_wrms, adaptive_next_h
+from circuitopt.analysis.pac_solver import pac_solve
 from circuitopt._engine import current_engine
-from circuitopt.pnoise_solver import (
+from circuitopt.analysis.pnoise_solver import (
     _fold_terminal_noise_source,
     _psd_matrix_sqrt,
     pnoise_solve,
 )
-from circuitopt.pss_solver import pss_solve
-from circuitopt.transient_solver import transient
-from circuitopt.topology import Topology
+from circuitopt.analysis.pss_solver import pss_solve
+from circuitopt.analysis.transient_solver import transient
+from circuitopt.circuit.topology import Topology
 
 
 _KB = 1.380649e-23
@@ -356,7 +356,7 @@ def test_generic_pnoise_sparse_and_iterative_solvers_match_dense():
 
 
 def test_pnoise_reports_sparse_solver_degradation(monkeypatch):
-    import circuitopt.pnoise_solver as pns
+    import circuitopt.analysis.pnoise_solver as pns
 
     R = 1e5
     C = 1e-9
@@ -387,7 +387,7 @@ def test_gear2_is_second_order_on_rc_lowpass():
     # BDF2/gear2 transient must converge ~2nd order (error ~h^2) on a linear RC
     # low-pass, vs backward-Euler's 1st order. This guards the gear2 integration
     # path used to close the chopper PAC switch-edge error.
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
     R, C = 1e6, 1e-9                       # RC = 1 ms
     topo = Topology(solved=["OUT"], devices=[], rails={"VIN": "VIN", "GND": 0.0},
                     outputs=("OUT",), resistors=[("R1", "VIN", "OUT", R)],
@@ -478,7 +478,7 @@ def test_transient_rejects_removed_cap_modes():
 
 def test_adaptive_step_policy_sanity():
     # The numba `_impl` twins of these helpers were removed in v2.0.0;
-    # circuitopt.adaptive_config is the single source. Lock the formula shape.
+    # circuitopt.analysis.adaptive_config is the single source. Lock the formula shape.
     v_half = np.array([1.0, -2.0, 3.0])
     v_full = np.array([1.0002, -1.9997, 2.9995])
     err = adaptive_lte_wrms(v_half, v_full, 2, 1e-4, 1e-6, 1e-12)
@@ -585,7 +585,7 @@ def test_reverse_biased_pass_switch_restores_not_pumps():
     # the old abs(Idc) flipped a reverse-biased switch into an anti-restoring pump
     # (the SC-LPF runaway: VMID ran 20 -> 333 V). Start the cap node above the
     # source and require it to relax back, never run away.
-    from circuitopt.transient_solver import transient
+    from circuitopt.analysis.transient_solver import transient
     topo = Topology(
         solved=["MID"],
         devices=[("M1", "MID", "VG", "VIN")],          # (name, drain, gate, source)
@@ -625,7 +625,7 @@ def test_adaptive_transient_stays_inside_the_requested_window():
     # reaching past tstop. A PSS orbit still needs the period closed.
     import numpy as np
 
-    from circuitopt.analysis_dispatch import _with_adaptive_waveform_breakpoints
+    from circuitopt.analysis.analysis_dispatch import _with_adaptive_waveform_breakpoints
 
     period = 1e-8
     periodic = {"inputs": {"clk": {"type": "square", "delay": 2e-11, "duty": 0.5}}}
@@ -646,7 +646,7 @@ def test_adaptive_transient_stays_inside_the_requested_window():
 def test_adaptive_breakpoints_preserve_nonzero_absolute_time_window():
     import numpy as np
 
-    from circuitopt.analysis_dispatch import _with_adaptive_waveform_breakpoints
+    from circuitopt.analysis.analysis_dispatch import _with_adaptive_waveform_breakpoints
 
     period = 10e-9
     periodic = {
@@ -685,7 +685,7 @@ def test_adaptive_breakpoints_merge_near_duplicate_edge_times():
     # earliest member.
     import numpy as np
 
-    from circuitopt.analysis_dispatch import _with_adaptive_waveform_breakpoints
+    from circuitopt.analysis.analysis_dispatch import _with_adaptive_waveform_breakpoints
 
     period = 1e-8
     periodic = {"inputs": {"clk": {"type": "square", "delay": 2e-11, "duty": 0.5}}}
@@ -712,8 +712,8 @@ def _sky130_chopper_pss(n_points=41):
     if not _BUNDLED_CARD_DIR.exists() or not any(_BUNDLED_CARD_DIR.iterdir()):
         pytest.skip("SKY130 bundled cards not present")
 
-    from circuitopt import analysis_dispatch as ad
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.analysis import analysis_dispatch as ad
+    from circuitopt.circuit.circuit_loader import load_circuit_json
 
     deck = Path(__file__).resolve().parents[1] / "examples" / "sky130_chopper.json"
     spec = load_circuit_json(deck)
@@ -786,7 +786,7 @@ def _pnoise_on(spec, pss, samples=8, **kwargs):
 
 
 def _device_batch_width():
-    from circuitopt._device_batch import ORBIT_BATCH_SAMPLES
+    from circuitopt.circuit._device_batch import ORBIT_BATCH_SAMPLES
 
     return int(ORBIT_BATCH_SAMPLES)
 
@@ -823,7 +823,7 @@ def test_batched_terminal_noise_matches_the_scalar_adapter(monkeypatch):
     assert scalar_calls == [], (
         f"the batched run made {len(scalar_calls)} scalar noise evaluations")
 
-    import circuitopt.pnoise_solver as pns
+    import circuitopt.analysis.pnoise_solver as pns
 
     monkeypatch.setattr(pns, "open_orbit_batch", lambda *a, **k: None)
     scalar = _pnoise_on(spec, pss)
@@ -853,8 +853,8 @@ def test_terminal_noise_batch_failure_falls_back_without_partial_grids(monkeypat
     spec, pss = _sky130_chopper_pss()
     reference = _pnoise_on(spec, pss, samples=samples)
 
-    import circuitopt.pnoise_solver as pns
-    from circuitopt import _device_batch
+    import circuitopt.analysis.pnoise_solver as pns
+    from circuitopt.circuit import _device_batch
 
     original_noise = _device_batch.NativeOrbitBatch.noise
     state = {"calls": 0}
@@ -882,8 +882,8 @@ def test_orbit_batch_reduces_terminals_like_the_scalar_adapter():
     """
     spec, pss = _sky130_chopper_pss()
 
-    from circuitopt._device_batch import open_orbit_batch
-    from circuitopt.device_factory import build_devices
+    from circuitopt.circuit._device_batch import open_orbit_batch
+    from circuitopt.circuit.device_factory import build_devices
 
     topo = pss["topology"]
     dev_inst = build_devices(
@@ -920,7 +920,7 @@ def test_orbit_batch_closes_the_terminal_residual_at_the_bulk_node(monkeypatch):
     the kernel's own residual measures exactly zero across a bias sweep, so the
     reduction is injected here rather than waited for.
     """
-    from circuitopt import _device_batch
+    from circuitopt.circuit import _device_batch
     from circuitopt.compact_models.bsim4 import NativeBsim4Backend
 
     count = 3
@@ -971,13 +971,13 @@ def test_orbit_batch_result_is_independent_of_the_block_width(monkeypatch, width
     another. Compared against the scalar adapter rather than against another
     width, because the two agree exactly only when the mapping is right.
     """
-    from circuitopt import _device_batch
+    from circuitopt.circuit import _device_batch
 
     monkeypatch.setattr(_device_batch, "ORBIT_BATCH_SAMPLES", width)
     spec, pss = _sky130_chopper_pss()
     batched = _pnoise_on(spec, pss, samples=8)
 
-    import circuitopt.pnoise_solver as pns
+    import circuitopt.analysis.pnoise_solver as pns
 
     monkeypatch.setattr(pns, "open_orbit_batch", lambda *a, **k: None)
     scalar = _pnoise_on(spec, pss, samples=8)

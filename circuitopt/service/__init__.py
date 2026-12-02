@@ -2,9 +2,9 @@
 
 A **thin adapter**: it carries no numerical logic and makes no design judgement.
 Requests hand circuit JSON straight through to the existing single sources of
-truth — :func:`circuitopt.circuit_loader.circuit_from_dict` for the schema,
-:mod:`circuitopt.analysis_options` for option validation, and
-:func:`circuitopt.analysis_dispatch.run_analysis_suite` for execution. This is
+truth — :func:`circuitopt.circuit.circuit_loader.circuit_from_dict` for the schema,
+:mod:`circuitopt.analysis.analysis_options` for option validation, and
+:func:`circuitopt.analysis.analysis_dispatch.run_analysis_suite` for execution. This is
 the base the Tauri desktop GUI and ``circuitopt.mcp`` adapters sit on top of.
 
 ``fastapi`` / ``uvicorn`` are **optional** dependencies (the ``serve`` extra).

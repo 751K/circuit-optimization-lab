@@ -23,16 +23,16 @@ import numpy as np
 import pytest
 
 from circuitopt import CircuitBinding
-from circuitopt.ac_solver import ac_solve
-from circuitopt.analysis_dispatch import run_analysis_suite
-from circuitopt.circuit_loader import load_circuit_json
-from circuitopt.device_factory import CORNERS, SILICON_CORNERS
-from circuitopt.noise_solver import noise_analysis
-from circuitopt.pac_solver import pac_solve
-from circuitopt.pnoise_solver import pnoise_solve
-from circuitopt.pss_solver import pss_solve
-from circuitopt.topology import AFE_TOPO, Topology
-from circuitopt.transient_solver import transient
+from circuitopt.analysis.ac_solver import ac_solve
+from circuitopt.analysis.analysis_dispatch import run_analysis_suite
+from circuitopt.circuit.circuit_loader import load_circuit_json
+from circuitopt.circuit.device_factory import CORNERS, SILICON_CORNERS
+from circuitopt.analysis.noise_solver import noise_analysis
+from circuitopt.analysis.pac_solver import pac_solve
+from circuitopt.analysis.pnoise_solver import pnoise_solve
+from circuitopt.analysis.pss_solver import pss_solve
+from circuitopt.circuit.topology import AFE_TOPO, Topology
+from circuitopt.analysis.transient_solver import transient
 from circuitopt.toolchain import pdk_root
 
 

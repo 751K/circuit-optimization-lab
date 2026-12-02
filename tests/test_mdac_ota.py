@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from circuitopt.ngspice_char import ngspice_binary
+from circuitopt.oracle.ngspice_char import ngspice_binary
 from circuitopt.toolchain import pdk_root
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +55,7 @@ def _gen():
 
 
 def _spec(path):
-    from circuitopt.circuit_loader import load_circuit_json
+    from circuitopt.circuit.circuit_loader import load_circuit_json
     return load_circuit_json(path)
 
 
@@ -81,7 +81,7 @@ def test_checked_in_jsons_match_generator():
 
 # ── DC operating point: saturation ───────────────────────────────────────────────
 def test_core_devices_saturated_at_nominal():
-    from circuitopt.ngspice_ac import op_ngspice
+    from circuitopt.oracle.ngspice_ac import op_ngspice
     spec = _spec(ROOT / "examples" / "freepdk45_mdac_ota_ac.json")
     b = spec.binding()
     op = op_ngspice(spec.sizes, spec.bias, topo=spec.topology, nf=spec.nf,
@@ -93,7 +93,7 @@ def test_core_devices_saturated_at_nominal():
 
 # ── open-loop gain ────────────────────────────────────────────────────────────────
 def test_open_loop_gain_above_80db():
-    from circuitopt.ngspice_ac import ac_ngspice, ac_response
+    from circuitopt.oracle.ngspice_ac import ac_ngspice, ac_response
     spec = _spec(ROOT / "examples" / "freepdk45_mdac_ota_ac.json")
     b = spec.binding()
     res = ac_ngspice(spec.sizes, spec.bias, topo=spec.topology,
@@ -112,7 +112,7 @@ def test_open_loop_gain_above_80db():
                                 "freepdk45_mdac_ota_cmfb1.json",
                                 "freepdk45_mdac_ota_cmfb2.json"])
 def test_loop_phase_margin_above_60deg(fn):
-    from circuitopt.ngspice_ac import loop_gain_ngspice
+    from circuitopt.oracle.ngspice_ac import loop_gain_ngspice
     spec = _spec(ROOT / "examples" / fn)
     b = spec.binding()
     lg = loop_gain_ngspice(spec.sizes, spec.bias, topo=spec.topology, inject="Vinj",
@@ -128,7 +128,7 @@ def test_max_residue_settles_and_cm_within_20mv():
     """Max legitimate residue (FS/16 = 56.25 mV diff bottom-plate step ->
     0.45 V diff output) settles < 0.1 % FS-referred within the 5 ns hold, and
     the static output CM sits within 20 mV of VDD/2."""
-    from circuitopt.ngspice_transient import transient_ngspice
+    from circuitopt.oracle.ngspice_transient import transient_ngspice
     spec = _spec(ROOT / "examples" / "freepdk45_mdac_ota.json")
     b = spec.binding()
     seed = spec.topology.dc_guesses[0]
